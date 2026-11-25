@@ -309,7 +309,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         let bins: Vec<(f64, f64, usize)> = prismqda_stats::charts::histogram(&fit.standardized_residuals).iter().map(|x| (x.lo, x.hi, x.count)).collect();
         if !bins.is_empty() {
             let alt = "Histogram of the standardized residuals, with a standard normal curve.".to_string();
-            b.charts.push(crate::chart::Chart { id: "resid_hist".into(), title: "Distribution of the standardized residuals".into(), alt: alt.clone(), svg: crate::chart::histogram(&bins, Some((0.0, 1.0, fit.n)), "Standardized residual", &alt) });
+            b.charts.push(crate::chart::Chart { id: "resid_hist".into(), title: "Distribution of the standardized residuals".into(), alt: alt.clone(), svg: crate::chart::histogram(&bins, Some((0.0, 1.0, fit.n)), "Standardized residual", &alt, None) });
         }
         b.method_note.push_str(" Residual plots: residuals against predicted values, and the standardized residuals' Q-Q plot and histogram.");
     }

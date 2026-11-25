@@ -34,7 +34,10 @@ fn valid_values(ds: &Dataset, name: &str) -> Result<Vec<Option<f64>>> {
 /// Adds a new numeric variable (or, with `replace`, overwrites an existing one) with a label and measure.
 fn put(ds: &mut Dataset, name: &str, values: Vec<Option<f64>>, label: String, measure: Measure, replace: bool) -> Result<()> {
     match ds.find(name) {
-        Some(i) if replace => ds.columns[i] = Column::Numeric(values),
+        Some(i) if replace => {
+            ds.columns[i] = Column::Numeric(values);
+            ds.variables[i].date = None;
+        }
         Some(_) => return invalid(format!("There is already a variable named {name}. Choose another name.")),
         None => {
             ds.add_variable(name, Column::Numeric(values))?;
@@ -429,6 +432,13 @@ fn days_in_month(y: i64, m: i64) -> i64 {
 /// The dates of a variable as days since 1970-01-01; and the count and first example of text that isn't a date.
 fn dates(ds: &Dataset, name: &str, src: DateSource) -> Result<(Vec<Option<f64>>, usize, Option<String>)> {
     let i = ds.find(name).ok_or_else(|| Error::Invalid(format!("There is no variable named {name}.")))?;
+    // A date variable says itself how its dates are stored.
+    if let Some(kind) = ds.variables[i].date {
+        if kind == crate::dates::DateKind::Time {
+            return invalid(format!("{name} holds times, not dates."));
+        }
+        return Ok((valid_values(ds, name)?.into_iter().map(|v| v.map(|x| crate::dates::as_days(kind, x))).collect(), 0, None));
+    }
     let text = matches!(src, DateSource::TextYmd | DateSource::TextMdy | DateSource::TextDmy);
     match (&ds.columns[i], text) {
         (Column::Text(t), true) => {
@@ -478,6 +488,8 @@ pub enum DatePart {
     Minute,
     /// Days since 1970-01-01: a plain number to sort, subtract or plot dates with.
     DayNumber,
+    /// The date itself, as a date variable (from text, or from another program's date numbers).
+    Date,
 }
 
 impl DatePart {
@@ -491,6 +503,7 @@ impl DatePart {
             DatePart::Hour => "hour",
             DatePart::Minute => "minute",
             DatePart::DayNumber => "days",
+            DatePart::Date => "date",
         }
     }
     fn words(self) -> &'static str {
@@ -503,6 +516,7 @@ impl DatePart {
             DatePart::Hour => "Hour",
             DatePart::Minute => "Minute",
             DatePart::DayNumber => "Days since 1970-01-01",
+            DatePart::Date => "Date",
         }
     }
 }
@@ -541,6 +555,7 @@ pub fn date_parts(ds: &mut Dataset, spec: &DatePartsSpec) -> Result<Report> {
                     DatePart::Hour => (secs / 3600) as f64,
                     DatePart::Minute => ((secs % 3600) / 60) as f64,
                     DatePart::DayNumber => x,
+                    DatePart::Date => x.floor(),
                 })
             })
             .collect();
@@ -548,6 +563,9 @@ pub fn date_parts(ds: &mut Dataset, spec: &DatePartsSpec) -> Result<Report> {
         let measure = if matches!(part, DatePart::Month | DatePart::Weekday) { Measure::Ordinal } else { Measure::Scale };
         first.get_or_insert_with(|| counts(&values));
         put(ds, &name, values, format!("{}: {}", src_label, part.words()), measure, false)?;
+        if part == DatePart::Date {
+            ds.variable_mut(&name)?.date = Some(crate::dates::DateKind::Date);
+        }
         if part == DatePart::Weekday {
             let days = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
             ds.variable_mut(&name)?.value_labels = days.iter().enumerate().map(|(i, l)| ValueLabel { value: (i + 1) as f64, label: l.to_string() }).collect();

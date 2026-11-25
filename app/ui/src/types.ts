@@ -13,6 +13,8 @@ export interface VariableInfo {
   label: string;
   measure: Measure;
   type: 'numeric' | 'text';
+  /** A numeric variable that holds dates or times, shown as 2026-01-05, 2026-01-05T14:30:00 or 14:30:00. */
+  date?: 'date' | 'date_time' | 'time' | null;
   value_labels: ValueLabel[];
   missing_values: number[];
   /** Inclusive ranges of missing codes, from files that declare them (shown, not yet editable). */
@@ -55,7 +57,7 @@ export interface ProjectState {
 }
 
 /** A Data View cell: a number, text, empty (null), or a user-missing code. */
-export type CellValue = number | string | null | { missing: number };
+export type CellValue = number | string | null | { missing: number; text?: string };
 
 export interface RowsPage {
   start: number;
@@ -66,6 +68,8 @@ export interface GroupCode {
   code: number;
   label: string | null;
   count: number;
+  /** The code counts days or seconds; the label is the date. */
+  date?: boolean;
 }
 
 export type ResultCell =

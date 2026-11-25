@@ -3,6 +3,7 @@
 //! Formatting lives in one place so tables, the template writer and the AI writer all write numbers the same way.
 //! Italic statistic symbols are marked with asterisks (`*t*`), which the interface and the exports turn into italics.
 
+use crate::dates::DateKind;
 use crate::result::ResultBundle;
 
 /// A number with a fixed number of decimals, with a true minus sign.
@@ -209,27 +210,31 @@ pub fn participants_paragraph(frequencies: &[&ResultBundle], descriptives: Optio
             let get = |s: &str| d.number(&format!("{key}.{s}"));
             let n = get("n")? as usize;
             let mut parts = Vec::new();
+            // A date variable's values are written as dates, and its spread in days or seconds.
+            let kind = d.text(&format!("{key}.date")).and_then(DateKind::from_words);
+            let num = |x: f64, places: usize| kind.map_or_else(|| num(x, places), |k| crate::dates::format(k, x));
+            let spread = |x: f64| kind.map_or_else(|| num(x, 2), |k| format!("{} {}", crate::apa::num(x, 2), k.unit()));
             if n < total {
                 parts.push(format!("Of the {total} participants, {n} reported {label}."));
             }
             match (has("mean").then(|| get("mean")).flatten(), has("sd").then(|| get("sd")).flatten()) {
-                (Some(m), Some(sd)) => parts.push(format!("The mean {label} was {} (*SD* = {}).", num(m, 2), num(sd, 2))),
+                (Some(m), Some(sd)) => parts.push(format!("The mean {label} was {} (*SD* = {}).", num(m, 2), spread(sd))),
                 (Some(m), None) => parts.push(format!("The mean {label} was {}.", num(m, 2))),
-                (None, Some(sd)) => parts.push(format!("The standard deviation of {label} was {}.", num(sd, 2))),
+                (None, Some(sd)) => parts.push(format!("The standard deviation of {label} was {}.", spread(sd))),
                 (None, None) => {}
             }
             let (min, max) = (has("min").then(|| get("min")).flatten(), has("max").then(|| get("max")).flatten());
             let range = has("range").then(|| get("range")).flatten();
             match (min, max) {
                 (Some(lo), Some(hi)) => {
-                    let r = range.map(|r| format!(", a range of {}", num(r, 2))).unwrap_or_default();
+                    let r = range.map(|r| format!(", a range of {}", spread(r))).unwrap_or_default();
                     parts.push(format!("The lowest {label} was {} and the highest was {}{r}.", num(lo, 2), num(hi, 2)));
                 }
                 (Some(lo), None) => parts.push(format!("The lowest {label} was {}.", num(lo, 2))),
                 (None, Some(hi)) => parts.push(format!("The highest {label} was {}.", num(hi, 2))),
                 (None, None) => {
                     if let Some(r) = range {
-                        parts.push(format!("The range of {label} was {}.", num(r, 2)));
+                        parts.push(format!("The range of {label} was {}.", spread(r)));
                     }
                 }
             }

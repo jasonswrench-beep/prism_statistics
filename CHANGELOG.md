@@ -8,6 +8,25 @@
 - **Updates:** an installer is fetched only from the announced version's own release page, and its signature must name that version, so an announcement can't pass off another signed file as a newer version. The same holds for Return to the previous version.
 - The URL library is updated (2.5.9) for a published advisory.
 
+### Dates
+
+- **Dates from .sav, .dta, .sas7bdat and .xlsx files are date variables** (Date, Date and time, or Time under Type in Variable View); they used to arrive as text. They sort in order, can be subtracted, grouped and charted, and are shown as 2026-01-05, 2026-01-05T14:30:00 and 14:30:00 (a space does for the T when typing, and the seconds can be left out). Checked against R's own dates and haven's reading of the same files, before 1970 and before 1900 included.
+- Frequencies, descriptive statistics, histograms, box plots and scatterplots show dates, with dates on the axes. Any other analysis uses the numbers underneath (days since 1970-01-01, or seconds) and says so in its method note.
+- Compute Variable and Select Cases take dates: `visit >= "2026-01-05"`, `date("2026-01-05")`, `datetime("2026-01-05 14:30")`, `time("14:30")`. A date compared as plain text is refused, since it would give wrong answers.
+- Transform › Date and Time… reads a date variable without asking how it is stored, and can make a date variable from text.
+- File › Export writes dates as ISO text in a .csv file and as real dates in a .sav file.
+- A span of time over 24 hours keeps its hours (27:46:40); it used to lose its whole days. A .sas7bdat date whose format has its width (DATE9.) is read as a date.
+- A project file holds a date variable as the same text as before, with its kind beside it, so earlier versions and the suite's other tools still open it and see the dates as text. A project saved by an earlier version keeps its dates as text.
+
+### Measures
+
+- The message after opening a text or workbook file names the identifiers measured as nominal, and the variables measured as scale that hold only a few codes (0 and 1, or 1 to 5).
+- Data Health lists those variables and offers, with one click and a preview, to make two codes nominal and a few codes ordinal. They aren't changed on opening: a measure other than scale makes decision trees, forests and boosting classify an outcome, and changes the estimator Confirmatory Factor Analysis starts with.
+
+### Privacy
+
+- The assistant setup hides the account name in the program's path on screen. Copy still copies the whole setting, and the whole path can be shown.
+
 ### Fixes
 
 - **Text files:** versions 0.2.0 to 0.2.2 left out a case whose every cell was empty (a row of nothing but delimiters), counting it as a blank row, and said nothing about an empty line. A case with every cell empty is kept again, and empty lines between rows are counted in the message. Open the original file again if it may hold such cases.

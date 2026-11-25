@@ -6,6 +6,7 @@
 //! reference tests check PrismStatistics against, with the same choices (Welch's t test, no continuity correction, sum
 //! contrasts for Type III sums of squares), so the numbers should agree. Where R's defaults differ, the script says so.
 
+use prism_engine::dates::DateKind;
 use prism_engine::model::Variable;
 use prism_engine::project::Project;
 use serde_json::Value;
@@ -149,6 +150,19 @@ fn read_data(p: &Project) -> Vec<String> {
             out.push(format!("d <- read.csv(sub(\"\\\\.jasp$\", \".csv\", {path}), check.names = FALSE, na.strings = \"\")"));
         }
         _ => out.push(format!("d <- read.csv({path}, check.names = FALSE, na.strings = \"\")  # adjust for this file type")),
+    }
+    if matches!(ext.as_str(), "xlsx" | "xlsm" | "xls") {
+        // readxl gives every date cell as a date-time; the numbers here are days for dates, seconds for the others.
+        for v in &p.dataset.variables {
+            let Some(k) = v.date else { continue };
+            let n = src.report.renamed.iter().find(|(_, to)| *to == v.name).map_or(&v.name, |(from, _)| from);
+            let expr = match k {
+                DateKind::Date => "as.numeric(as.Date(v))",
+                DateKind::DateTime => "as.numeric(v)",
+                DateKind::Time => "if (inherits(v, \"POSIXct\")) as.numeric(v) - as.numeric(as.POSIXct(\"1899-12-31\", tz = \"UTC\")) else as.numeric(v)",
+            };
+            out.push(format!("if ({n} %in% names(d)) d[[{n}]] <- local({{ v <- d[[{n}]]; {expr} }})  # {} as a number, as in PrismStatistics", k.words(), n = q(n)));
+        }
     }
     for (from, to) in &src.report.renamed {
         out.push(format!("names(d)[names(d) == {}] <- {}  # renamed on import, as in PrismStatistics", q(from), q(to)));
@@ -1432,7 +1446,8 @@ pub fn script(p: &Project) -> String {
                 let a = &op.args;
                 out.push(String::new());
                 let target = a["target"].as_str().unwrap_or("");
-                match crate::rexpr::to_r(a["formula"].as_str().unwrap_or("")) {
+                let formula = prism_engine::dates::expand(&p.dataset, a["formula"].as_str().unwrap_or("")).unwrap_or_else(|_| a["formula"].as_str().unwrap_or("").to_string());
+                match crate::rexpr::to_r(&formula) {
                     Ok((expr, rows)) => {
                         if rows && !row_helpers {
                             row_helpers = true;
@@ -1504,11 +1519,17 @@ pub fn script(p: &Project) -> String {
                     out.push("      t <- as.POSIXct(sprintf(\"%04d-%02d-%02d %02d:%02d:%02d\", a[o[1]], a[o[2]], a[o[3]], a[4], a[5], a[6]), format = \"%Y-%m-%d %H:%M:%S\", tz = \"UTC\")".to_string());
                     out.push("      as.numeric(t) / 86400".to_string());
                     out.push("    }, 0)".to_string());
-                    out.push("  } else switch(src, spreadsheet = x - 25569, seconds1582 = x / 86400 - 141428, days1960 = x - 3653, seconds1960 = x / 86400 - 3653)".to_string());
+                    out.push("  } else switch(src, spreadsheet = x - 25569, seconds1582 = x / 86400 - 141428, days1960 = x - 3653, seconds1960 = x / 86400 - 3653, date = x, datetime = x / 86400)".to_string());
                     out.push("}".to_string());
                     out.push("lt <- function(days) as.POSIXlt(round(days * 86400), origin = \"1970-01-01\", tz = \"UTC\")".to_string());
                 }
-                let src = a["source"].as_str().unwrap_or("text_ymd");
+                // A date variable is days or seconds since 1970 whatever the setting says.
+                let first = a["variable"].as_str().or(a["start"].as_str()).unwrap_or("");
+                let src = match p.dataset.find(first).and_then(|i| p.dataset.variables[i].date) {
+                    Some(DateKind::Date) => "date",
+                    Some(_) => "datetime",
+                    None => a["source"].as_str().unwrap_or("text_ymd"),
+                };
                 out.push(String::new());
                 if op.command == "date_parts" {
                     let v = a["variable"].as_str().unwrap_or("");
@@ -1522,6 +1543,7 @@ pub fn script(p: &Project) -> String {
                             "day_of_year" => ("yday", "t$yday + 1"),
                             "hour" => ("hour", "t$hour"),
                             "minute" => ("minute", "t$min"),
+                            "date" => ("date", "floor(dd)"),
                             _ => ("days", "dd"),
                         };
                         out.push(format!("d[[{}]] <- {expr}", q(&format!("{v}_{key}"))));
@@ -1730,7 +1752,7 @@ pub fn script(p: &Project) -> String {
                     let data = &op.args["data"];
                     if cmd != "power" && data.is_object() {
                         if let Some(f) = data["filter"].as_str() {
-                            match crate::rexpr::to_r(f) {
+                            match crate::rexpr::to_r(&prism_engine::dates::expand(&p.dataset, f).unwrap_or_else(|_| f.to_string())) {
                                 Ok((expr, rows)) => {
                                     if rows && !row_helpers {
                                         row_helpers = true;

@@ -597,7 +597,15 @@ impl Session {
                     return Err(format!("There is no case {} (the data have {n}).", a.row + 1));
                 }
                 let text = a.value.as_deref().map(str::trim).filter(|t| !t.is_empty());
+                let kind = ds.variables[i].date;
                 let old = match &mut ds.columns[i] {
+                    Column::Numeric(v) if kind.is_some() => {
+                        let kind = kind.expect("a date");
+                        let new = text.map(|t| prism_engine::dates::read(kind, t, &a.name)).transpose()?;
+                        let old = v[a.row].map_or(Value::Null, |x| json!(prism_engine::dates::format(kind, x)));
+                        v[a.row] = new;
+                        old
+                    }
                     Column::Numeric(v) => {
                         let new = match text {
                             None => None,
@@ -1279,7 +1287,7 @@ impl Session {
                     Column::Text(x) => ("text", x.iter().filter(|v| v.is_none()).count()),
                 };
                 json!({
-                    "id": v.id, "name": v.name, "label": v.label, "measure": v.measure, "type": kind,
+                    "id": v.id, "name": v.name, "label": v.label, "measure": v.measure, "type": kind, "date": v.date,
                     "value_labels": v.value_labels, "missing_values": v.missing_values, "missing_ranges": v.missing_ranges, "empty": empty,
                 })
             })
@@ -1300,7 +1308,10 @@ impl Session {
                     .map(|(v, c)| match c {
                         Column::Numeric(x) => match x[r] {
                             None => Value::Null,
+                            Some(n) if v.is_user_missing(n) && v.date.is_some() => json!({ "missing": n, "text": v.number_text(n) }),
                             Some(n) if v.is_user_missing(n) => json!({ "missing": n }),
+                            // A date goes as its text: that is what Data View shows and what is typed back.
+                            Some(n) if v.date.is_some() => json!(v.number_text(n)),
                             Some(n) => json!(n),
                         },
                         Column::Text(x) => x[r].as_ref().map_or(Value::Null, |s| json!(s)),
@@ -1336,7 +1347,7 @@ impl Session {
             for &c in &cols {
                 let v = &ds.variables[c];
                 let found = match &ds.columns[c] {
-                    Column::Numeric(x) => x[r].is_some_and(|n| hit(&format!("{n}")) || (labels && v.value_labels.iter().any(|l| l.value == n && hit(&l.label)))),
+                    Column::Numeric(x) => x[r].is_some_and(|n| hit(&v.date.map_or_else(|| format!("{n}"), |k| prism_engine::dates::format(k, n))) || (labels && v.value_labels.iter().any(|l| l.value == n && hit(&l.label)))),
                     Column::Text(x) => x[r].as_deref().is_some_and(hit),
                 };
                 if found {
@@ -1368,7 +1379,9 @@ impl Session {
         if codes.len() > 50 {
             return Err(format!("{} has {} different values, which is too many to be a grouping variable.", var.display_name(), codes.len()));
         }
-        Ok(json!(codes.iter().map(|(v, n)| json!({ "code": v, "label": var.value_label(*v), "count": n })).collect::<Vec<_>>()))
+        // A date's code is a count of days or seconds, so it is shown as the date.
+        let label = |v: f64| if var.date.is_some() { Some(var.value_text(v)) } else { var.value_label(v).map(str::to_string) };
+        Ok(json!(codes.iter().map(|(v, n)| json!({ "code": v, "label": label(*v), "count": n, "date": var.date.is_some() })).collect::<Vec<_>>()))
     }
 }
 
@@ -1564,9 +1577,13 @@ fn run_on(ds: &Dataset, command: &str, args: &Value) -> Result<Vec<(ResultBundle
         "irt" => vec![irt::run(ds, &spec(args)?).map_err(e)?],
         other => return Err(format!("\"{other}\" is not an analysis.")),
     };
+    // An analysis that doesn't show dates as dates says what it counted.
+    let dates = if matches!(command, "frequencies" | "descriptives") { Vec::new() } else { prism_engine::dates::kinds(ds, recheck::named(ds, args).unwrap_or_default().into_iter()) };
+    let note: String = dates.iter().map(|(name, k)| format!(" {name} is a {}; where its values enter a calculation they are {}.", k.words(), k.counted())).collect();
     Ok(bundles
         .into_iter()
-        .map(|b| {
+        .map(|mut b| {
+            b.method_note.push_str(&note);
             let p = templates::paragraph(&b);
             (b, p)
         })
@@ -1868,6 +1885,67 @@ mod tests {
         let ids = json!([f[0]["id"], d[0]["id"]]);
         let p = s.handle("participants", json!({ "ids": ids })).unwrap();
         assert!(p["paragraph"].as_str().unwrap().starts_with("The sample included 7 participants. For g, 42.9% A (*n* = 3)"), "{p}");
+    }
+
+    #[test]
+    fn dates_are_shown_typed_found_and_drawn_as_dates() {
+        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../prism-engine/tests/reference/dates.sav");
+        let mut s = Session::default();
+        let b64 = base64::engine::general_purpose::STANDARD.encode(std::fs::read(file).unwrap());
+        let r = s.handle("open_bytes", json!({ "file_name": "dates.sav", "base64": b64 })).unwrap();
+        assert_eq!((&r["dataset"]["variables"][0]["date"], &r["dataset"]["variables"][0]["type"]), (&json!("date"), &json!("numeric")));
+        // Data View: the text, and typing it back.
+        let rows = s.handle("rows", json!({ "start": 0, "count": 5 })).unwrap();
+        assert_eq!(rows["rows"][0], json!(["2026-01-05", "2026-01-05T14:30:05", "14:30:05"]));
+        assert_eq!(rows["rows"][4], json!([null, null, null]));
+        let row = s.handle("set_cell", json!({ "row": 0, "name": "t", "value": "2026-01-05 15:00" })).unwrap();
+        assert_eq!(row["rows"][0][1], "2026-01-05T15:00:00");
+        assert!(s.handle("set_cell", json!({ "row": 0, "name": "d", "value": "20458" })).unwrap_err().contains("Type it as 2026-01-05"));
+        assert_eq!(s.handle("find", json!({ "text": "2026-01" })).unwrap()["total"], 3);
+        let op = s.project.as_ref().unwrap().operations.last().unwrap().clone();
+        assert_eq!((op.command.as_str(), &op.args["old"]), ("set_cell", &json!("2026-01-05T14:30:05")));
+        s.handle("undo", json!({})).unwrap();
+        // Group codes and category tables.
+        let codes = s.handle("group_codes", json!({ "name": "d" })).unwrap();
+        assert_eq!((&codes[0]["label"], &codes[0]["date"]), (&json!("1583-01-01"), &json!(true)));
+        let f = s.handle("frequencies", json!({ "variables": ["d"] })).unwrap();
+        assert!(f.to_string().contains("2024-02-29") && !f[0]["bundle"]["tables"].to_string().contains("19782"), "{f}");
+        // Charts have dates on their axes, and the pictures pass the cleaning a project's are put through.
+        for args in [json!({ "kind": "histogram", "variables": ["d"], "normal": true }), json!({ "kind": "boxplot", "variables": ["t"] }), json!({ "kind": "scatter", "x": "d", "y": "t", "line": true }), json!({ "kind": "boxplot", "variables": ["h"] })] {
+            let out = s.handle("chart", args.clone()).unwrap();
+            let b = &out[0]["bundle"];
+            assert_eq!(b["status"]["state"], "ok", "{args}: {out}");
+            let svg = b["charts"][0]["svg"].as_str().unwrap();
+            if args["variables"][0] != "h" {
+                assert!(svg.contains(">2000<"), "{args}: {svg}");
+            } else {
+                assert!(svg.contains(":00<"), "{svg}");
+            }
+            let clean = prism_engine::svg_clean::clean(svg).expect("the engine's own parts");
+            assert_eq!(clean.matches("<text").count(), svg.matches("<text").count(), "{args}");
+            assert!(b["method_note"].as_str().unwrap().contains("where its values enter a calculation"), "{args}");
+        }
+        assert!(s.handle("chart", json!({ "kind": "boxplot", "variables": ["d", "t"] })).unwrap_err().contains("different kinds of dates"));
+        // An analysis of numbers says what it counted.
+        let r = s.handle("correlation", json!({ "variables": ["d", "h"] })).unwrap();
+        let note = r[0]["bundle"]["method_note"].as_str().unwrap();
+        assert!(note.contains("d is a date; where its values enter a calculation they are the number of days since 1970-01-01.") && note.contains("h is a time;"), "{note}");
+        // Saved, opened again, and up to date.
+        let path = std::env::temp_dir().join(format!("prism-dates-{}.pstat", std::process::id()));
+        s.handle("save_project", json!({ "path": path.to_string_lossy() })).unwrap();
+        let mut again = Session::default();
+        again.handle("open_project", json!({ "path": path.to_string_lossy() })).unwrap();
+        assert_eq!(again.project.as_ref().unwrap().dataset, s.project.as_ref().unwrap().dataset);
+        assert!(again.handle("results", json!({})).unwrap().as_array().unwrap().iter().all(|r| r["stale"] == false));
+        let _ = std::fs::remove_file(&path);
+        // The R script reads the same numbers from the same file.
+        s.handle("compute_variable", json!({ "target": "late", "formula": "d >= \"2024-02-29\"" })).unwrap();
+        s.handle("date_parts", json!({ "variable": "t", "source": "text_ymd", "parts": ["year", "hour", "date"] })).unwrap();
+        let script = rscript::script(s.project.as_ref().unwrap());
+        assert!(script.contains("`d` >= 19782") && script.contains("\"datetime\")") && script.contains("floor(dd)"), "{script}");
+        if let Ok(out) = std::env::var("PRISM_WRITE_DATES") {
+            std::fs::write(std::path::Path::new(&out).join("dates.R"), format!("{script}\nprint(d[[\"late\"]]); print(d[[\"t_year\"]]); print(d[[\"t_hour\"]]); print(d[[\"t_date\"]])\n")).unwrap();
+        }
     }
 
     /// One run of every analysis, on variables g and g2 (codes 1 and 2) and y.

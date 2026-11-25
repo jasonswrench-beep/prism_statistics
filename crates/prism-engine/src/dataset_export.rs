@@ -1,7 +1,7 @@
 //! The dataset itself, written out (development list item 8): File › Export › Data as CSV or .sav.
 //!
 //! - **CSV**: UTF-8 with a header row of variable names, the values as numbers or text, an empty field for an empty
-//!   cell. With `labels`, a numeric variable's value labels are written in place of the codes. User-missing codes are
+//!   cell; a date is written as ISO text (2026-01-05). With `labels`, a numeric variable's value labels are written in place of the codes. User-missing codes are
 //!   written as they are (they are values in the data), and a sidecar is not written: the CSV says what the data say.
 //! - **.sav**: variable names, labels, measures, value labels and user-missing codes (up to three values, or one range
 //!   and one value, as the format allows) are kept, with the data uncompressed (`.sav`) or compressed (`.zsav`). Text
@@ -13,11 +13,12 @@
 use std::io::{Cursor, Write};
 use std::sync::Arc;
 
-use arrow_array::{ArrayRef, Float64Array, RecordBatch, StringArray};
+use arrow_array::{Array, ArrayRef, Date32Array, DurationMicrosecondArray, Float64Array, RecordBatch, StringArray, TimestampMicrosecondArray};
 use arrow_schema::{DataType, Field, Schema};
 
+use crate::dates::DateKind;
 use crate::error::{Error, Result};
-use crate::model::{format_code, Column, Dataset, Measure};
+use crate::model::{format_code, Column, Dataset, Measure, Variable};
 
 /// A CSV field, quoted when it holds a comma, a quote or a line break (and a leading = + - @ is not altered: this is
 /// data for statistics programs, not a spreadsheet formula).
@@ -43,8 +44,8 @@ pub fn to_csv(ds: &Dataset, labels: bool) -> Vec<u8> {
             .map(|(v, c)| match c {
                 Column::Numeric(x) => match x[r] {
                     None => String::new(),
-                    Some(n) if labels => field(&v.value_label(n).map_or_else(|| number(n), str::to_string)),
-                    Some(n) => number(n),
+                    Some(n) if labels => field(&v.value_label(n).map_or_else(|| shown(v, n), str::to_string)),
+                    Some(n) => shown(v, n),
                 },
                 Column::Text(x) => x[r].as_deref().map(field).unwrap_or_default(),
             })
@@ -53,6 +54,14 @@ pub fn to_csv(ds: &Dataset, labels: bool) -> Vec<u8> {
         out.extend_from_slice(b"\r\n");
     }
     out
+}
+
+/// A date as ISO text, any other number as [`number`].
+fn shown(v: &Variable, n: f64) -> String {
+    match v.date {
+        Some(k) => crate::dates::format(k, n),
+        None => number(n),
+    }
 }
 
 /// A number written so that it reads back exactly: whole numbers without ".0", others in the shortest exact form.
@@ -77,17 +86,26 @@ pub fn to_sav(ds: &Dataset, zsav: bool) -> Result<Vec<u8>> {
         }
         match c {
             Column::Numeric(x) => {
-                fields.push(Field::new(&v.name, DataType::Float64, true));
-                arrays.push(Arc::new(Float64Array::from(x.clone())));
+                // Labels and missing codes of a date variable are in the file's own unit, seconds since 1582-10-14.
+                let stored = |n: f64| v.date.map_or(n, |k| crate::statfile::to_sav_seconds(k, n));
+                let micros = |c: &Option<f64>| c.map(|s| (s * 1e6).round() as i64);
+                let array: ArrayRef = match v.date {
+                    None => Arc::new(Float64Array::from(x.clone())),
+                    Some(DateKind::Date) => Arc::new(Date32Array::from(x.iter().map(|c| c.map(|d| d.floor() as i32)).collect::<Vec<_>>())),
+                    Some(DateKind::DateTime) => Arc::new(TimestampMicrosecondArray::from(x.iter().map(micros).collect::<Vec<_>>())),
+                    Some(DateKind::Time) => Arc::new(DurationMicrosecondArray::from(x.iter().map(micros).collect::<Vec<_>>())),
+                };
+                fields.push(Field::new(&v.name, array.data_type().clone(), true));
+                arrays.push(array);
                 if !v.value_labels.is_empty() {
-                    meta.variable_value_labels.insert(v.name.clone(), v.value_labels.iter().map(|l| (Value::Numeric(l.value), l.label.clone())).collect());
+                    meta.variable_value_labels.insert(v.name.clone(), v.value_labels.iter().map(|l| (Value::Numeric(stored(l.value)), l.label.clone())).collect());
                 }
                 let mut missing: Vec<MissingSpec> = Vec::new();
                 match (v.missing_ranges.as_slice(), v.missing_values.as_slice()) {
-                    ([], vals) => missing.extend(vals.iter().take(3).map(|m| MissingSpec::Value(*m))),
+                    ([], vals) => missing.extend(vals.iter().take(3).map(|m| MissingSpec::Value(stored(*m)))),
                     ([(lo, hi), ..], vals) => {
-                        missing.push(MissingSpec::Range { lo: *lo, hi: *hi });
-                        missing.extend(vals.iter().take(1).map(|m| MissingSpec::Value(*m)));
+                        missing.push(MissingSpec::Range { lo: stored(*lo), hi: stored(*hi) });
+                        missing.extend(vals.iter().take(1).map(|m| MissingSpec::Value(stored(*m))));
                     }
                 }
                 let kept = missing.len();
@@ -99,7 +117,16 @@ pub fn to_sav(ds: &Dataset, zsav: bool) -> Result<Vec<u8>> {
                     meta.variable_missing_values.insert(v.name.clone(), missing);
                 }
                 let decimals = x.iter().flatten().map(|n| decimals(*n)).max().unwrap_or(0).min(16);
-                meta.variable_formats.insert(v.name.clone(), format!("F{}.{decimals}", (decimals + 10).min(40)));
+                let fractions = x.iter().flatten().any(|n| n.fract() != 0.0);
+                meta.variable_formats.insert(
+                    v.name.clone(),
+                    match v.date {
+                        Some(DateKind::Date) => "SDATE10".to_string(),
+                        Some(DateKind::DateTime) => if fractions { "DATETIME26.5".into() } else { "DATETIME20".into() },
+                        Some(DateKind::Time) => if fractions { "TIME16.5".into() } else { "TIME10".into() },
+                        None => format!("F{}.{decimals}", (decimals + 10).min(40)),
+                    },
+                );
             }
             Column::Text(x) => {
                 let width = x.iter().flatten().map(|s| s.len()).max().unwrap_or(1).max(1);

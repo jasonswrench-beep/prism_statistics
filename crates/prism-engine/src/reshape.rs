@@ -75,6 +75,17 @@ fn take(col: &Column, rows: &[Option<usize>]) -> Column {
     }
 }
 
+/// What a numeric variable holds, for a message.
+fn what(v: &Variable) -> String {
+    v.date.map_or("numbers".to_string(), |k| format!("{}s", k.words()))
+}
+
+/// The kind of date a summary of a date variable is: its mean, median, lowest, highest, first and last are dates too.
+fn summary_date(ds: &Dataset, s: &Summary) -> Option<crate::dates::DateKind> {
+    let kind = s.source.as_ref().and_then(|src| ds.find(src)).and_then(|i| ds.variables[i].date)?;
+    matches!(s.function, Fun::Mean | Fun::Median | Fun::Min | Fun::Max | Fun::First | Fun::Last).then_some(kind)
+}
+
 /// Adds a variable with another's settings.
 fn add_like(ds: &mut Dataset, name: &str, column: Column, like: &Variable) -> Result<()> {
     ds.add_variable(name, column)?;
@@ -84,6 +95,7 @@ fn add_like(ds: &mut Dataset, name: &str, column: Column, like: &Variable) -> Re
     v.value_labels = like.value_labels.clone();
     v.missing_values = like.missing_values.clone();
     v.missing_ranges = like.missing_ranges.clone();
+    v.date = like.date;
     Ok(())
 }
 
@@ -120,6 +132,9 @@ pub fn append(ds: &mut Dataset, other: &Dataset, source: Option<&str>) -> Result
             let same = matches!((&ds.columns[i], &other.columns[j]), (Column::Numeric(_), Column::Numeric(_)) | (Column::Text(_), Column::Text(_)));
             if !same {
                 return invalid(format!("{} holds numbers in one file and text in the other; make them the same type before appending.", v.name));
+            }
+            if ds.variables[i].date != v.date {
+                return invalid(format!("{} holds {} in one file and {} in the other; make them the same type before appending.", v.name, what(&ds.variables[i]), what(v)));
             }
         }
     }
@@ -216,6 +231,9 @@ pub fn merge(ds: &mut Dataset, other: &Dataset, keys: &[String], join: Join) -> 
         let same = matches!((&ds.columns[a], &other.columns[b]), (Column::Numeric(_), Column::Numeric(_)) | (Column::Text(_), Column::Text(_)));
         if !same {
             return invalid(format!("The key {k} holds numbers in one file and text in the other."));
+        }
+        if ds.variables[a].date != other.variables[b].date {
+            return invalid(format!("The key {k} holds {} in one file and {} in the other.", what(&ds.variables[a]), what(&other.variables[b])));
         }
         ki.push((a, b));
     }
@@ -498,7 +516,10 @@ pub fn aggregate(ds: &mut Dataset, spec: &AggregateSpec) -> Result<AggregateRepo
         }
         for (s, sum) in spec.summaries.iter().enumerate() {
             ds.add_variable(&sum.target, Column::Numeric((0..n).map(|r| group_of[r].and_then(|g| values[s][g])).collect()))?;
-            ds.variable_mut(&sum.target)?.label = label_for(sum);
+            let kind = summary_date(ds, sum);
+            let v = ds.variable_mut(&sum.target)?;
+            v.label = label_for(sum);
+            v.date = kind;
         }
         return Ok(AggregateReport { groups: ng, rows: n, names: spec.summaries.iter().map(|s| s.target.clone()).collect() });
     }
@@ -528,7 +549,9 @@ pub fn aggregate(ds: &mut Dataset, spec: &AggregateSpec) -> Result<AggregateRepo
             return invalid(format!("A summary is named like a break variable ({}).", sum.target));
         }
         out.add_variable(&sum.target, Column::Numeric(order.iter().map(|&g| values[s][g]).collect()))?;
-        out.variable_mut(&sum.target)?.label = label_for(sum);
+        let v = out.variable_mut(&sum.target)?;
+        v.label = label_for(sum);
+        v.date = summary_date(ds, sum);
     }
     *ds = out;
     Ok(AggregateReport { groups: ng, rows: ng, names: spec.summaries.iter().map(|s| s.target.clone()).collect() })
@@ -582,6 +605,9 @@ pub fn to_long(ds: &mut Dataset, spec: &LongSpec) -> Result<ReshapeReport> {
         let numeric = matches!(ds.columns[idx[0]], Column::Numeric(_));
         if idx.iter().any(|&i| matches!(ds.columns[i], Column::Numeric(_)) != numeric) {
             return invalid(format!("The variables stacked into {} must all be numbers or all text.", s.target));
+        }
+        if idx.iter().any(|&i| ds.variables[i].date != ds.variables[idx[0]].date) {
+            return invalid(format!("The variables stacked into {} must all be the same kind of date, or none a date.", s.target));
         }
         for i in idx {
             if stacked.contains(&i) {

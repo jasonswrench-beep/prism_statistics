@@ -43,6 +43,7 @@ fn put(ds: &mut Dataset, name: &str, column: Column, label: Option<&str>, replac
     match ds.find(name) {
         Some(i) if replace => {
             ds.columns[i] = column;
+            ds.variables[i].date = None;
         }
         Some(_) => return invalid(format!("There is already a variable named {name}. Choose another name, or choose to replace its values.")),
         None => {
@@ -72,7 +73,7 @@ pub fn check_formula(text: &str) -> std::result::Result<(), String> {
 /// D1: computes `target` from a formula such as `(pre + post) / 2` or `ifelse(age >= 18, 1, 0)`. A formula giving true or
 /// false makes 1 or 0; one giving text makes a text variable.
 pub fn compute(ds: &mut Dataset, target: &str, text: &str, label: Option<&str>, replace: bool) -> Result<Report> {
-    let f = formula::parse(text).map_err(|e| Error::Invalid(format!("The formula can't be read: {}.", e.message)))?;
+    let f = formula::parse(&crate::dates::expand(ds, text)?).map_err(|e| Error::Invalid(format!("The formula can't be read: {}.", e.message)))?;
     let names: Vec<String> = ds.variables.iter().map(|v| v.name.clone()).collect();
     let columns: Vec<Vec<Value>> = (0..ds.variables.len()).map(|i| formula_column(ds, i)).collect();
     let n = ds.n_rows();
@@ -169,6 +170,9 @@ pub fn recode(ds: &mut Dataset, variables: &[String], rules: &[Rule], into: Opti
             return invalid(format!("{name} holds text; recoding works on numeric variables."));
         };
         let var = &ds.variables[i];
+        if var.date.is_some() && into.is_none() {
+            return invalid(format!("{name} holds dates; recode it into a new variable instead of in place."));
+        }
         let new: Vec<Option<f64>> = old
             .iter()
             .map(|x| {

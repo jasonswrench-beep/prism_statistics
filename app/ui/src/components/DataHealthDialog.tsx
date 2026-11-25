@@ -6,13 +6,13 @@ import { useEffect, useState } from 'react';
 import { call } from '../bridge';
 import { Modal } from './Modal';
 
-type Fix = { kind: string; name: string; codes?: number[]; measure?: string };
+type Fix = { kind: string; name?: string; names?: string[]; codes?: number[]; measure?: string };
 type Finding = { kind: string; level: string; variables: string[]; message: string; cases: number[]; fix: Fix | null };
-type VarHealth = { name: string; kind: string; measure: string; valid: number; missing: number; user_missing: number; unique: number; min: number | null; max: number | null };
+type VarHealth = { name: string; kind: string; measure: string; valid: number; missing: number; user_missing: number; unique: number; min: number | null; max: number | null; dates?: [string, string] | null };
 type Health = { rows: number; variables: VarHealth[]; findings: Finding[] };
 type Preview = { summary: string; changes: [number, string, string][]; count: number };
 
-const fixLabel = (f: Fix) => (f.kind === 'to_numeric' ? 'Convert to numbers' : f.kind === 'mark_missing' ? 'Mark as missing codes' : 'Set measure to nominal');
+const fixLabel = (f: Fix) => (f.kind === 'to_numeric' ? 'Convert to numbers' : f.kind === 'mark_missing' ? 'Mark as missing codes' : `Set measure to ${f.measure ?? 'nominal'}`);
 const fmt = (v: number | null) => (v === null ? '' : Number.isInteger(v) ? String(v) : v.toPrecision(6).replace(/\.?0+$/, ''));
 
 export function DataHealthDialog({ onClose, onDone }: { onClose: () => void; onDone: (message: string) => void }) {
@@ -121,8 +121,8 @@ export function DataHealthDialog({ onClose, onDone }: { onClose: () => void; onD
                     <td>{v.missing}</td>
                     <td>{v.user_missing}</td>
                     <td>{v.unique}</td>
-                    <td>{fmt(v.min)}</td>
-                    <td>{fmt(v.max)}</td>
+                    <td>{v.dates ? v.dates[0] : fmt(v.min)}</td>
+                    <td>{v.dates ? v.dates[1] : fmt(v.max)}</td>
                   </tr>
                 ))}
               </tbody>

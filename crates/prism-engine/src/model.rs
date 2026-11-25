@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+use crate::dates::{self, DateKind};
 use crate::error::{Error, Result};
 
 /// The level of measurement shown in Variable View.
@@ -61,6 +62,9 @@ pub struct Variable {
     /// Ranges of codes that mean "missing", inclusive at both ends (from files that declare them, such as .sav).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub missing_ranges: Vec<(f64, f64)>,
+    /// The numbers are dates or times (dates.rs). Its column is numeric here, and ISO text in a project file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub date: Option<DateKind>,
 }
 
 impl Variable {
@@ -81,6 +85,14 @@ impl Variable {
     pub fn value_text(&self, value: f64) -> String {
         match self.value_label(value) {
             Some(l) => l.to_string(),
+            None => self.number_text(value),
+        }
+    }
+
+    /// A value as it is shown without its label: a date as a date, a number without a needless ".0".
+    pub fn number_text(&self, value: f64) -> String {
+        match self.date {
+            Some(k) => dates::format(k, value),
             None => format_code(value),
         }
     }
@@ -165,6 +177,11 @@ impl Columns {
 
     pub fn push(&mut self, c: Column) {
         self.0.push(Arc::new(c));
+    }
+
+    /// Replaces a column (without copying the old one, as `columns[i] = c` would when it is shared).
+    pub fn set(&mut self, i: usize, c: Column) {
+        self.0[i] = Arc::new(c);
     }
 
     pub fn insert(&mut self, i: usize, c: Column) {
@@ -252,11 +269,50 @@ impl<'de> Deserialize<'de> for Columns {
 
 /// A rectangular dataset.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(from = "DatasetFile", into = "DatasetFile")]
 pub struct Dataset {
     pub name: String,
     pub variables: Vec<Variable>,
     pub columns: Columns,
     next_id: u32,
+}
+
+/// A dataset as a project file holds it: date variables as ISO text, so a reader that doesn't know their kind shows the
+/// dates as text and nothing is lost (dates.rs).
+#[derive(Clone, Serialize, Deserialize)]
+struct DatasetFile {
+    name: String,
+    variables: Vec<Variable>,
+    columns: Columns,
+    next_id: u32,
+}
+
+impl From<Dataset> for DatasetFile {
+    fn from(mut d: Dataset) -> Self {
+        for i in 0..d.variables.len().min(d.columns.len()) {
+            if let (Some(k), Column::Numeric(v)) = (d.variables[i].date, &d.columns[i]) {
+                let text = dates::to_text(k, v);
+                d.columns.set(i, Column::Text(text));
+            }
+        }
+        DatasetFile { name: d.name, variables: d.variables, columns: d.columns, next_id: d.next_id }
+    }
+}
+
+impl From<DatasetFile> for Dataset {
+    fn from(f: DatasetFile) -> Self {
+        let mut d = Dataset { name: f.name, variables: f.variables, columns: f.columns, next_id: f.next_id };
+        for i in 0..d.variables.len().min(d.columns.len()) {
+            if let (Some(k), Column::Text(t)) = (d.variables[i].date, &d.columns[i]) {
+                match dates::from_text(k, t) {
+                    Some(v) => d.columns.set(i, Column::Numeric(v)),
+                    // Text that isn't dates stays text: the file was changed elsewhere, and its values are kept.
+                    None => d.variables[i].date = None,
+                }
+            }
+        }
+        d
+    }
 }
 
 impl Dataset {
@@ -315,7 +371,7 @@ impl Dataset {
             Column::Numeric(_) => Measure::Scale,
             Column::Text(_) => Measure::Nominal,
         };
-        self.variables.push(Variable { id, name: name.to_string(), label: String::new(), measure, value_labels: Vec::new(), missing_values: Vec::new(), missing_ranges: Vec::new() });
+        self.variables.push(Variable { id, name: name.to_string(), label: String::new(), measure, value_labels: Vec::new(), missing_values: Vec::new(), missing_ranges: Vec::new(), date: None });
         self.columns.push(column);
         Ok(id)
     }

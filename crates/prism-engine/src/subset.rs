@@ -63,7 +63,7 @@ pub fn select_rows(ds: &Dataset, rows: &[usize]) -> Dataset {
 /// The rows a filter keeps: those where the formula is true (or a nonzero number). Missing counts as not selected, as
 /// R's `subset` does.
 fn filtered(ds: &Dataset, text: &str) -> Result<Vec<usize>> {
-    let f = formula::parse(text).map_err(|e| Error::Invalid(format!("The Select cases condition can't be read: {}.", e.message)))?;
+    let f = formula::parse(&crate::dates::expand(ds, text)?).map_err(|e| Error::Invalid(format!("The Select cases condition can't be read: {}.", e.message)))?;
     let names: Vec<String> = ds.variables.iter().map(|v| v.name.clone()).collect();
     let columns: Vec<Vec<Value>> = (0..ds.variables.len())
         .map(|i| {

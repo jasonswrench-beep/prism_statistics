@@ -26,6 +26,8 @@ fn matches_haven(ds: &Dataset, want: &Value) {
         assert_eq!(col.len(), expected.len(), "{name}");
         for (r, e) in expected.iter().enumerate() {
             match col {
+                // A date variable's value, as its text.
+                Column::Numeric(v) if ds.variables[i].date.is_some() => assert_eq!(v[r].map(|x| ds.variables[i].value_text(x)).as_deref(), e.as_str(), "{name} row {r}"),
                 Column::Numeric(v) => assert_eq!(v[r], e.as_f64(), "{name} row {r}"),
                 // An empty string in the file is an empty cell here, as in a CSV file.
                 Column::Text(v) => assert_eq!(v[r].as_deref(), e.as_str().filter(|s| !s.is_empty()), "{name} row {r}"),

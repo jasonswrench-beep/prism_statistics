@@ -10,10 +10,11 @@
 //! - Numeric cells the file marks as missing become empty. A format's special missing codes (such as `.a` to `.z`) are
 //!   counted in the report, since they all become plain empty cells.
 //! - Empty text cells are empty, as in a CSV file.
-//! - Dates and times become ISO text ("2026-01-05", "2026-01-05T14:30:00") until date variables exist, with a note.
+//! - Dates, dates with times, and times become date variables (dates.rs), named in the report.
 
 use std::io::Cursor;
 
+use crate::dates::{micro, DateKind, DAY};
 use crate::error::{Error, Result};
 use crate::import::{unique_name, ImportReport};
 use crate::model::{Column, Dataset, Measure, ValueLabel};
@@ -32,6 +33,7 @@ struct Incoming {
 enum Data {
     Numeric(Vec<Option<f64>>),
     Text(Vec<Option<String>>),
+    Date(DateKind, Vec<Option<f64>>),
 }
 
 impl Incoming {
@@ -43,7 +45,7 @@ impl Incoming {
 /// Collects what the user should be told about the conversion.
 #[derive(Default)]
 struct Notes {
-    dates: Vec<String>,
+    dates: Vec<(String, DateKind)>,
     text_labels: Vec<String>,
     special_missing: usize,
     other: Vec<String>,
@@ -52,7 +54,7 @@ struct Notes {
 impl Notes {
     fn into_report(self, report: &mut ImportReport) {
         if !self.dates.is_empty() {
-            report.notes.push(format!("Dates and times were read as text (for example 2026-01-05) in: {}. Date variables are coming in a later release.", self.dates.join(", ")));
+            report.notes.push(format!("Dates and times: {}.", self.dates.iter().map(|(n, k)| format!("{n} ({})", k.words())).collect::<Vec<_>>().join(", ")));
         }
         if !self.text_labels.is_empty() {
             report.notes.push(format!("Value labels on text variables were not kept: {}.", self.text_labels.join(", ")));
@@ -73,14 +75,20 @@ fn assemble(name: &str, cols: Vec<Incoming>, notes: Notes) -> Result<(Dataset, I
         if used != c.name {
             report.renamed.push((c.name.clone(), used.clone()));
         }
+        let mut kind = None;
         let column = match c.data {
             Data::Numeric(v) => Column::Numeric(v),
+            Data::Date(k, v) => {
+                kind = Some(k);
+                Column::Numeric(v)
+            }
             Data::Text(v) => Column::Text(v.into_iter().map(|s| s.filter(|t| !t.trim().is_empty())).collect()),
         };
         let numeric = matches!(column, Column::Numeric(_));
         ds.add_variable(&used, column)?;
         let v = ds.variable_mut(&used)?;
         v.label = c.label.trim().to_string();
+        v.date = kind;
         if numeric {
             v.value_labels = c.value_labels;
             v.missing_values = c.missing_values;
@@ -101,30 +109,28 @@ fn unreadable<E: std::fmt::Display>(ext: &'static str) -> impl Fn(E) -> Error + 
     move |e| Error::Invalid(format!("The .{ext} file could not be read: {e}"))
 }
 
-/// Days since 1970-01-01 as an ISO date.
-fn iso_date(days: i64) -> String {
-    let (y, m, d) = crate::xlsx::civil_from_days(days);
-    format!("{y:04}-{m:02}-{d:02}")
-}
+/// Days between 1960-01-01 (the epoch of the .dta and .sas7bdat formats) and 1970-01-01.
+const DAYS_1960_TO_1970: f64 = 3653.0;
+/// Days between 1582-10-14 (the epoch of the .sav format) and 1970-01-01.
+pub(crate) const DAYS_1582_TO_1970: f64 = 141_428.0;
 
-/// Seconds since 1970-01-01 as an ISO date, with the time when it isn't midnight.
-fn iso_datetime(secs: f64) -> String {
-    let whole = secs.floor() as i64;
-    let (days, rest) = (whole.div_euclid(86_400), whole.rem_euclid(86_400));
-    if rest == 0 {
-        iso_date(days)
-    } else {
-        format!("{}T{:02}:{:02}:{:02}", iso_date(days), rest / 3600, (rest % 3600) / 60, rest % 60)
+/// A .sav date, date-time or time as stored (seconds since 1582-10-14, or seconds), in a date variable's unit.
+fn from_sav(kind: DateKind, secs: f64) -> f64 {
+    match kind {
+        DateKind::Date => (secs / DAY).floor() - DAYS_1582_TO_1970,
+        DateKind::DateTime => micro(secs - DAYS_1582_TO_1970 * DAY),
+        DateKind::Time => micro(secs),
     }
 }
 
-fn hms(secs: i64) -> String {
-    let s = secs.rem_euclid(86_400);
-    format!("{:02}:{:02}:{:02}", s / 3600, (s % 3600) / 60, s % 60)
+/// The same the other way, to write a .sav file.
+pub(crate) fn to_sav_seconds(kind: DateKind, x: f64) -> f64 {
+    match kind {
+        DateKind::Date => (x + DAYS_1582_TO_1970) * DAY,
+        DateKind::DateTime => x + DAYS_1582_TO_1970 * DAY,
+        DateKind::Time => x,
+    }
 }
-
-/// Days between 1960-01-01 (the epoch of the .dta and .sas7bdat formats) and 1970-01-01.
-const DAYS_1960_TO_1970: i64 = 3653;
 
 // ---------------------------------------------------------------- .sav and .zsav
 
@@ -150,19 +156,19 @@ pub fn read_sav(bytes: &[u8], name: &str) -> Result<(Dataset, ImportReport)> {
                 Data::Numeric((0..n).map(|r| p.is_valid(r).then(|| p.value(r)).filter(|v| v.is_finite())).collect())
             }
             DataType::Date32 => {
-                notes.dates.push(var.clone());
+                notes.dates.push((var.clone(), DateKind::Date));
                 let p = a.as_primitive::<Date32Type>();
-                Data::Text((0..n).map(|r| p.is_valid(r).then(|| iso_date(p.value(r) as i64))).collect())
+                Data::Date(DateKind::Date, (0..n).map(|r| p.is_valid(r).then(|| f64::from(p.value(r)))).collect())
             }
             DataType::Timestamp(TimeUnit::Microsecond, _) => {
-                notes.dates.push(var.clone());
+                notes.dates.push((var.clone(), DateKind::DateTime));
                 let p = a.as_primitive::<TimestampMicrosecondType>();
-                Data::Text((0..n).map(|r| p.is_valid(r).then(|| iso_datetime(p.value(r) as f64 / 1e6))).collect())
+                Data::Date(DateKind::DateTime, (0..n).map(|r| p.is_valid(r).then(|| p.value(r) as f64 / 1e6)).collect())
             }
             DataType::Duration(TimeUnit::Microsecond) => {
-                notes.dates.push(var.clone());
+                notes.dates.push((var.clone(), DateKind::Time));
                 let p = a.as_primitive::<DurationMicrosecondType>();
-                Data::Text((0..n).map(|r| p.is_valid(r).then(|| hms(p.value(r) / 1_000_000))).collect())
+                Data::Date(DateKind::Time, (0..n).map(|r| p.is_valid(r).then(|| p.value(r) as f64 / 1e6)).collect())
             }
             DataType::Utf8View => {
                 let s = a.as_string_view();
@@ -188,12 +194,15 @@ pub fn read_sav(bytes: &[u8], name: &str) -> Result<(Dataset, ImportReport)> {
                 notes.text_labels.push(var.clone());
             }
             c.value_labels = numeric;
+            if let Data::Date(k, _) = &c.data {
+                c.value_labels.iter_mut().for_each(|l| l.value = from_sav(*k, l.value));
+            }
             c.value_labels.sort_by(|a, b| a.value.total_cmp(&b.value));
         }
         for spec in meta.variable_missing_values.get(&var).into_iter().flatten() {
             match spec {
-                ambers::MissingSpec::Value(v) => c.missing_values.push(*v),
-                ambers::MissingSpec::Range { lo, hi } => c.missing_ranges.push((*lo, *hi)),
+                ambers::MissingSpec::Value(v) => c.missing_values.push(if let Data::Date(k, _) = &c.data { from_sav(*k, *v) } else { *v }),
+                ambers::MissingSpec::Range { lo, hi } => c.missing_ranges.push(if let Data::Date(k, _) = &c.data { (from_sav(*k, *lo), from_sav(*k, *hi)) } else { (*lo, *hi) }),
                 ambers::MissingSpec::StringValue(_) => {}
             }
         }
@@ -281,11 +290,11 @@ pub fn read_dta(bytes: &[u8], name: &str) -> Result<(Dataset, ImportReport)> {
         } else {
             let nums = rows.iter().map(|r| if let Cell::Num(x) = &r[j] { *x } else { None });
             if fmt.starts_with("td") || fmt.starts_with('d') {
-                notes.dates.push(v.name().to_string());
-                Data::Text(nums.map(|x| x.map(|d| iso_date(d.round() as i64 - DAYS_1960_TO_1970))).collect())
+                notes.dates.push((v.name().to_string(), DateKind::Date));
+                Data::Date(DateKind::Date, nums.map(|x| x.map(|d| d.floor() - DAYS_1960_TO_1970)).collect())
             } else if fmt.starts_with("tc") || fmt.starts_with("tC") {
-                notes.dates.push(v.name().to_string());
-                Data::Text(nums.map(|x| x.map(|ms| iso_datetime(ms / 1000.0 - (DAYS_1960_TO_1970 * 86_400) as f64))).collect())
+                notes.dates.push((v.name().to_string(), DateKind::DateTime));
+                Data::Date(DateKind::DateTime, nums.map(|x| x.map(|ms| micro(ms / 1000.0 - DAYS_1960_TO_1970 * DAY))).collect())
             } else {
                 Data::Numeric(nums.collect())
             }
@@ -295,7 +304,9 @@ pub fn read_dta(bytes: &[u8], name: &str) -> Result<(Dataset, ImportReport)> {
         let set_name = v.value_label_name();
         if !set_name.is_empty() {
             if let Some(set) = sets.iter().find(|s| s.name() == set_name) {
-                if matches!(c.data, Data::Numeric(_)) {
+                if matches!(c.data, Data::Date(..)) {
+                    // A label on a date's number names no date here.
+                } else if matches!(c.data, Data::Numeric(_)) {
                     c.value_labels = set.entries().iter().map(|e| ValueLabel { value: f64::from(e.value()), label: e.label().to_string() }).collect();
                     c.value_labels.sort_by(|a, b| a.value.total_cmp(&b.value));
                 } else {
@@ -321,14 +332,28 @@ pub fn read_sas7bdat(bytes: &[u8], name: &str) -> Result<(Dataset, ImportReport)
     let mut data: Vec<Data> = metas
         .iter()
         .map(|m| match m.logical_type {
-            LogicalType::String => Data::Text(Vec::new()),
-            LogicalType::Integer | LogicalType::Float => Data::Numeric(Vec::new()),
-            _ => {
-                notes.dates.push(m.name.clone());
-                Data::Text(Vec::new())
-            }
+            LogicalType::String | LogicalType::Bytes => Data::Text(Vec::new()),
+            // The reader knows a date format by its bare name (DATE); a file may hold it with its width (DATE9.).
+            LogicalType::Integer | LogicalType::Float => match m.format.as_deref().and_then(sas7bdat_date_kind) {
+                Some(k) => Data::Date(k, Vec::new()),
+                None => Data::Numeric(Vec::new()),
+            },
+            LogicalType::Date => Data::Date(DateKind::Date, Vec::new()),
+            LogicalType::DateTime => Data::Date(DateKind::DateTime, Vec::new()),
+            LogicalType::Time => Data::Date(DateKind::Time, Vec::new()),
         })
         .collect();
+    for (m, d) in metas.iter().zip(&data) {
+        if let Data::Date(k, _) = d {
+            notes.dates.push((m.name.clone(), *k));
+        }
+    }
+    // The raw number of a date column's cell, for one the reader hands over as a number.
+    let raw = |k: DateKind, x: f64| match k {
+        DateKind::Date => x.floor() - DAYS_1960_TO_1970,
+        DateKind::DateTime => micro(x - DAYS_1960_TO_1970 * DAY),
+        DateKind::Time => micro(x),
+    };
     file.visit_rows(|row| {
         for (j, cell) in row.iter().enumerate() {
             match (&mut data[j], cell) {
@@ -338,9 +363,14 @@ pub fn read_sas7bdat(bytes: &[u8], name: &str) -> Result<(Dataset, ImportReport)
                 (Data::Numeric(v), _) => v.push(None),
                 (Data::Text(v), CellValue::Str(s)) => v.push(Some(s.trim_end().to_string())),
                 (Data::Text(v), CellValue::Bytes(b)) => v.push(Some(String::from_utf8_lossy(b).trim_end().to_string())),
-                (Data::Text(v), CellValue::Date(d)) => v.push(Some(iso_date(i64::from(d.days_since_sas_epoch) - DAYS_1960_TO_1970))),
-                (Data::Text(v), CellValue::DateTime(t)) => v.push(Some(iso_datetime((t.seconds_since_sas_epoch - DAYS_1960_TO_1970 * 86_400) as f64))),
-                (Data::Text(v), CellValue::Time(t)) => v.push(Some(hms(i64::from(t.seconds_since_midnight)))),
+                (Data::Date(k, v), CellValue::Date(d)) => v.push(Some(raw(*k, f64::from(d.days_since_sas_epoch)))),
+                (Data::Date(k, v), CellValue::DateTime(t)) => v.push(Some(raw(*k, t.seconds_since_sas_epoch as f64))),
+                (Data::Date(k, v), CellValue::Time(t)) => v.push(Some(raw(*k, f64::from(t.seconds_since_midnight)))),
+                (Data::Date(k, v), CellValue::Int32(x)) => v.push(Some(raw(*k, f64::from(*x)))),
+                (Data::Date(k, v), CellValue::Int64(x)) => v.push(Some(raw(*k, *x as f64))),
+                (Data::Date(k, v), CellValue::Float64(x)) => v.push(Some(*x).filter(|x| x.is_finite()).map(|x| raw(*k, x))),
+                (Data::Date(_, v), _) => v.push(None),
+                (Data::Text(v), CellValue::Date(_) | CellValue::DateTime(_) | CellValue::Time(_)) => v.push(None),
                 (Data::Text(v), CellValue::Int32(x)) => v.push(Some(x.to_string())),
                 (Data::Text(v), CellValue::Int64(x)) => v.push(Some(x.to_string())),
                 (Data::Text(v), CellValue::Float64(x)) => v.push(Some(crate::model::format_code(*x))),
@@ -367,6 +397,19 @@ pub fn read_sas7bdat(bytes: &[u8], name: &str) -> Result<(Dataset, ImportReport)
         }
     }
     Ok((ds, report))
+}
+
+/// The kind of date a .sas7bdat column format shows (DATE9., MMDDYY10., DATETIME20., TIME8.), if it shows one.
+fn sas7bdat_date_kind(format: &str) -> Option<DateKind> {
+    let name = format.trim().to_ascii_uppercase();
+    let name = name.trim_end_matches(|c: char| c == '.' || c.is_ascii_digit());
+    match name {
+        "DATE" | "WEEKDATE" | "WEEKDATX" | "WORDDATE" | "WORDDATX" | "E8601DA" | "B8601DA" | "IS8601DA" | "MONYY" | "NLDATE" | "JULIAN" => Some(DateKind::Date),
+        "DATETIME" | "E8601DT" | "B8601DT" | "IS8601DT" | "DATEAMPM" | "NLDATM" | "DTDATE" => Some(DateKind::DateTime),
+        "TIME" | "HHMM" | "TOD" | "TIMEAMPM" | "E8601TM" | "B8601TM" | "IS8601TM" | "MMSS" => Some(DateKind::Time),
+        n if ["MMDDYY", "DDMMYY", "YYMMDD"].iter().any(|p| n.strip_prefix(p).is_some_and(|rest| rest.len() <= 1)) => Some(DateKind::Date),
+        _ => None,
+    }
 }
 
 /// The value-label sets of a format catalog (.sas7bcat).

@@ -17,7 +17,7 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
-use crate::model::{format_code, Column, Dataset, Measure};
+use crate::model::{format_code, Column, Dataset, Measure, Variable};
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct VarHealth {
@@ -30,6 +30,8 @@ pub struct VarHealth {
     pub unique: usize,
     pub min: Option<f64>,
     pub max: Option<f64>,
+    /// The lowest and highest, as dates, of a date variable.
+    pub dates: Option<(String, String)>,
 }
 
 /// A fix a finding offers.
@@ -42,6 +44,8 @@ pub enum Fix {
     MarkMissing { name: String, codes: Vec<f64> },
     /// Set a variable's measure.
     SetMeasure { name: String, measure: Measure },
+    /// Set several variables' measure.
+    SetMeasures { names: Vec<String>, measure: Measure },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -83,6 +87,25 @@ pub(crate) fn looks_like_identifier(name: &str, vals: &[f64]) -> bool {
     sequence || id_like_name(name) && nearly_all
 }
 
+/// Two different whole numbers and no others, in ten cases or more: codes for two categories (0 and 1, 1 and 2).
+pub(crate) fn two_codes(vals: &[f64]) -> bool {
+    vals.len() >= 10 && vals.iter().all(|x| x.fract() == 0.0) && distinct(vals) == 2
+}
+
+/// Three to ten different whole numbers from 0 to 10, each used several times over, in 20 cases or more: perhaps a
+/// rating or categories, perhaps a count.
+pub(crate) fn few_codes(vals: &[f64]) -> bool {
+    let k = distinct(vals);
+    vals.len() >= 20 && (3..=10).contains(&k) && vals.len() >= 4 * k && vals.iter().all(|x| x.fract() == 0.0 && (0.0..=10.0).contains(x))
+}
+
+fn distinct(vals: &[f64]) -> usize {
+    let mut u: Vec<u64> = vals.iter().map(|x| (x + 0.0).to_bits()).collect();
+    u.sort_unstable();
+    u.dedup();
+    u.len()
+}
+
 fn id_like_name(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
     n == "id" || n.ends_with("_id") || n.ends_with("id") && n.len() <= 6 || n.starts_with("id_") || ["key", "case", "caseid", "respondent", "participant", "subject", "pid", "sid", "record"].contains(&n.as_str())
@@ -95,6 +118,8 @@ pub fn check(ds: &Dataset) -> Health {
     let n = ds.n_rows();
     let mut vars = Vec::new();
     let mut findings = Vec::new();
+    let mut few: Vec<String> = Vec::new();
+    let mut two: Vec<String> = Vec::new();
     for (i, var) in ds.variables.iter().enumerate() {
         let name = var.name.clone();
         match &ds.columns[i] {
@@ -106,13 +131,17 @@ pub fn check(ds: &Dataset) -> Health {
                 uniq.sort_unstable();
                 uniq.dedup();
                 let (min, max) = (vals.iter().copied().reduce(f64::min), vals.iter().copied().reduce(f64::max));
-                vars.push(VarHealth { name: name.clone(), kind: "numeric", measure: var.measure, valid: vals.len(), missing, user_missing: user, unique: uniq.len(), min, max });
+                vars.push(VarHealth { name: name.clone(), kind: var.date.map_or("numeric", |k| k.words()), measure: var.measure, valid: vals.len(), missing, user_missing: user, unique: uniq.len(), min, max, dates: var.date.and_then(|_| Some((var.number_text(min?), var.number_text(max?)))) });
                 if vals.is_empty() {
                     findings.push(Finding { kind: "empty", level: "review", variables: vec![name.clone()], message: format!("{name} has no valid values."), cases: Vec::new(), fix: None });
                     continue;
                 }
                 if uniq.len() == 1 && n > 1 {
-                    findings.push(Finding { kind: "constant", level: "note", variables: vec![name.clone()], message: format!("{name} has the same value ({}) in every case with a value; it can't explain differences.", format_code(vals[0])), cases: Vec::new(), fix: None });
+                    findings.push(Finding { kind: "constant", level: "note", variables: vec![name.clone()], message: format!("{name} has the same value ({}) in every case with a value; it can't explain differences.", var.number_text(vals[0])), cases: Vec::new(), fix: None });
+                }
+                // The checks below are of numbers: codes, identifiers and outliers.
+                if var.date.is_some() {
+                    continue;
                 }
                 // Likely missing-value codes: a common code, not marked missing, sitting outside the other values.
                 let others: Vec<f64> = vals.iter().copied().filter(|x| !MISSING_CODES.contains(x)).collect();
@@ -161,6 +190,11 @@ pub fn check(ds: &Dataset) -> Health {
                 if id_like_name(&name) && uniq.len() < vals.len() {
                     dup_finding(&mut findings, &name, (0..n).map(|r| v[r].map(|x| x.to_bits().to_string())).collect());
                 }
+                if var.measure == Measure::Scale && two_codes(&vals) {
+                    two.push(name.clone());
+                } else if var.measure == Measure::Scale && few_codes(&vals) {
+                    few.push(name.clone());
+                }
                 if var.measure == Measure::Scale && looks_like_identifier(&name, &vals) {
                     findings.push(Finding { kind: "identifier", level: "note", variables: vec![name.clone()], message: format!("{name} looks like an identifier (a different whole number for nearly every case) but is measured as scale, so it could be averaged by mistake."), cases: Vec::new(), fix: Some(Fix::SetMeasure { name: name.clone(), measure: Measure::Nominal }) });
                 }
@@ -171,7 +205,7 @@ pub fn check(ds: &Dataset) -> Health {
                 let mut uniq: Vec<&str> = vals.clone();
                 uniq.sort_unstable();
                 uniq.dedup();
-                vars.push(VarHealth { name: name.clone(), kind: "text", measure: var.measure, valid: vals.len(), missing, user_missing: 0, unique: uniq.len(), min: None, max: None });
+                vars.push(VarHealth { name: name.clone(), kind: "text", measure: var.measure, valid: vals.len(), missing, user_missing: 0, unique: uniq.len(), min: None, max: None, dates: None });
                 if vals.is_empty() {
                     findings.push(Finding { kind: "empty", level: "review", variables: vec![name.clone()], message: format!("{name} has no values."), cases: Vec::new(), fix: None });
                     continue;
@@ -224,6 +258,39 @@ pub fn check(ds: &Dataset) -> Health {
         if !dups.is_empty() {
             findings.push(Finding { kind: "duplicate_cases", level: "review", variables: Vec::new(), message: format!("{} case{} repeat{} an earlier case exactly, in every variable. Check whether they were entered twice; nothing is removed.", dups.len(), if dups.len() == 1 { "" } else { "s" }, if dups.len() == 1 { "s" } else { "" }), cases: first20(dups.into_iter()), fix: None });
         }
+    }
+    if !two.is_empty() {
+        let one = two.len() == 1;
+        findings.push(Finding {
+            kind: "two_codes",
+            level: "note",
+            variables: two.clone(),
+            message: format!(
+                "{} {} just two whole numbers and {} measured as scale; two categories (yes and no, two groups) are nominal. The choice matters to decision trees, forests and boosting: an outcome that isn't scale is classified, and a nominal predictor is split by category.",
+                two.join(", "),
+                if one { "holds" } else { "hold" },
+                if one { "is" } else { "are" },
+            ),
+            cases: Vec::new(),
+            fix: Some(Fix::SetMeasures { names: two, measure: Measure::Nominal }),
+        });
+    }
+    if !few.is_empty() {
+        let one = few.len() == 1;
+        findings.push(Finding {
+            kind: "few_codes",
+            level: "note",
+            variables: few.clone(),
+            message: format!(
+                "{} {} a few whole numbers and {} measured as scale. If {} a rating (such as 1 to 5), ordinal fits better, and categories are nominal; a count is scale. The choice matters to decision trees, forests and boosting (an outcome that isn't scale is classified) and to the estimator Confirmatory Factor Analysis starts with.",
+                few.join(", "),
+                if one { "holds" } else { "hold" },
+                if one { "is" } else { "are" },
+                if one { "it is" } else { "they are" },
+            ),
+            cases: Vec::new(),
+            fix: Some(Fix::SetMeasures { names: few, measure: Measure::Ordinal }),
+        });
     }
     Health { rows: n, variables: vars, findings }
 }
@@ -290,6 +357,22 @@ pub fn fix(ds: &mut Dataset, f: &Fix, apply: bool) -> Result<FixPreview> {
             }
             Ok(FixPreview { summary, count: rows.len(), changes })
         }
+        Fix::SetMeasures { names, measure } => {
+            let word = match measure {
+                Measure::Nominal => "nominal",
+                Measure::Ordinal => "ordinal",
+                Measure::Scale => "scale",
+            };
+            for name in names {
+                ds.variable(name)?;
+            }
+            if apply {
+                for name in names {
+                    ds.variable_mut(name)?.measure = *measure;
+                }
+            }
+            Ok(FixPreview { summary: format!("The measure of {} changes to {word}; the values stay as they are.", names.join(", ")), count: 0, changes: Vec::new() })
+        }
         Fix::SetMeasure { name, measure } => {
             let var = ds.variable_mut(name)?;
             let word = |m: Measure| match m {
@@ -327,9 +410,9 @@ pub struct PastePlan {
     pub problems: usize,
 }
 
-fn cell_text(col: &Column, r: usize) -> Option<String> {
+fn cell_text(var: &Variable, col: &Column, r: usize) -> Option<String> {
     match col {
-        Column::Numeric(v) => v.get(r).copied().flatten().map(format_code),
+        Column::Numeric(v) => v.get(r).copied().flatten().map(|x| var.number_text(x)),
         Column::Text(v) => v.get(r).cloned().flatten(),
     }
 }
@@ -360,12 +443,15 @@ pub fn paste(ds: &mut Dataset, row: usize, name: &str, text: &str, apply: bool) 
             let r = row + dr;
             let t = raw.trim();
             let new = if t.is_empty() { None } else { Some(t.to_string()) };
-            let old = cell_text(&ds.columns[c], r);
+            let old = cell_text(&ds.variables[c], &ds.columns[c], r);
+            let kind = ds.variables[c].date;
             let problem = match (&ds.columns[c], &new) {
+                (Column::Numeric(_), Some(s)) if kind.is_some() => kind.and_then(|k| crate::dates::read(k, s, &ds.variables[c].name).err()).map(|e| format!("{e} The cell is left as it is.")),
                 (Column::Numeric(_), Some(s)) if !s.parse::<f64>().is_ok_and(f64::is_finite) => Some(format!("\"{s}\" is not a number and {} is numeric; the cell is left as it is", ds.variables[c].name)),
                 _ => None,
             };
             let same = match (&ds.columns[c], &old, &new) {
+                (Column::Numeric(_), Some(a), Some(b)) if kind.is_some() => kind.is_some_and(|k| crate::dates::parse(k, a) == crate::dates::parse(k, b)),
                 (Column::Numeric(_), Some(a), Some(b)) => a.parse::<f64>().ok() == b.parse::<f64>().ok() && a.parse::<f64>().is_ok(),
                 (_, a, b) => a == b,
             };
@@ -392,8 +478,9 @@ pub fn paste(ds: &mut Dataset, row: usize, name: &str, text: &str, apply: bool) 
                 continue;
             }
             let c = ds.find(&ch.name).expect("planned");
+            let kind = ds.variables[c].date;
             match &mut ds.columns[c] {
-                Column::Numeric(v) => v[ch.row] = ch.new.as_ref().and_then(|s| s.parse::<f64>().ok()),
+                Column::Numeric(v) => v[ch.row] = ch.new.as_ref().and_then(|s| kind.map_or_else(|| s.parse::<f64>().ok(), |k| crate::dates::parse(k, s))),
                 Column::Text(v) => v[ch.row] = ch.new.clone(),
             }
         }

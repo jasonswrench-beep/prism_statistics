@@ -16,7 +16,7 @@ const MAX = 260;
 export function columnWidth(v: Pick<VariableInfo, 'name' | 'label'>, values: Iterable<CellValue>): number {
   let chars = Math.max(v.name.length * 1.08, (v.label ?? '').length * 0.85);
   for (const c of values) {
-    const text = c === null ? '' : typeof c === 'object' ? String(c.missing) : String(c);
+    const text = c === null ? '' : typeof c === 'object' ? (c.text ?? String(c.missing)) : String(c);
     if (text.length > chars) chars = text.length;
   }
   return Math.round(Math.min(MAX, Math.max(MIN, chars * 8 + PAD)));

@@ -3,6 +3,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { call } from '../bridge';
+import { maskAccount } from '../format';
 import { Modal } from './Modal';
 
 interface McpStatus {
@@ -17,6 +18,15 @@ export function AssistantDialog({ onClose }: { onClose: () => void }) {
   const [s, setS] = useState<McpStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  // The account name in the program's path is hidden on screen until asked for; Copy always copies the real setting.
+  const [full, setFull] = useState(false);
+  const [selectNext, setSelectNext] = useState(false);
+  useEffect(() => {
+    if (!selectNext) return;
+    setSelectNext(false);
+    box.current?.select();
+  }, [selectNext]);
+  const masked = s ? maskAccount(s.config) : '';
   const box = useRef<HTMLTextAreaElement>(null);
   const act = async (cmd: string, args: unknown = {}) => {
     setError(null);
@@ -35,7 +45,9 @@ export function AssistantDialog({ onClose }: { onClose: () => void }) {
       await navigator.clipboard.writeText(s.config);
       setCopied(true);
     } catch {
-      box.current?.select();
+      // Copying was refused: show the whole setting, selected, to copy by hand.
+      setFull(true);
+      setSelectNext(true);
     }
   };
   return (
@@ -64,15 +76,26 @@ export function AssistantDialog({ onClose }: { onClose: () => void }) {
           <p style={{ marginTop: 0 }}>
             In your assistant's MCP or connector settings, add a local (stdio) server with this command and argument, or paste this into its configuration file:
           </p>
-          <textarea ref={box} readOnly value={s.config} rows={8} aria-label="Assistant configuration" style={{ width: '100%', font: '12px var(--mono)', resize: 'vertical' }} onFocus={(e) => e.currentTarget.select()} />
+          <textarea ref={box} readOnly value={full ? s.config : masked} rows={8} aria-label="Assistant configuration" style={{ width: '100%', font: '12px var(--mono)', resize: 'vertical' }} onFocus={(e) => e.currentTarget.select()} />
           <div style={{ display: 'flex', gap: 10, alignItems: 'center', marginTop: 8 }}>
             <button type="button" className="btn" onClick={copy}>
               Copy
             </button>
+            {masked !== s.config && (
+              <label className="check">
+                <input type="checkbox" checked={full} onChange={(e) => setFull(e.target.checked)} />
+                <span>Show the whole path</span>
+              </label>
+            )}
             <span aria-live="polite" className="fieldhint">
               {copied ? 'Copied.' : ''}
             </span>
           </div>
+          {masked !== s.config && !full && (
+            <p className="fieldhint">
+              Your account name is hidden here (•••). <b>Copy</b> copies the setting with it, as the assistant needs it.
+            </p>
+          )}
           <p className="fieldhint">
             The assistant works in its own session. To see its results here, ask it to save a project (.pstat) and open that file. It writes files only where you or it name them, and asks before replacing one.
           </p>

@@ -7,6 +7,7 @@ The product owner signs a suite after reviewing its comparison in `docs/validati
 | `bmeta_reference` | | | |
 | `c3_reference` | | | Shared item-analysis test set (openstage-core, set 1.1.0) |
 | `boost_reference` | | | |
+| `dates_reference` | | | |
 | `descriptives_reference` | | | |
 | `doe_reference` | | | |
 | `forest_reference` | | | |

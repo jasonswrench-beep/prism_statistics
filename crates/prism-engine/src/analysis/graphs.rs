@@ -117,9 +117,12 @@ fn histogram(ds: &Dataset, spec: &Spec, name: &str) -> Result<ResultBundle> {
     let d = prismqda_stats::describe::descriptives(&v, 0.95);
     let normal = if spec.normal { d.mean.zip(d.sd).filter(|(_, s)| *s > 0.0).map(|(m, s)| (m, s, v.len())) } else { None };
     let raw: Vec<(f64, f64, usize)> = bins.iter().map(|x| (x.lo, x.hi, x.count)).collect();
-    let alt = format!("Histogram of {l} for {} cases, with bars from {} to {}{}. The tallest bar holds {} cases.", v.len(), apa::plain(raw[0].0), apa::plain(raw[raw.len() - 1].1), if normal.is_some() { " and a normal curve" } else { "" }, raw.iter().map(|r| r.2).max().unwrap_or(0));
-    b.charts.push(chart("histogram", &format!("Distribution of {l}"), alt.clone(), chart::histogram(&raw, normal, &l, &alt)));
-    b.tables.push(Table { id: "bins".into(), title: "Bins".into(), columns: vec!["Lower edge".into(), "Upper edge".into(), "Count".into()], rows: bins.iter().map(|x| vec![num(x.lo, 2), num(x.hi, 2), count(x.count)]).collect(), footnotes: vec![format!("N = {}, M = {}, SD = {}.", v.len(), apa::num(d.mean.unwrap_or(f64::NAN), 2), apa::num(d.sd.unwrap_or(f64::NAN), 2))] });
+    let var = ds.variable(name)?;
+    let show = |x: f64| var.date.map_or_else(|| apa::plain(x), |k| crate::dates::format(k, x));
+    let edge = |x: f64| var.date.map_or_else(|| num(x, 2), |k| text(crate::dates::format(k, x)));
+    let alt = format!("Histogram of {l} for {} cases, with bars from {} to {}{}. The tallest bar holds {} cases.", v.len(), show(raw[0].0), show(raw[raw.len() - 1].1), if normal.is_some() { " and a normal curve" } else { "" }, raw.iter().map(|r| r.2).max().unwrap_or(0));
+    b.charts.push(chart("histogram", &format!("Distribution of {l}"), alt.clone(), chart::histogram(&raw, normal, &l, &alt, var.date)));
+    b.tables.push(Table { id: "bins".into(), title: "Bins".into(), columns: vec!["Lower edge".into(), "Upper edge".into(), "Count".into()], rows: bins.iter().map(|x| vec![edge(x.lo), edge(x.hi), count(x.count)]).collect(), footnotes: vec![format!("N = {}, M = {}, SD = {}{}.", v.len(), var.date.map_or_else(|| apa::num(d.mean.unwrap_or(f64::NAN), 2), |k| crate::dates::format(k, d.mean.unwrap_or(f64::NAN))), apa::num(d.sd.unwrap_or(f64::NAN), 2), var.date.map_or(String::new(), |k| format!(" {}", k.unit())))] });
     Ok(b)
 }
 
@@ -143,12 +146,14 @@ fn box_draw(label: String, v: &[f64]) -> Option<(BoxDraw, prismqda_stats::charts
     Some((BoxDraw { label, lower_whisker: s.lower_whisker, q1: s.q1, median: s.median, q3: s.q3, upper_whisker: s.upper_whisker, outliers: s.outliers.clone() }, s))
 }
 
-fn box_table(rows: &[(String, prismqda_stats::charts::BoxStats)], first: &str) -> Table {
+fn box_table(rows: &[(String, prismqda_stats::charts::BoxStats)], first: &str, kind: Option<crate::dates::DateKind>) -> Table {
+    let at = |x: f64| kind.map_or_else(|| num(x, 2), |k| text(crate::dates::format(k, x)));
+    let word = |x: f64| kind.map_or_else(|| apa::num(x, 2), |k| crate::dates::format(k, x));
     Table {
         id: "boxes".into(),
         title: "Box plot values".into(),
         columns: vec![first.into(), "N".into(), "Lower whisker".into(), "Q1".into(), "Median".into(), "Q3".into(), "Upper whisker".into(), "Outliers".into()],
-        rows: rows.iter().map(|(l, s)| vec![text(l), count(s.n), num(s.lower_whisker, 2), num(s.q1, 2), num(s.median, 2), num(s.q3, 2), num(s.upper_whisker, 2), text(if s.outliers.is_empty() { "none".to_string() } else { s.outliers.iter().map(|o| apa::num(*o, 2)).collect::<Vec<_>>().join(", ") })]).collect(),
+        rows: rows.iter().map(|(l, s)| vec![text(l), count(s.n), at(s.lower_whisker), at(s.q1), at(s.median), at(s.q3), at(s.upper_whisker), text(if s.outliers.is_empty() { "none".to_string() } else { s.outliers.iter().map(|o| word(*o)).collect::<Vec<_>>().join(", ") })]).collect(),
         footnotes: vec!["Quartiles by R's default (type 7). Whiskers reach the most extreme values within 1.5 interquartile ranges of the box; values beyond are drawn as circles.".into()],
     }
 }
@@ -181,14 +186,19 @@ fn boxplot(ds: &Dataset, spec: &Spec) -> Result<Vec<ResultBundle>> {
             }
         }
         let labels: Vec<String> = spec.variables.iter().map(|n| label(ds, n)).collect::<Result<_>>()?;
+        // One axis for every box, so a date axis only when every variable is the same kind of date.
+        let first = ds.variable(&spec.variables[0])?.date;
+        if spec.variables.iter().any(|n| ds.variable(n).map(|v| v.date != first).unwrap_or(false)) {
+            return Err(Error::Invalid("These variables can't share one axis: they are different kinds of dates, or only some are dates.".into()));
+        }
         let mut b = result(spec, format!("Box Plot: {}", labels.join(", ")), tally.accounting(total * spec.variables.len(), analyzed), format!("{note} Each variable uses its own valid values."));
         if boxes.is_empty() {
             fail(&mut b, "None of the variables has values to draw.");
             return Ok(vec![b]);
         }
         let alt = format!("Box plots of {}.", apa::series(&labels));
-        b.charts.push(chart("boxplot", &format!("Box plots of {}", apa::series(&labels)), alt.clone(), chart::boxplot(&boxes, "", if labels.len() == 1 { &labels[0] } else { "Value" }, &alt)));
-        b.tables.push(box_table(&rows, "Variable"));
+        b.charts.push(chart("boxplot", &format!("Box plots of {}", apa::series(&labels)), alt.clone(), chart::boxplot(&boxes, "", if labels.len() == 1 { &labels[0] } else { "Value" }, &alt, first)));
+        b.tables.push(box_table(&rows, "Variable", first));
         return Ok(vec![b]);
     };
     let gl = label(ds, g)?;
@@ -220,9 +230,10 @@ fn boxplot(ds: &Dataset, spec: &Spec) -> Result<Vec<ResultBundle>> {
                 fail(&mut b, format!("No category of {gl} has values of {l} to draw."));
                 return Ok(b);
             }
-            let alt = format!("Box plots of {l} for each category of {gl}: {}.", rows.iter().map(|(n, s)| format!("{n}, median {}", apa::num(s.median, 2))).collect::<Vec<_>>().join("; "));
-            b.charts.push(chart("boxplot", &format!("{l} by {gl}"), alt.clone(), chart::boxplot(&boxes, &gl, &l, &alt)));
-            b.tables.push(box_table(&rows, &gl));
+            let kind = ds.variable(name)?.date;
+            let alt = format!("Box plots of {l} for each category of {gl}: {}.", rows.iter().map(|(n, s)| format!("{n}, median {}", kind.map_or_else(|| apa::num(s.median, 2), |k| crate::dates::format(k, s.median)))).collect::<Vec<_>>().join("; "));
+            b.charts.push(chart("boxplot", &format!("{l} by {gl}"), alt.clone(), chart::boxplot(&boxes, &gl, &l, &alt, kind)));
+            b.tables.push(box_table(&rows, &gl, kind));
             Ok(b)
         })
         .collect()
@@ -302,7 +313,7 @@ fn scatter(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     let points: Vec<(f64, f64)> = x.iter().copied().zip(y.iter().copied()).collect();
     let line = if spec.line { prismqda_stats::charts::least_squares_line(&x, &y) } else { None };
     let alt = format!("Scatterplot of {yl} (vertical) against {xl} (horizontal) for {} cases{}.", x.len(), line.map(|l| format!(", with a fitted line of slope {}", apa::num(l.slope, 2))).unwrap_or_default());
-    b.charts.push(chart("scatter", &format!("{yl} by {xl}"), alt.clone(), chart::scatter(&points, line.map(|l| (l.intercept, l.slope)), &xl, &yl, &alt)));
+    b.charts.push(chart("scatter", &format!("{yl} by {xl}"), alt.clone(), chart::scatter_dated(&points, line.map(|l| (l.intercept, l.slope)), &xl, &yl, &alt, (ds.variable(xn)?.date, ds.variable(yn)?.date))));
     if let Some(l) = line {
         let r = prismqda_stats::correlation::pearson(&x, &y, 0.95).map_or(f64::NAN, |c| c.r);
         b.tables.push(Table { id: "line".into(), title: "Fitted line".into(), columns: vec!["N".into(), "Intercept".into(), "Slope".into(), "r".into()], rows: vec![vec![count(x.len()), num(l.intercept, 3), num(l.slope, 3), num(r, 3)]], footnotes: Vec::new() });

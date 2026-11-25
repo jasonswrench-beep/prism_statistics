@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { cellText, fileName, withoutAccount, italicRuns, num, parseCodes, parseValueLabels, pCell, plainText } from './format';
+import { cellText, fileName, maskAccount, withoutAccount, italicRuns, num, parseCodes, parseValueLabels, pCell, plainText } from './format';
 
 test('numbers and p values read like the engine writes them', () => {
   assert.equal(num(-1.5, 2), '−1.50');
@@ -42,6 +42,13 @@ test('messages name a file without its folders', () => {
   assert.equal(fileName('C:\\Users\\someone\\Documents\\study.pstat'), 'study.pstat');
   assert.equal(fileName('/home/someone/report.docx'), 'report.docx');
   assert.equal(fileName('study.pstat'), 'study.pstat');
+});
+
+test('a setting is shown without the account name in its paths', () => {
+  assert.equal(maskAccount('{ "command": "C:\\\\Users\\\\some one\\\\AppData\\\\x.exe" }'), '{ "command": "C:\\\\Users\\\\•••\\\\AppData\\\\x.exe" }');
+  assert.equal(maskAccount('C:\\Users\\someone\\x.exe'), 'C:\\Users\\•••\\x.exe');
+  assert.equal(maskAccount('/home/someone/x and /Users/other/y'), '/home/•••/x and /Users/•••/y');
+  assert.equal(maskAccount('D:\\Programs\\x.exe'), 'D:\\Programs\\x.exe');
 });
 
 test('a folder is shown without the account name', () => {

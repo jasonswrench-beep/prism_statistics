@@ -48,12 +48,12 @@ export function VariableView({ dataset, onChange }: { dataset: DatasetInfo; onCh
                   {i + 1}
                 </th>
                 <td>{v.name}</td>
-                <td>{v.type === 'numeric' ? 'Numeric' : 'Text'}</td>
+                <td>{v.date ? { date: 'Date', date_time: 'Date and time', time: 'Time' }[v.date] : v.type === 'numeric' ? 'Numeric' : 'Text'}</td>
                 <td style={{ minWidth: 220 }}>
                   <input aria-label={`Label for ${v.name}`} defaultValue={v.label} key={`${v.id}-${v.label}`} onBlur={(e) => e.target.value !== v.label && update(v.name, { label: e.target.value })} onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()} />
                 </td>
                 <td>
-                  <button type="button" className="tb" disabled={v.type !== 'numeric'} onClick={() => setEditing(v)} aria-label={`Value labels for ${v.name}`}>
+                  <button type="button" className="tb" disabled={v.type !== 'numeric' || !!v.date} onClick={() => setEditing(v)} aria-label={`Value labels for ${v.name}`}>
                     {v.value_labels.length ? v.value_labels.slice(0, 2).map((l) => `${l.value} = ${l.label}`).join(', ') + (v.value_labels.length > 2 ? ', …' : '') : 'None'}
                   </button>
                 </td>
@@ -63,7 +63,7 @@ export function VariableView({ dataset, onChange }: { dataset: DatasetInfo; onCh
                     placeholder="None (e.g. -9, 99)"
                     title="One or more codes, separated by commas, such as -9, 99"
                     aria-describedby="missingHint"
-                    disabled={v.type !== 'numeric'}
+                    disabled={v.type !== 'numeric' || !!v.date}
                     defaultValue={v.missing_values.join(', ')}
                     key={`${v.id}-${v.missing_values.join(',')}`}
                     onBlur={(e) => {

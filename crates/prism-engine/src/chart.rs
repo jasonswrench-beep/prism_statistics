@@ -7,6 +7,8 @@
 
 use std::fmt::Write as _;
 
+use crate::dates::{self, DateKind};
+
 pub const WIDTH: f64 = 640.0;
 pub const HEIGHT: f64 = 420.0;
 const LEFT: f64 = 78.0;
@@ -70,6 +72,25 @@ fn tick_text(v: f64, step: f64) -> String {
     s.replace('-', "\u{2212}")
 }
 
+/// The kind of date on the x axis and on the y axis.
+pub type Kinds = (Option<DateKind>, Option<DateKind>);
+
+/// Tick values for an axis: round dates or times on a date axis, round numbers otherwise.
+fn ticks_of(kind: Option<DateKind>, lo: f64, hi: f64, n: usize) -> Vec<f64> {
+    match kind.map(|k| dates::ticks(k, lo, hi, n)) {
+        Some(t) if t.len() >= 2 => t,
+        _ => ticks(lo, hi, n),
+    }
+}
+
+/// A tick's label, and the part of a date's label written below it on the y axis.
+fn label(v: f64, step: f64, kind: Option<DateKind>) -> (String, Option<String>) {
+    match kind {
+        Some(k) => dates::tick_label(k, v, step),
+        None => (tick_text(v, step), None),
+    }
+}
+
 /// A linear scale from data values to pixels.
 #[derive(Clone, Copy)]
 struct Scale {
@@ -104,17 +125,22 @@ fn open(alt: &str) -> String {
 
 /// A frame with numeric axes. `xt`/`yt` are the tick values; the axes span the first to the last tick.
 fn frame(alt: &str, xt: &[f64], yt: &[f64], xlabel: &str, ylabel: &str) -> Frame {
+    frame_dated(alt, xt, yt, xlabel, ylabel, (None, None))
+}
+
+/// [`frame`], with the kind of date each axis shows (x, y).
+fn frame_dated(alt: &str, xt: &[f64], yt: &[f64], xlabel: &str, ylabel: &str, kinds: Kinds) -> Frame {
     let (x0, x1) = (*xt.first().unwrap_or(&0.0), *xt.last().unwrap_or(&1.0));
     let (y0, y1) = (*yt.first().unwrap_or(&0.0), *yt.last().unwrap_or(&1.0));
     let x = Scale { d0: x0, d1: x1, p0: LEFT, p1: WIDTH - RIGHT };
     let y = Scale { d0: y0, d1: y1, p0: HEIGHT - BOTTOM, p1: TOP };
     let mut out = open(alt);
-    axes(&mut out, Some((xt, x)), (yt, y), xlabel, ylabel);
+    axes(&mut out, Some((xt, x)), (yt, y), xlabel, ylabel, kinds);
     Frame { out, x, y }
 }
 
 /// Draws the axes, ticks and titles. A None x axis is drawn by the caller (categories).
-fn axes(out: &mut String, x: Option<(&[f64], Scale)>, y: (&[f64], Scale), xlabel: &str, ylabel: &str) {
+fn axes(out: &mut String, x: Option<(&[f64], Scale)>, y: (&[f64], Scale), xlabel: &str, ylabel: &str, kinds: Kinds) {
     let (yt, ys) = y;
     let base = HEIGHT - BOTTOM;
     let ystep = if yt.len() > 1 { yt[1] - yt[0] } else { 1.0 };
@@ -131,12 +157,20 @@ fn axes(out: &mut String, x: Option<(&[f64], Scale)>, y: (&[f64], Scale), xlabel
     }
     out.push_str("</g><g fill=\"#000\">");
     for v in yt {
-        let _ = write!(out, "<text x=\"{}\" y=\"{:.2}\" text-anchor=\"end\" dominant-baseline=\"middle\" dy=\"0.35em\">{}</text>", LEFT - 9.0, ys.at(*v), tick_text(*v, ystep));
+        let (text, below) = label(*v, ystep, kinds.1);
+        // Two lines are centred on the tick; the lowest sits above it, clear of the x axis's labels.
+        let at = ys.at(*v) - if below.is_none() { 0.0 } else if ys.at(*v) > base - 7.0 { 14.0 } else { 7.0 };
+        let _ = write!(out, "<text x=\"{}\" y=\"{at:.2}\" text-anchor=\"end\" dominant-baseline=\"middle\" dy=\"0.35em\">{text}</text>", LEFT - 9.0);
+        if let Some(b) = below {
+            let _ = write!(out, "<text x=\"{}\" y=\"{:.2}\" text-anchor=\"end\" dominant-baseline=\"middle\" dy=\"0.35em\">{b}</text>", LEFT - 9.0, at + 14.0);
+        }
     }
     if let Some((xt, xs)) = x {
         let xstep = if xt.len() > 1 { xt[1] - xt[0] } else { 1.0 };
         for v in xt {
-            let _ = write!(out, "<text x=\"{:.2}\" y=\"{}\" text-anchor=\"middle\">{}</text>", xs.at(*v), base + 21.0, tick_text(*v, xstep));
+            let (text, below) = label(*v, xstep, kinds.0);
+            let text = below.map_or_else(|| text.clone(), |b| if kinds.0 == Some(DateKind::DateTime) && text.contains(':') { format!("{b} {text}") } else { format!("{text}-{b}") });
+            let _ = write!(out, "<text x=\"{:.2}\" y=\"{}\" text-anchor=\"middle\">{text}</text>", xs.at(*v), base + 21.0);
         }
     }
     let _ = write!(out, "<text x=\"{:.2}\" y=\"{}\" text-anchor=\"middle\">{}</text>", (LEFT + WIDTH - RIGHT) / 2.0, HEIGHT - 16.0, esc(xlabel));
@@ -154,14 +188,14 @@ fn bounds(values: impl Iterator<Item = f64>) -> Option<(f64, f64)> {
 }
 
 /// A histogram: bars from bin edges and counts, with an optional normal curve (mean, SD, n) scaled to the counts.
-pub fn histogram(bins: &[(f64, f64, usize)], normal: Option<(f64, f64, usize)>, xlabel: &str, alt: &str) -> String {
+pub fn histogram(bins: &[(f64, f64, usize)], normal: Option<(f64, f64, usize)>, xlabel: &str, alt: &str, kind: Option<DateKind>) -> String {
     let (lo, hi) = (bins.first().map_or(0.0, |b| b.0), bins.last().map_or(1.0, |b| b.1));
     let width = bins.first().map_or(1.0, |b| b.1 - b.0);
     let curve = |x: f64| normal.map_or(0.0, |(m, s, n)| n as f64 * width * (-(x - m).powi(2) / (2.0 * s * s)).exp() / (s * (2.0 * std::f64::consts::PI).sqrt()));
     let top = bins.iter().map(|b| b.2 as f64).fold(0.0, f64::max).max(if normal.is_some() { (0..=60).map(|i| curve(lo + (hi - lo) * i as f64 / 60.0)).fold(0.0, f64::max) } else { 0.0 });
-    let xt = ticks(lo, hi, 7);
+    let xt = ticks_of(kind, lo, hi, if kind.is_some() { 5 } else { 7 });
     let yt = ticks(0.0, top.max(1.0), 5);
-    let mut fr = frame(alt, &xt, &yt, xlabel, "Frequency");
+    let mut fr = frame_dated(alt, &xt, &yt, xlabel, "Frequency", (kind, None));
     fr.out.push_str(&format!("<g fill=\"{FILL}\" stroke=\"#000\" stroke-width=\"0.75\">"));
     for (a, b, c) in bins {
         let (x0, x1, y0, y1) = (fr.x.at(*a), fr.x.at(*b), fr.y.at(*c as f64), fr.y.at(0.0));
@@ -188,12 +222,12 @@ pub struct BoxDraw {
 
 /// Box plots side by side, one per group: box from Q1 to Q3, median line, whiskers to the most extreme values within
 /// 1.5 IQR, circles for values beyond.
-pub fn boxplot(boxes: &[BoxDraw], xlabel: &str, ylabel: &str, alt: &str) -> String {
+pub fn boxplot(boxes: &[BoxDraw], xlabel: &str, ylabel: &str, alt: &str, kind: Option<DateKind>) -> String {
     let (lo, hi) = bounds(boxes.iter().flat_map(|b| [b.lower_whisker, b.upper_whisker].into_iter().chain(b.outliers.iter().copied()))).unwrap_or((0.0, 1.0));
-    let yt = ticks(lo, hi, 6);
+    let yt = ticks_of(kind, lo, hi, 6);
     let ys = Scale { d0: yt[0], d1: yt[yt.len() - 1], p0: HEIGHT - BOTTOM, p1: TOP };
     let mut out = open(alt);
-    axes(&mut out, None, (&yt, ys), xlabel, ylabel);
+    axes(&mut out, None, (&yt, ys), xlabel, ylabel, (None, kind));
     let slot = (WIDTH - RIGHT - LEFT) / boxes.len().max(1) as f64;
     let half = (slot * 0.3).min(40.0);
     out.push_str("<g stroke=\"#000\" stroke-width=\"1\">");
@@ -228,7 +262,7 @@ pub fn bars(cats: &[(String, f64)], errors: Option<&[(f64, f64)]>, xlabel: &str,
     let yt = ticks(bottom, top.max(bottom + 1e-9), 5);
     let ys = Scale { d0: yt[0], d1: yt[yt.len() - 1], p0: HEIGHT - BOTTOM, p1: TOP };
     let mut out = open(alt);
-    axes(&mut out, None, (&yt, ys), xlabel, ylabel);
+    axes(&mut out, None, (&yt, ys), xlabel, ylabel, (None, None));
     let slot = (WIDTH - RIGHT - LEFT) / cats.len().max(1) as f64;
     let half = (slot * 0.32).min(46.0);
     out.push_str(&format!("<g fill=\"{FILL}\" stroke=\"#000\" stroke-width=\"0.75\">"));
@@ -318,11 +352,16 @@ fn line_points(points: impl IntoIterator<Item = (f64, f64)>) -> String {
 }
 
 pub fn scatter(points: &[(f64, f64)], line: Option<(f64, f64)>, xlabel: &str, ylabel: &str, alt: &str) -> String {
+    scatter_dated(points, line, xlabel, ylabel, alt, (None, None))
+}
+
+/// [`scatter`], with the kind of date each axis shows.
+pub fn scatter_dated(points: &[(f64, f64)], line: Option<(f64, f64)>, xlabel: &str, ylabel: &str, alt: &str, kinds: Kinds) -> String {
     let (x0, x1) = bounds(points.iter().map(|p| p.0)).unwrap_or((0.0, 1.0));
     let (y0, y1) = bounds(points.iter().map(|p| p.1)).unwrap_or((0.0, 1.0));
-    let xt = ticks(x0, x1, 7);
-    let yt = ticks(y0, y1, 6);
-    let mut fr = frame(alt, &xt, &yt, xlabel, ylabel);
+    let xt = ticks_of(kinds.0, x0, x1, if kinds.0.is_some() { 5 } else { 7 });
+    let yt = ticks_of(kinds.1, y0, y1, 6);
+    let mut fr = frame_dated(alt, &xt, &yt, xlabel, ylabel, kinds);
     fr.out.push_str("<g fill=\"none\" stroke=\"#000\" stroke-width=\"1\">");
     let mut drawn = Drawn::default();
     for (x, y) in points {
@@ -421,7 +460,7 @@ pub fn profile(cats: &[String], series: &[(String, Vec<f64>)], xlabel: &str, yla
     let yt = ticks(lo, hi, 6);
     let ys = Scale { d0: yt[0], d1: yt[yt.len() - 1], p0: HEIGHT - BOTTOM, p1: TOP };
     let mut out = open(alt);
-    axes(&mut out, None, (&yt, ys), xlabel, ylabel);
+    axes(&mut out, None, (&yt, ys), xlabel, ylabel, (None, None));
     let right = WIDTH - RIGHT - 130.0;
     let slot = (right - LEFT) / cats.len().max(1) as f64;
     let xc = |i: usize| LEFT + slot * (i as f64 + 0.5);
@@ -568,7 +607,7 @@ pub fn funnel(points: &[(f64, f64)], filled: &[(f64, f64)], center: f64, xlabel:
     let x = Scale { d0: xt[0], d1: xt[xt.len() - 1], p0: LEFT, p1: WIDTH - RIGHT };
     let y = Scale { d0: 0.0, d1: ymax, p0: TOP, p1: HEIGHT - BOTTOM };
     let mut out = open(alt);
-    axes(&mut out, Some((&xt, x)), (&yt, y), xlabel, "Standard error");
+    axes(&mut out, Some((&xt, x)), (&yt, y), xlabel, "Standard error", (None, None));
     let _ = write!(
         out,
         "<g fill=\"none\" stroke=\"#000\" stroke-width=\"1\"><polyline stroke-dasharray=\"4 3\" points=\"{:.2},{:.2} {:.2},{:.2} {:.2},{:.2}\"/><line x1=\"{c:.2}\" y1=\"{:.2}\" x2=\"{c:.2}\" y2=\"{:.2}\"/></g>",

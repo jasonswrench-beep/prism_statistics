@@ -351,7 +351,13 @@ fn describe(d: &Value) -> Result<String, String> {
         if let Some(l) = v["label"].as_str().filter(|l| !l.is_empty()) {
             line += &format!(" \"{l}\"");
         }
-        line += &format!(": {}, {}", v["type"].as_str().unwrap_or(""), v["measure"].as_str().unwrap_or(""));
+        let kind = match v["date"].as_str() {
+            Some("date") => "date (shown as 2026-01-05)",
+            Some("date_time") => "date and time (shown as 2026-01-05T14:30:00)",
+            Some("time") => "time (shown as 14:30:00)",
+            _ => v["type"].as_str().unwrap_or(""),
+        };
+        line += &format!(": {kind}, {}", v["measure"].as_str().unwrap_or(""));
         let labels: Vec<String> = v["value_labels"].as_array().into_iter().flatten().map(|l| format!("{} = {}", apa::plain(l["value"].as_f64().unwrap_or(f64::NAN)), l["label"].as_str().unwrap_or(""))).collect();
         if !labels.is_empty() {
             line += &format!("; value labels {}", labels.join(", "));
@@ -388,6 +394,7 @@ fn rows_table(names: &[String], start: usize, rows: &Value) -> String {
                 Value::Null => String::new(),
                 Value::Number(n) => apa::plain(n.as_f64().unwrap_or(f64::NAN)),
                 Value::String(t) => t.replace('|', "\\|"),
+                Value::Object(m) if m.contains_key("text") => format!("{} (missing code)", m["text"].as_str().unwrap_or("")),
                 Value::Object(m) => format!("{} (missing code)", apa::plain(m.get("missing").and_then(Value::as_f64).unwrap_or(f64::NAN))),
                 other => other.to_string(),
             })

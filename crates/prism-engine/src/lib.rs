@@ -13,6 +13,7 @@ pub mod apa;
 pub mod chart;
 pub mod data_ops;
 pub mod dataset_export;
+pub mod dates;
 pub mod error;
 pub mod export;
 pub mod health;

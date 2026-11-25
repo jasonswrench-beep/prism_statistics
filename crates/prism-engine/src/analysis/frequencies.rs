@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
-use crate::model::{format_code, Column, Dataset, NumericCell};
+use crate::model::{Column, Dataset, NumericCell};
 use crate::result::{CaseAccounting, Cell, Exclusion, Field, ResultBundle, Status, Table};
 
 pub const METHOD_ID: &str = "desc.frequencies";
@@ -58,9 +58,9 @@ fn run_one(ds: &Dataset, name: &str) -> Result<ResultBundle> {
             }
             counts.sort_by(|a, b| a.0.total_cmp(&b.0));
             miss.sort_by(|a, b| a.0.total_cmp(&b.0));
-            valid = counts.into_iter().map(|(v, n)| (format_code(v), var.value_text(v), n)).collect();
+            valid = counts.into_iter().map(|(v, n)| (var.number_text(v), var.value_text(v), n)).collect();
             for (v, n) in miss {
-                user_missing.insert(format_code(v), (var.value_text(v), n));
+                user_missing.insert(var.number_text(v), (var.value_text(v), n));
             }
         }
         Column::Text(values) => {

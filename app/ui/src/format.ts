@@ -85,6 +85,11 @@ export function fileName(path: string): string {
   return path.split(/[\\/]/).filter(Boolean).pop() ?? path;
 }
 
+/** A setting's text with the account's name in any path put as dots (also as JSON writes a path), to show but not to use. */
+export function maskAccount(text: string): string {
+  return text.replace(/((?:[A-Za-z]:(?:\\{1,2}|\/)Users|\/home|\/Users)(?:\\{1,2}|\/))[^\\/"\n]+/gi, '$1•••');
+}
+
 /** A folder with the account's own folder (C:\Users\name, /home/name) put as "your user folder", so the account name isn't shown. */
 export function withoutAccount(path: string): string {
   return path.replace(/^(?:[A-Za-z]:[\\/]Users|\/home|\/Users)[\\/][^\\/]+(?=[\\/]|$)/i, 'your user folder');

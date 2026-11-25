@@ -127,7 +127,7 @@ fn texts<'a>(v: &'a Value, out: &mut Vec<&'a str>) {
 }
 
 /// The variables an operation's settings name, by position in the dataset. None: it names none, so it reads them all.
-fn named(ds: &Dataset, args: &Value) -> Option<Vec<usize>> {
+pub(crate) fn named(ds: &Dataset, args: &Value) -> Option<Vec<usize>> {
     let mut all = Vec::new();
     texts(args, &mut all);
     let mut words: std::collections::HashSet<&str> = std::collections::HashSet::new();

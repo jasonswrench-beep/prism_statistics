@@ -1,7 +1,7 @@
 //! Reading `.xlsx` workbooks (decision D06). One sheet becomes one dataset: the first non-empty row names the
 //! variables, fully empty rows are skipped, and formulas come in as the values they last calculated. A column of
-//! numbers becomes numeric; a column with any text becomes text. Dates come in as ISO text (`2026-01-02`) for now,
-//! because the date type of the data model is still to come, and the import report says so.
+//! numbers becomes numeric; a column with any text becomes text. A column of date cells becomes a date variable (of
+//! dates, of dates with times, or of times; dates.rs); one that mixes dates with other cells becomes ISO text.
 
 use std::io::Cursor;
 
@@ -37,7 +37,6 @@ pub fn read_xlsx(bytes: &[u8], name: &str, sheet: Option<&str>) -> Result<(Datas
 
     let mut report = ImportReport::default();
     let mut errors = 0usize;
-    let mut dates = 0usize;
     let rows: Vec<Vec<RawCell>> = range
         .rows()
         .map(|row| {
@@ -49,15 +48,9 @@ pub fn read_xlsx(bytes: &[u8], name: &str, sheet: Option<&str>) -> Result<(Datas
                     Data::Float(f) => RawCell::Number(*f),
                     Data::Int(i) => RawCell::Number(*i as f64),
                     Data::Bool(b) => RawCell::Text(if *b { "TRUE".into() } else { "FALSE".into() }),
-                    Data::DateTime(dt) => {
-                        dates += 1;
-                        // calamine's as_f64 already moves the old 1904 date system onto the standard one.
-                        RawCell::Text(serial_to_iso(dt.as_f64()))
-                    }
-                    Data::DateTimeIso(s) => {
-                        dates += 1;
-                        RawCell::Text(s.clone())
-                    }
+                    // calamine's as_f64 already moves the old 1904 date system onto the standard one.
+                    Data::DateTime(dt) => RawCell::Date { serial: dt.as_f64(), span: dt.is_duration() },
+                    Data::DateTimeIso(s) => RawCell::Text(s.clone()),
                     Data::DurationIso(s) => RawCell::Text(s.clone()),
                     Data::Error(_) => {
                         errors += 1;
@@ -74,6 +67,7 @@ pub fn read_xlsx(bytes: &[u8], name: &str, sheet: Option<&str>) -> Result<(Datas
             RawCell::Empty => String::new(),
             RawCell::Text(s) => s.clone(),
             RawCell::Number(n) => crate::model::format_code(*n),
+            RawCell::Date { serial, .. } => serial_to_iso(*serial),
         })
         .collect();
     let body: Vec<Vec<RawCell>> = rows[first + 1..].iter().filter(|r| r.iter().any(|c| !matches!(c, RawCell::Empty))).cloned().collect();
@@ -84,14 +78,11 @@ pub fn read_xlsx(bytes: &[u8], name: &str, sheet: Option<&str>) -> Result<(Datas
     if errors > 0 {
         report.notes.push(format!("{errors} cell(s) held a formula error and were left empty."));
     }
-    if dates > 0 {
-        report.notes.push(format!("{dates} date cell(s) were read as text (YYYY-MM-DD). Date variables are coming in a later release."));
-    }
     Ok((ds, report))
 }
 
 /// A spreadsheet serial day number (day 0 = 1899-12-30) as an ISO date, with the time when there is one.
-fn serial_to_iso(serial: f64) -> String {
+pub(crate) fn serial_to_iso(serial: f64) -> String {
     if !serial.is_finite() {
         return String::new();
     }
@@ -220,11 +211,24 @@ pub(crate) mod tests {
         assert_eq!(ds.n_rows(), 2);
         assert_eq!(report.skipped_blank_rows, 1);
         assert_eq!(ds.columns[1], Column::Numeric(vec![Some(4.0), None]));
-        assert_eq!(ds.columns[2], Column::Text(vec![Some("2026-01-01".into()), Some("2026-01-02T12:00:00".into())]));
+        assert_eq!(ds.variables[2].date, Some(crate::dates::DateKind::DateTime));
+        assert_eq!(ds.columns[2], Column::Numeric(vec![Some(20_454.0 * 86_400.0), Some(20_455.5 * 86_400.0)]));
+        assert_eq!(ds.variables[2].value_text(20_455.5 * 86_400.0), "2026-01-02T12:00:00");
         assert_eq!(ds.columns[3], Column::Text(vec![Some("1".into()), Some("two".into())]));
         assert_eq!(ds.columns[4], Column::Text(vec![Some("ok & fine".into()), None]));
         assert!(report.notes.iter().any(|n| n.contains("formula error")));
-        assert!(report.notes.iter().any(|n| n.contains("date cell")));
+        assert!(report.notes.iter().any(|n| n == "Dates and times: when (date and time)."), "{:?}", report.notes);
+    }
+
+    #[test]
+    fn a_column_of_date_cells_is_a_date_variable_and_a_mixed_one_is_text() {
+        let wb = workbook(&[("S", vec![vec![X::S("d"), X::S("t"), X::S("mixed")], vec![X::D(46_023.0), X::D(0.25), X::D(46_023.0)], vec![X::D(46_024.0), X::E, X::S("soon")]])], false);
+        let (ds, _) = read_xlsx(&wb, "W", None).unwrap();
+        let kinds: Vec<_> = ds.variables.iter().map(|v| v.date).collect();
+        assert_eq!(kinds, [Some(crate::dates::DateKind::Date), Some(crate::dates::DateKind::Time), None]);
+        assert_eq!(ds.columns[0], Column::Numeric(vec![Some(20_454.0), Some(20_455.0)]));
+        assert_eq!(ds.columns[1], Column::Numeric(vec![Some(21_600.0), None]));
+        assert_eq!(ds.columns[2], Column::Text(vec![Some("2026-01-01".into()), Some("soon".into())]));
     }
 
     #[test]

@@ -71,6 +71,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     // The variable with the most missing values, named in the case line.
     let mut worst_name = String::new();
     let mut names = Vec::new();
+    let mut spreads: Vec<String> = Vec::new();
     for name in &spec.variables {
         let var = ds.variable(name)?;
         let cells = ds.numeric_cells(name)?;
@@ -102,6 +103,15 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         fields.insert(format!("{key}.missing"), Field::Number((empty + umiss) as f64));
         let mut row = vec![Cell::Text { text: var.display_name().to_string() }, Cell::Count { value: d.n }, Cell::Count { value: empty + umiss }];
         let range = d.min.zip(d.max).map(|(a, b)| b - a);
+        // A date variable's mean, median and extremes are dates; its spread is in days or seconds.
+        if let Some(k) = var.date {
+            fields.insert(format!("{key}.date"), Field::Text(k.words().to_string()));
+            spreads.push(format!("{} in {}", var.display_name(), k.unit()));
+        }
+        let place = |v: Option<f64>| match (var.date, v) {
+            (Some(k), Some(x)) => Cell::Text { text: crate::dates::format(k, x) },
+            _ => opt(v),
+        };
         for s in &stats {
             let value = match s {
                 Statistic::Mean => d.mean,
@@ -114,8 +124,8 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
                 Statistic::Variance => d.variance,
                 Statistic::CiMean => {
                     let (lo, hi) = d.ci_mean.unzip();
-                    row.push(opt(lo));
-                    row.push(opt(hi));
+                    row.push(place(lo));
+                    row.push(place(hi));
                     if let (Some(lo), Some(hi)) = (lo, hi) {
                         fields.insert(format!("{key}.ci.lower"), Field::Number(lo));
                         fields.insert(format!("{key}.ci.upper"), Field::Number(hi));
@@ -123,7 +133,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
                     continue;
                 }
             };
-            row.push(opt(value));
+            row.push(if matches!(s, Statistic::Mean | Statistic::Min | Statistic::Max | Statistic::Median) { place(value) } else { opt(value) });
             if let Some(v) = value {
                 fields.insert(format!("{key}.{}", field_name(*s)), Field::Number(v));
             }
@@ -134,6 +144,10 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     fields.insert("statistics".into(), Field::Text(stats.iter().map(|s| field_name(*s)).collect::<Vec<_>>().join(",")));
     fields.insert("level".into(), Field::Number(spec.level));
     let analyzed = total - worst_missing.0 - worst_missing.1;
+    let mut footnotes = vec!["Each variable uses its own valid values. SD and variance use n − 1. The median is Hyndman-Fan type 7.".to_string()];
+    if !spreads.is_empty() {
+        footnotes.push(format!("SD, variance, SE and range: {} (variance in their squares).", spreads.join("; ")));
+    }
     Ok(ResultBundle {
         method_id: METHOD_ID.into(),
         method_version: METHOD_VERSION,
@@ -151,7 +165,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
                 .map(|(r, n)| Exclusion { reason: r, count: n })
                 .collect(),
         },
-        tables: vec![Table { id: "descriptives".into(), title: "Descriptive statistics".into(), columns, rows, footnotes: vec!["Each variable uses its own valid values. SD and variance use n − 1. The median is Hyndman-Fan type 7.".into()] }],
+        tables: vec![Table { id: "descriptives".into(), title: "Descriptive statistics".into(), columns, rows, footnotes }],
         diagnostics: Vec::new(),
         method_note: "Statistics are computed on each variable's valid values; user-missing codes and empty cells are left out and counted under Missing. Computed by PrismStatistics.".into(),
         fields,

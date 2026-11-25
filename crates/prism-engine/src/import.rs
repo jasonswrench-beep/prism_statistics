@@ -4,6 +4,7 @@
 use std::io::Read;
 use std::path::Path;
 
+use crate::dates::{DateKind, DAY};
 use crate::error::{Error, Result};
 use crate::model::{valid_name, Column, Dataset};
 
@@ -43,6 +44,8 @@ pub enum RawCell {
     Empty,
     Number(f64),
     Text(String),
+    /// A workbook's date cell: its serial day number; `span` when it is formatted as a span of time.
+    Date { serial: f64, span: bool },
 }
 
 /// Reads a delimited text file. The first row names the variables. A column whose non-empty cells all read as numbers
@@ -170,21 +173,47 @@ pub(crate) fn build_dataset(name: &str, headers: &[String], rows: Vec<Vec<RawCel
         }
     }
     let mut ds = Dataset::new(name);
+    let (mut dated, mut nominal, mut codes): (Vec<String>, Vec<String>, Vec<String>) = Default::default();
     for (c, header) in headers.iter().enumerate() {
         let header = header.trim();
         let used = unique_name(&ds, header, c);
         if used != header {
             report.renamed.push((header.to_string(), used.clone()));
         }
+        let last = ds.variables.len();
+        if let Some((kind, values)) = date_column(&columns[c]) {
+            ds.add_variable(&used, Column::Numeric(values))?;
+            ds.variables[last].date = Some(kind);
+            dated.push(format!("{used} ({})", kind.words()));
+            continue;
+        }
         ds.add_variable(&used, to_column(&columns[c]))?;
-        // Numbers are measured as scale, except an identifier (a different whole number for nearly every case).
-        let last = ds.variables.len() - 1;
+        // Numbers are measured as scale, except an identifier (a different whole number for nearly every case). A few
+        // codes (0 and 1, or a 1 to 5 rating) could be categories or numbers, and some analyses give other results for
+        // a measure other than scale (a tree classifies such an outcome), so opening a file never decides that: the
+        // message names them and Data Health offers the change.
         if let Column::Numeric(v) = &ds.columns[last] {
             let vals: Vec<f64> = v.iter().flatten().copied().collect();
             if crate::health::looks_like_identifier(&used, &vals) {
                 ds.variables[last].measure = crate::model::Measure::Nominal;
+                nominal.push(used.clone());
+            } else if crate::health::two_codes(&vals) || crate::health::few_codes(&vals) {
+                codes.push(used.clone());
             }
         }
+    }
+    if !dated.is_empty() {
+        report.notes.push(format!("Dates and times: {}.", dated.join(", ")));
+    }
+    let first = |names: &[String]| {
+        let (shown, rest) = names.split_at(names.len().min(6));
+        format!("{}{}", shown.join(", "), if rest.is_empty() { String::new() } else { format!(" and {} more", rest.len()) })
+    };
+    if !nominal.is_empty() {
+        report.notes.push(format!("Measured as nominal (identifiers): {}.", first(&nominal)));
+    }
+    if !codes.is_empty() {
+        report.notes.push(format!("Measured as scale but holding only a few codes: {}. If they are categories or ratings, Data Health can set that.", first(&codes)));
     }
     report.rows = ds.n_rows();
     report.variables = ds.variables.len();
@@ -242,11 +271,46 @@ pub fn extension(file_name: &str) -> Option<String> {
     Path::new(file_name).extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase)
 }
 
+/// A column whose every cell with a value is a date cell, as a date variable: times when all are times of day or spans,
+/// dates when none has a time, dates with times otherwise.
+fn date_column(cells: &[RawCell]) -> Option<(DateKind, Vec<Option<f64>>)> {
+    let mut serials = Vec::new();
+    for c in cells {
+        match c {
+            RawCell::Date { serial, span } if serial.is_finite() => serials.push((*serial, *span)),
+            RawCell::Empty => {}
+            _ => return None,
+        }
+    }
+    if serials.is_empty() {
+        return None;
+    }
+    let kind = if serials.iter().all(|(s, span)| *span || (0.0..1.0).contains(s)) {
+        DateKind::Time
+    } else if serials.iter().all(|(s, _)| s.fract() == 0.0) {
+        DateKind::Date
+    } else {
+        DateKind::DateTime
+    };
+    // A serial is a day count from 1899-12-30, kept to about a hundredth of a second; whole seconds are meant.
+    let epoch = crate::transform::days_from_civil(1899, 12, 30) as f64;
+    let secs = |s: f64| {
+        let x = s * DAY;
+        if (x - x.round()).abs() < 0.0005 { x.round() } else { (x * 1000.0).round() / 1000.0 }
+    };
+    let value = |s: f64| match kind {
+        DateKind::Date => s + epoch,
+        DateKind::DateTime => secs(s) + epoch * DAY,
+        DateKind::Time => secs(s),
+    };
+    Some((kind, cells.iter().map(|c| if let RawCell::Date { serial, .. } = c { Some(value(*serial)) } else { None }).collect()))
+}
+
 fn to_column(cells: &[RawCell]) -> Column {
     let as_number = |c: &RawCell| match c {
         RawCell::Number(n) => Some(*n),
         RawCell::Text(s) => parse_number(s),
-        RawCell::Empty => None,
+        RawCell::Empty | RawCell::Date { .. } => None,
     };
     let numeric = cells.iter().all(|c| matches!(c, RawCell::Empty) || as_number(c).is_some());
     if numeric && cells.iter().any(|c| !matches!(c, RawCell::Empty)) {
@@ -259,6 +323,7 @@ fn to_column(cells: &[RawCell]) -> Column {
                     RawCell::Empty => None,
                     RawCell::Text(s) => Some(s.clone()),
                     RawCell::Number(n) => Some(crate::model::format_code(*n)),
+                    RawCell::Date { serial, .. } => Some(crate::xlsx::serial_to_iso(*serial)),
                 })
                 .collect(),
         )

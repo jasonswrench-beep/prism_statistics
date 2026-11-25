@@ -1,15 +1,16 @@
 # Date and Time
 
-Makes numeric variables from dates: their parts (year, month, day of the week …) or the time between two dates, such as an age.
+Makes numeric variables from dates, or date variables from text: their parts (year, month, day of the week …) or the time between two dates, such as an age.
 
 ## When to use it
+- When you need the parts of a date variable, or the time between two.
 - When dates came in as text (2026-11-14) or as the numbers other programs store dates as, and you need something you can analyze, such as the month of an enrollment or an age at a visit.
 
 ## How to run it
 Choose **Transform › Date and Time…**. Choose **Parts of a date** or **Time between two dates**, the date variable (or the start and end dates), and how the dates are stored. Then choose what to make.
 
 ## Options
-- **The dates are stored as**:
+- **The dates are stored as** (not asked for a date variable, which says so itself):
   - text with the year first (2026-11-14, 2026/11/14 13:05), the month first (11/14/2026) or the day first (14/11/2026)
   - spreadsheet date numbers (days since 30 December 1899)
   - seconds since 14 October 1582, as .sav files store dates
@@ -23,6 +24,7 @@ Choose **Transform › Date and Time…**. Choose **Parts of a date** or **Time 
   - hour
   - minute
   - day number (days since 1970-01-01, a plain number to sort or subtract)
+  - the date itself, as a date variable (`<name>_date`)
 - **Time between two dates**:
   - **Whole years completed (default)**, counted as an age is: the day before a birthday is not yet the birthday.
   - **Whole months completed**.

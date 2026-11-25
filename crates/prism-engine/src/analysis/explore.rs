@@ -208,7 +208,7 @@ fn run_one(ds: &Dataset, spec: &Spec, name: &str) -> Result<ResultBundle> {
     }
     if spec.plots && !boxes.is_empty() {
         let alt = format!("Box plots of {yl}{}.", fl.as_ref().map(|f| format!(" for each group of {f}")).unwrap_or_default());
-        b.charts.insert(0, Chart { id: "boxplot".into(), title: match &fl { Some(f) => format!("{yl} by {f}"), None => yl.clone() }, alt: alt.clone(), svg: chart::boxplot(&boxes, fl.as_deref().unwrap_or(""), &yl, &alt) });
+        b.charts.insert(0, Chart { id: "boxplot".into(), title: match &fl { Some(f) => format!("{yl} by {f}"), None => yl.clone() }, alt: alt.clone(), svg: chart::boxplot(&boxes, fl.as_deref().unwrap_or(""), &yl, &alt, None) });
     }
     if analyzed == 0 {
         fail(&mut b, format!("{yl} has no valid values."));

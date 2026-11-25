@@ -134,7 +134,7 @@ export function AnalysisDialog({ def, dataset, initial, onClose, onDone, onPaste
       </span>
     </li>
   );
-  const codeLabel = (c: GroupCode) => `${c.label ?? c.code} (${c.code}, n = ${c.count})`;
+  const codeLabel = (c: GroupCode) => (c.date ? `${c.label} (n = ${c.count})` : `${c.label ?? c.code} (${c.code}, n = ${c.count})`);
   const id = (s: string) => `${def.id}-${s}`;
 
   const roleBox = (r: RoleDef) => {

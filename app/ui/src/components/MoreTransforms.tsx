@@ -200,6 +200,7 @@ const PARTS = [
   ['hour', 'Hour'],
   ['minute', 'Minute'],
   ['day_number', 'Day number (days since 1970-01-01)'],
+  ['date', 'The date itself, as a date variable'],
 ] as const;
 
 export function DateDialog({ dataset, onClose, onDone, onPaste }: { dataset: DatasetInfo; onClose: () => void; onDone: Done; onPaste?: Paste }) {
@@ -213,7 +214,9 @@ export function DateDialog({ dataset, onClose, onDone, onPaste }: { dataset: Dat
   const { error, running, run } = useRun(onDone, onClose);
   const v = dataset.variables.find((x) => x.name === variable);
   const isText = source.startsWith('text_');
-  const kindProblem = v && (v.type === 'text') !== isText ? (isText ? `${v.name} holds numbers; choose which kind of date numbers they are.` : `${v.name} holds text; choose how its dates are written.`) : null;
+  // A date variable says itself how its dates are stored.
+  const isDate = !!v?.date;
+  const kindProblem = v?.date === 'time' ? `${v.name} holds times, not dates.` : v && !isDate && (v.type === 'text') !== isText ? (isText ? `${v.name} holds numbers; choose which kind of date numbers they are.` : `${v.name} holds text; choose how its dates are written.`) : null;
   const command = mode === 'parts' ? 'date_parts' : 'date_difference';
   const args = mode === 'parts' ? { variable, source, parts: PARTS.map((p) => p[0]).filter((p) => parts.includes(p)) } : { start: variable, end, source, unit, target: target.trim() };
   const problem = !variable
@@ -257,7 +260,8 @@ export function DateDialog({ dataset, onClose, onDone, onPaste }: { dataset: Dat
       </div>
       {varSelect('dateVar', mode === 'parts' ? 'Date variable' : 'Start date', variable, setVariable)}
       {mode === 'difference' && varSelect('dateEnd', 'End date', end, setEnd)}
-      <fieldset style={{ border: 0, padding: 0 }}>
+      {isDate && <p className="fieldhint">{v?.name} is a date variable, so there is nothing to choose about how its dates are stored.</p>}
+      <fieldset style={{ border: 0, padding: 0 }} hidden={isDate}>
         <legend className="fieldlabel">The dates are stored as</legend>
         {SOURCES.map(([s, l, h]) => (
           <label key={s} className="radio">

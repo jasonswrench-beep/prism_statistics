@@ -160,3 +160,15 @@ a code's presence as a predictor). The return direction, PrismStatistics results
   definitions are in `item_analysis.rs`, `subscores`); not a request yet.
 - **A11Y-1 (tag `a11y-v0.1.0`):** prism-api's tests run the engine on a report exported as .docx and as a web page: no
   rule fails and nothing needs review. PDFs wait on A11Y-1 section 6.6.
+
+## R7. A date member for PSTAT-1 variables (spec change, S)
+
+PrismStatistics now has date variables. In a `.pstat` file each is a **text column of ISO values** (`2026-01-05`,
+`2026-01-05T14:30:00`, `27:46:40`; a fraction of a second only when there is one, a leading `-` for a negative span or
+year) with an optional member on its variable, `"date": "date"`, `"date_time"` or `"time"`. A reader that doesn't know
+the member shows the dates as text, as every version to 0.2.2 wrote them, and a tool that drops it loses only the
+kind, so this keeps section 3's rule that nothing the user would miss goes in an unknown member. PrismStatistics reads
+a text column whose member is missing, or any of whose values isn't one, as text.
+
+Asked: name the member in the variable table (optional, text columns only) and add a reader case with it.
+**Done when:** it is in PSTAT-1 and the reader check has the case. Nothing here waits on it.
