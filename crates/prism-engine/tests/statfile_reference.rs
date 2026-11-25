@@ -69,7 +69,7 @@ fn sas7bdat_matches_haven() {
     assert_eq!(report.sas_formats.len(), report.sas_formats.iter().filter(|(_, f)| !f.is_empty()).count());
 }
 
-/// A catalog's label sets attach to the variables whose SAS format names them. (The catalog file format itself is
+/// A catalog's label sets attach to the variables whose format names them. (The catalog file format itself is
 /// parsed by the sas7bdat crate, which tests it against ReadStat's catalogs; these label sets stand in for one.)
 #[test]
 fn sas_catalog_labels_attach_by_format_name() {

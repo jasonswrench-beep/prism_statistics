@@ -25,6 +25,10 @@ tauri-plugin-dialog = "2"
 tauri-plugin-updater = { version = "2", default-features = false, features = ["native-tls", "system-proxy", "zip"] }
 # Return to the previous version accepts only an older version.
 semver = "1"
+# The signature's own comment, which names the file that was signed, is read and checked (updates.rs). Both are already
+# in the updater's tree.
+minisign-verify = "0.3"
+base64 = "0.23"
 
 [dev-dependencies]
 tauri = { version = "2", features = ["test"] }

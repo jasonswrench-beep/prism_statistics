@@ -51,6 +51,19 @@ test('the interface names no proprietary product', () => {
   }
 });
 
+test('the project documents name no proprietary product', () => {
+  // File formats, open-source programs and what the code needs (a library's file name, the sign-in command) are fine.
+  // validation-report.md is written by tools/validate.py from the tests' own names.
+  const banned = /\b(SPSS|Stata|SAS\b(?!7)|Amos|IBM|Excel|Microsoft|Minitab|JMP|Mplus|Google Sheets|Azure|Claude)\b/;
+  const root = new URL('../../../../', here);
+  const docs = ['docs/', 'docs/stage0/'].flatMap((d) => readdirSync(new URL(d, root)).filter((f) => f.endsWith('.md') && f !== 'validation-report.md').map((f) => d + f));
+  assert.ok(docs.includes('docs/stage0/08-roles-and-gate-review.md'));
+  for (const f of [...docs, 'CHANGELOG.md', 'README.md', 'PLAN.md']) {
+    const text = readFileSync(new URL(f, root), 'utf8');
+    assert.ok(!banned.test(text), `${f}: ${banned.exec(text)?.[0]}`);
+  }
+});
+
 test('the renderer draws the parts the pages use', () => {
   const html = renderToStaticMarkup(
     createElement(Markdown, {

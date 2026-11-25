@@ -13,11 +13,12 @@ why a download can be trusted, and what the maintainer does so a release is offe
 - **Check for updates once a day**, off by default, makes the same check at most once a day, at start-up or hourly while
   the program is open. It only announces a newer version; nothing is downloaded.
 - If a newer version exists, the dialog shows its number, date and notes. **Download and install** is a second step: the
-  installer is downloaded, **its signature is checked against the key built into the program** (a file that doesn't match
-  is refused and nothing is installed), unsaved work is copied to the recovery folder, and the installer runs for the
+  installer is downloaded from that version's own release address and nowhere else, **its signature is checked against
+  the key built into the program**, and the file name the signature carries must be the announced version's (a file that
+  fails either is refused and nothing is installed), unsaved work is copied to the recovery folder, and the installer runs for the
   current user.
 - **Return to the previous version** reads `previous.json` on the same release, accepts only a version older than the
-  running one, checks its signature the same way, and installs only with the person's go-ahead.
+  running one, checks its address and signature the same way, and installs only with the person's go-ahead.
 - A copy built before the key was set up says it is "not set up" and connects to nothing. In a browser (the test server)
   the dialog says updates can only be checked in the installed program.
 
@@ -30,7 +31,7 @@ why a download can be trusted, and what the maintainer does so a release is offe
 - The daily check lives in the window (`App.tsx`, with the setting and its last time in Tools › Settings' storage) and asks
   the same `update.check`.
 - Checks time out after 20 seconds; a failure is shown in words and changes nothing. Release builds accept only https.
-- Two signatures, two jobs: the Azure code signature tells Windows who made the installer, and is made during the build;
+- Two signatures, two jobs: the code signature tells Windows who made the installer, and is made during the build;
   the update signature, made **after** it over the exact bytes people download, tells PrismStatistics the file is the
   maintainer's.
 - Tests (`cargo test` in `app/src-tauri`): with no key or address nothing is asked; newer, same and older versions; a
@@ -52,7 +53,8 @@ once. The key and its password never pass through anyone else.
    untagged HEAD, and fails if it changes a tracked file itself, so the tag is the exact commit the installer came from.
 2. `python tools/release.py build --sign --updates`. It finds the key in your profile folder, stops before building if
    `PUBKEY` is not its public half, and asks for the password. It writes `release/<version>/latest.json`, and
-   `previous.json` (the published release's `latest.json`) when there is one.
+   `previous.json` (the published release's `latest.json`) when there is one. It stops before building when the published
+   `latest.json` isn't signed with the key, isn't an older version's, or can't be fetched (`tools/update_feed.py`).
 3. Publish the release `v<version>` on `prism_statistics` as a **full release** (not a pre-release), tagged on the public
    commit whose tree is the tagged commit's, with the installer, `SHA256SUMS.txt`, the validation report, `latest.json`
    and `previous.json`.

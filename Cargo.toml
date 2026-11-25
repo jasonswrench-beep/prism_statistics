@@ -26,6 +26,8 @@ serde_json = "1"
 csv = "1.4"
 thiserror = "2"
 tiny_http = "0.12"
+# Watched: calamine 0.38.0 still brings quick-xml 0.38 (RUSTSEC-2026-0194 and -0195, a hostile file can use up memory or
+# time; no newer calamine as of 2026-11-24), and chrono is noted as unmaintained (RUSTSEC-2026-0543).
 calamine = "0.38.0"
 ambers = { version = "0.4.7", default-features = false }
 arrow-array = "57.3"

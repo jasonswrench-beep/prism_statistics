@@ -13,7 +13,7 @@
 building when the key is missing or when PUBKEY in app/src-tauri/src/updates.rs is empty or is not the key's public half (such a
 build could never update anything). After the code signature, it signs the installer with the update key (the update signature
 covers the exact bytes people download) and writes release/<version>/latest.json, plus previous.json (the outgoing release's
-latest.json, for Return to the previous version). Attach both to the release v<version> with the installer.
+latest.json, for Return to the previous version; the build stops unless it is signed with the key, for an older version). Attach both to the release v<version> with the installer.
 
 `--core` names a release tag of the public openstage-core repository (its source is fetched from GitHub into a
 temporary folder) or a clone of it. With it, the build also runs the core's .pstat reader conformance check
@@ -34,7 +34,7 @@ makes that file change, so the build stops; run tools/validate.py, commit, tag a
 `build` stops at the first failure. It maps the build folders out of the program (--remap-path-prefix, /d1trimfile) and
 fails if the program still holds the user profile or repository path. It writes the installer, its SHA-256 checksum and the release notes for this version
 (from CHANGELOG.md) to release/<version>/. Signing is a deliberate choice: only `--sign` signs, through
-tools/sign_windows.py (Azure Artifact Signing, every signature timestamped). Its account names come from the
+tools/sign_windows.py (the code-signing service, every signature timestamped). Its account names come from the
 OPENSTAGE_SIGN_* environment variables and the sign-in from `az login`, so nothing about the account is in the
 repository; tauri.conf.json itself never holds a signing setting, and the build refuses to run if it does.
 """
@@ -44,12 +44,15 @@ import io
 import json
 import tarfile
 import tempfile
+import urllib.error
 import urllib.request
 import os
 import re
 import shutil
 import subprocess
 import sys
+
+from update_feed import FeedError, check_previous
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CARGO = os.path.join(ROOT, "Cargo.toml")
@@ -216,7 +219,30 @@ def update_key():
     return key
 
 
-def update_feed(exe, key, version, release_notes):
+def outgoing_feed(version, pubkey):
+    """The published release's latest.json, which becomes previous.json, checked against the update key; None when nothing
+    is published yet. Stops the build when it isn't signed with the key for a version older than this one, or can't be
+    fetched: a release without previous.json would quietly lose Return to the previous version."""
+    url = f"https://github.com/{PUBLIC_REPO}/releases/latest/download/latest.json"
+    try:
+        with urllib.request.urlopen(url, timeout=30) as r:
+            feed = json.loads(r.read(1 << 20).decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        if e.code != 404:
+            sys.exit(f"--updates: the published latest.json could not be fetched ({e}).")
+        print("No published latest.json yet, so no previous.json (normal for the first release with updates).")
+        return None
+    except (OSError, ValueError) as e:
+        sys.exit(f"--updates: the published latest.json could not be read ({e}).")
+    try:
+        check_previous(feed, version, pubkey, f"https://github.com/{PUBLIC_REPO}/releases/download/")
+    except FeedError as e:
+        sys.exit(f"--updates: the published latest.json can't become previous.json: {e}.")
+    print(f"The published latest.json is version {feed['version']}'s, signed with the update key.")
+    return feed
+
+
+def update_feed(exe, key, version, release_notes, outgoing):
     """Signs the finished installer with the update key and writes latest.json beside it."""
     cli = os.path.join(ROOT, "app", "ui", "node_modules", ".bin", "tauri.cmd" if os.name == "nt" else "tauri")
     step("Update signature", [cli, "signer", "sign", "-f", key, exe])
@@ -235,14 +261,9 @@ def update_feed(exe, key, version, release_notes):
     previous = os.path.join(os.path.dirname(exe), "previous.json")
     if os.path.exists(previous):
         os.remove(previous)
-    try:
-        with urllib.request.urlopen(f"https://github.com/{PUBLIC_REPO}/releases/latest/download/latest.json", timeout=30) as r:
-            old = json.loads(r.read().decode("utf-8"))
-        if old.get("version") and old["version"] != version:
-            write(previous, json.dumps(old, indent=2, ensure_ascii=False) + "\n")
-            print(f"previous.json points at version {old['version']}.")
-    except Exception:
-        print("No published latest.json yet, so no previous.json (normal for the first release with updates).")
+    if outgoing:
+        write(previous, json.dumps(outgoing, indent=2, ensure_ascii=False) + "\n")
+        print(f"previous.json points at version {outgoing['version']}.")
     print(f"Wrote {feed}: attach it (and previous.json, if written) to the release v{version} with the installer (docs/UPDATES.md).")
 
 
@@ -286,6 +307,7 @@ def build(sign=False, core=None, updates=False):
     if sign:
         step("Signing: checking everything it needs", [sys.executable, "-I", SIGN_SCRIPT, "--ready"])
     key = update_key() if updates else None
+    outgoing = outgoing_feed(version, read(key + ".pub").strip()) if key else None
     if updates and not sign:
         sys.exit("--updates needs --sign: an update installer is code-signed too.")
     release_notes = notes(version)
@@ -293,6 +315,7 @@ def build(sign=False, core=None, updates=False):
     drift = subprocess.run([sys.executable, os.path.join(ROOT, "tools", "check_shared_stats.py")])
     if drift.returncode:
         print("\nNote: PrismQDA's statistics crate has changed since the pin (above). The build goes on with the pinned copy.")
+    step("Update feed tests", [sys.executable, "-B", "-m", "unittest", "-q", "test_update_feed"], cwd=os.path.join(ROOT, "tools"))
     step("Rust tests", ["cargo", "test", "--workspace", "-q"])
     step("Interface tests", "npm test", cwd=os.path.join(ROOT, "app", "ui"), shell=True)
     step("Validation report", [sys.executable, os.path.join(ROOT, "tools", "validate.py"), "--out", os.path.join(out, "validation-report.md")])
@@ -317,7 +340,7 @@ def build(sign=False, core=None, updates=False):
     if sign:
         step("Signing: checking the installer", [sys.executable, "-I", SIGN_SCRIPT, "--check", exe])
     if key:
-        update_feed(exe, key, version, release_notes)
+        update_feed(exe, key, version, release_notes, outgoing)
     digest = hashlib.sha256(open(exe, "rb").read()).hexdigest()
     write(os.path.join(out, "SHA256SUMS.txt"), f"{digest}  {found[0]}\n")
     signed_note = "The installer and the program are code-signed and timestamped." if sign else "This build is not code-signed: Windows shows \"Windows protected your PC\"; choose More info, then Run anyway."

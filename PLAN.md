@@ -70,7 +70,7 @@ Stage 1 goes in this order, following the tracker's dependencies:
 1. T1-01 project and dataset schemas → T1-02 source protection and data versions → T1-03 operation API and dependency graph
 2. T1-05 numerical reference harness (in parallel with 1)
 3. T1-04 transactional save and recovery; T1-10 workers and job states
-4. T1-06 CSV/XLSX import; T1-07 SAV/DTA/SAS7BDAT preservation fixtures; `.jasp` data and Google Sheets import (D06)
+4. T1-06 CSV/XLSX import; T1-07 SAV/DTA/SAS7BDAT preservation fixtures; `.jasp` data and online spreadsheet import (D06)
 5. T1-08 shell and docked panels → T1-09 Data View and Variable View
 6. T1-11 method registry and result schema; T1-12 R export prototype; T1-13 PrismQDA exchange inspection
 7. T1-14 G1 review: import, edit, save, reopen, undo and replay; survive a forced interruption; one simple routine passes independent checks

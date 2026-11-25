@@ -61,6 +61,14 @@ function startAt(dialog: HTMLElement): HTMLElement | null {
   return tabStops(body)[0] ?? null;
 }
 
+/** The element to give the focus back to: the one that had it, or the menu bar's button when that was an item of a menu closed since. */
+function canTake(el: HTMLElement | null): HTMLElement | null {
+  if (!el?.isConnected) return null;
+  if (el.getClientRects().length > 0) return el;
+  const menu = el.closest<HTMLElement>('[data-menu]');
+  return menu ? el.ownerDocument.querySelector<HTMLElement>(`[data-top="${menu.dataset.menu}"]`) : null;
+}
+
 interface Open {
   dialog: HTMLElement;
   before: HTMLElement | null;
@@ -73,16 +81,23 @@ interface Open {
 export function watchDialogs(doc: Document): () => void {
   const open: Open[] = [];
   const top = () => open[open.length - 1]?.dialog;
+  // The element last focused, kept because a dialog's own field (autoFocus) takes the focus before the dialog is seen here.
+  let last: HTMLElement | null = null;
+  // A dialog that opened with nothing to focus yet: the focus moves to its content when that arrives.
+  let loading: HTMLElement | null = null;
 
   const attach = (dialog: HTMLElement) => {
     if (open.some((o) => o.dialog === dialog)) return;
     const active = doc.activeElement as HTMLElement | null;
-    // The element that had the focus before; a control inside the new dialog (autoFocus) means it was taken already.
-    const before = active && !dialog.contains(active) ? active : (open[open.length - 1]?.dialog.querySelector<HTMLElement>(':focus-within') ?? null);
-    open.push({ dialog, before: before && before !== doc.body ? before : null });
+    const before = active && active !== doc.body && !dialog.contains(active) ? active : last && !dialog.contains(last) ? last : null;
+    open.push({ dialog, before });
     if (!dialog.hasAttribute('tabindex')) dialog.setAttribute('tabindex', '-1');
     rovingStops(dialog);
-    if (!dialog.contains(doc.activeElement)) (startAt(dialog) ?? dialog).focus();
+    if (!dialog.contains(doc.activeElement)) {
+      const start = startAt(dialog);
+      loading = start ? null : dialog;
+      (start ?? dialog).focus();
+    }
   };
 
   const detachGone = () => {
@@ -92,7 +107,7 @@ export function watchDialogs(doc: Document): () => void {
       const now = doc.activeElement;
       // Back to where the focus was, unless something else (a new result, another dialog) has taken it since.
       if (now && now !== doc.body && now.isConnected) continue;
-      const back = gone.before && gone.before.isConnected ? gone.before : null;
+      const back = canTake(gone.before);
       const under = top();
       if (back && (!under || under.contains(back))) back.focus();
       else if (under) (startAt(under) ?? under).focus();
@@ -115,8 +130,15 @@ export function watchDialogs(doc: Document): () => void {
     const t = top();
     if (t) {
       rovingStops(t);
-      // Content that arrived after the dialog opened: the focus, still on the dialog itself, moves to it.
-      if (doc.activeElement === t) startAt(t)?.focus();
+      // Content that arrived after the dialog opened: the focus, still on the dialog itself, moves to it. Only then: a
+      // click on an empty part of a dialog also puts the focus on the dialog itself, and it stays there.
+      if (loading === t && doc.activeElement === t) {
+        const start = startAt(t);
+        if (start) {
+          loading = null;
+          start.focus();
+        }
+      }
     }
   };
 
@@ -157,8 +179,12 @@ export function watchDialogs(doc: Document): () => void {
     }
   };
   const onFocusIn = (e: FocusEvent) => {
-    const dialog = top();
     const target = e.target as HTMLElement;
+    // A dialog that has just opened over this one is seen here first when a field in it takes the focus.
+    const own = target.closest?.<HTMLElement>('[role="dialog"][aria-modal="true"]');
+    if (own) attach(own);
+    last = target;
+    const dialog = top();
     // The focus never stays behind an open dialog.
     if (dialog && !dialog.contains(target)) {
       (startAt(dialog) ?? dialog).focus();

@@ -44,6 +44,10 @@ y6 ~~ y8";
 const LGM: &str = "I =~ 1*t1 + 1*t2 + 1*t3 + 1*t4\nS =~ 0*t1 + 1*t2 + 2*t3 + 3*t4";
 
 fn fit(ds: &Dataset, spec: serde_json::Value) -> ResultBundle {
+    // The R script export can write every model here (syntax::for_r), and it says the same to this reader.
+    let model = spec["model"].as_str().unwrap();
+    let again = sem::syntax::for_r(model).unwrap();
+    assert_eq!(sem::syntax::for_r(&again).unwrap(), again);
     let b = sem::run(ds, &serde_json::from_value(spec).unwrap()).unwrap();
     assert_eq!(b.status, Status::Ok, "{:?}", b.status);
     b

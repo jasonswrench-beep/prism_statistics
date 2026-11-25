@@ -15,7 +15,7 @@ Every migration guide states these separately, so "opens .sav files" is never re
 | Level | Meaning | 1.0 position |
 |---|---|---|
 | Interface familiarity | The user can find the same kinds of things in the same kinds of places | **Yes**, tested in Stage 0, 2 and 4 |
-| Data compatibility | The file opens with values and metadata preserved | **Yes** for CSV/TSV/XLSX, Google Sheets, and the published `.sav`/`.dta`/`.sas7bdat` matrix (D06) |
+| Data compatibility | The file opens with values and metadata preserved | **Yes** for CSV/TSV/XLSX, online spreadsheets, and the published `.sav`/`.dta`/`.sas7bdat` matrix (D06) |
 | Statistical equivalence | Same numbers given *matched* settings | **Yes**, within published tolerances, once settings are matched (§3) |
 | Project compatibility | Their output or project files open | **Partly**: the data inside `.jasp` files opens (D06); their analyses don't. `.spv`, `.smcl`, `.ster` and `.RData` aren't imported (MIG-05) |
 | Syntax compatibility | Their scripts run | **No**: aliases help with search only |

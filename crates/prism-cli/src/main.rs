@@ -23,7 +23,7 @@ use std::process::ExitCode;
 
 use prism_engine::analysis::ttest_independent::{self, Estimator, Spec};
 use prism_engine::model::ValueLabel;
-use prism_engine::{apa, import, Column, Dataset};
+use prism_engine::{import, templates, Column, Dataset};
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -119,7 +119,7 @@ fn ttest(args: &[String]) -> Result<(), String> {
     let results = ttest_independent::run(&ds, &spec).map_err(|e| e.to_string())?;
     for r in &results {
         println!("{}", serde_json::to_string_pretty(r).map_err(|e| e.to_string())?);
-        if let Some(p) = apa::independent_t_paragraph(r) {
+        if let Some(p) = templates::paragraph(r) {
             println!("\n{p}\n");
         }
     }

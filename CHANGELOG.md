@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Security
+
+- **R script export:** a project file edited by hand could put R commands into the exported script through the `model` or `effect` setting of a panel or dynamic panel analysis, or through a structural equation model's defined parameters and constraints, which lavaan runs as R code. Those settings are now taken only from PrismStatistics's own lists, and a structural equation model is written again from what PrismStatistics read, one term to a line, with nothing copied from the project's text; one that holds anything but plain names, labels, numbers, and sqrt, exp, log or abs is left out with a comment saying so. Invariance steps come from a fixed list. A defined parameter nested or long beyond any real use is refused instead of stopping the program.
+- **Updates:** an installer is fetched only from the announced version's own release page, and its signature must name that version, so an announcement can't pass off another signed file as a newer version. The same holds for Return to the previous version.
+- The URL library is updated (2.5.9) for a published advisory.
+
+### Fixes
+
+- **Text files:** versions 0.2.0 to 0.2.2 left out a case whose every cell was empty (a row of nothing but delimiters), counting it as a blank row, and said nothing about an empty line. A case with every cell empty is kept again, and empty lines between rows are counted in the message. Open the original file again if it may hold such cases.
+- `prism ttest` says again how many cases were excluded, once; 0.2.0 to 0.2.2 left the sentence out.
+- A dialog that starts in one of its own fields (such as Compute Variable) gives the focus back when it closes, and one opened from the menu bar gives it back to that menu. Clicking an empty part of a dialog no longer sends the focus to its first control at the next change.
+
 ## 0.2.2 (teaching preview)
 
 Subscores in item analysis, PSTAT-1 revision 1.3, and exported reports checked for accessibility. The first version offered through Help › Check for Updates. The installer and the program are code-signed.
@@ -13,7 +27,7 @@ Subscores in item analysis, PSTAT-1 revision 1.3, and exported reports checked f
 
 ### Accessibility
 
-- Exported reports (Word and web page) are now checked in the tests against the suite's shared accessibility rules (A11Y-1, from the core's tag `a11y-v0.1.0`): no rule fails and nothing is left to review. PDFs are not read by those rules yet.
+- Exported reports (.docx and web page) are now checked in the tests against the suite's shared accessibility rules (A11Y-1, from the core's tag `a11y-v0.1.0`): no rule fails and nothing is left to review. PDFs are not read by those rules yet.
 
 ## 0.2.1 (teaching preview)
 
@@ -153,7 +167,7 @@ The first release for classes and research, on Windows. The installer and the pr
 - A template APA paragraph on every result, plus an optional AI-written draft whose numbers are checked against the result.
 - Results go out of date when a change to the data would change their numbers (an edited value the analysis used, a new missing-value code, a recode into the same variable), and can be run again with the same settings. A change the analysis does not use, such as a recode into a new variable, leaves them as they are.
 - Report Builder.
-- Export to Word, HTML, tagged PDF (PDF/UA) and R script. A single figure can be saved as PNG or SVG, and a single table copied or saved as CSV.
+- Export to .docx, HTML, tagged PDF (PDF/UA) and R script. A single figure can be saved as PNG or SVG, and a single table copied or saved as CSV.
 - Scripts (Paste, Run all, a project's history as a script) and a batch runner (`prismstatistics-app.exe run`, the installed program file).
 - Connection for AI assistants through the Model Context Protocol (MCP). Off by default.
 

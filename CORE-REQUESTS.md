@@ -158,5 +158,5 @@ a code's presence as a predictor). The return direction, PrismStatistics results
   Analysis gives subscores by a label per question, and the banner offers subscores by each detail that splits the
   questions. A set case whose `assessment.json` fills the details would let the set check subscores too (the
   definitions are in `item_analysis.rs`, `subscores`); not a request yet.
-- **A11Y-1 (tag `a11y-v0.1.0`):** prism-api's tests run the engine on a report exported as Word and as a web page: no
+- **A11Y-1 (tag `a11y-v0.1.0`):** prism-api's tests run the engine on a report exported as .docx and as a web page: no
   rule fails and nothing needs review. PDFs wait on A11Y-1 section 6.6.

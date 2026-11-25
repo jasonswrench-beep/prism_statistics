@@ -40,10 +40,11 @@ fn f(name: &str) -> String {
 }
 
 /// Settings that are written into R code as they are (variable names, option words) may hold only letters, digits,
-/// spaces, `.`, `_` and `-`. Free text (formulas, models, file names, labels) goes through `q()` or the formula
-/// translator instead. A project is a file anyone can edit, so an operation whose settings fail this check is left out
-/// of the script rather than trusted.
-const FREE_TEXT: &[&str] = &["formula", "filter", "model", "path", "file_name", "label", "title", "text", "sheet", "reference", "event"];
+/// spaces, `.`, `_` and `-`. Free text (formulas, file names, labels) goes through `q()` or the formula translator
+/// instead. A project is a file anyone can edit, so an operation whose settings fail this check is left out of the
+/// script rather than trusted. `model` is an option word for most analyses, so it is checked like the others; the three
+/// whose model is text (`MODEL_TEXT`) check or quote it themselves.
+const FREE_TEXT: &[&str] = &["formula", "filter", "path", "file_name", "label", "title", "text", "sheet", "reference", "event"];
 
 fn plain(v: &Value) -> bool {
     fn ok(s: &str) -> bool {
@@ -55,6 +56,38 @@ fn plain(v: &Value) -> bool {
         Value::Object(o) => o.iter().all(|(k, v)| ok(k) && (FREE_TEXT.contains(&k.as_str()) && !matches!(v, Value::Object(_) | Value::Array(_)) || plain(v))),
         _ => true,
     }
+}
+
+/// The analyses whose `model` is model text: `sem` and `sem_invariance` write it only after `sem_model()`, and `pls`
+/// takes it apart and quotes every name.
+const MODEL_TEXT: &[&str] = &["sem", "sem_invariance", "pls"];
+
+/// Whether an operation's settings may be written into R code (`plain`), its model text aside.
+fn settings_are_plain(command: &str, args: &Value) -> bool {
+    if MODEL_TEXT.contains(&command) && args["model"].is_string() {
+        let mut rest = args.clone();
+        rest["model"] = Value::Null;
+        return plain(&rest);
+    }
+    plain(args)
+}
+
+/// An option written into R code: one of `allowed` (the first when the setting is missing), or None for anything else.
+fn option(v: &Value, allowed: &[&'static str]) -> Option<&'static str> {
+    match v {
+        Value::Null => allowed.first().copied(),
+        Value::String(s) => allowed.iter().copied().find(|a| a == s),
+        _ => None,
+    }
+}
+
+/// A structural equation model as an R string. lavaan evaluates parts of a model's text as R code, so the text is
+/// written again from what the engine's own reader read (`syntax::for_r`); Err is the comment that takes its place.
+fn sem_model(a: &Value) -> Option<Result<String, Vec<String>>> {
+    Some(match prism_engine::analysis::sem::syntax::for_r(a["model"].as_str()?) {
+        Ok(text) => Ok(q(&text)),
+        Err(_) => Err(vec!["# The model is left out: lavaan would run parts of it as R code, and it holds something other than plain variable names, labels, numbers, and sqrt, exp, log or abs of them.".to_string()]),
+    })
 }
 
 fn strs(v: &Value) -> Vec<String> {
@@ -357,7 +390,10 @@ fn analysis(cmd: &str, a: &Value) -> Option<Vec<String>> {
             }
         }
         "sem" => {
-            let model = a["model"].as_str()?;
+            let model = match sem_model(a)? {
+                Ok(m) => m,
+                Err(why) => return Some(why),
+            };
             let mut opts = String::new();
             if a["std_lv"].as_bool() == Some(true) {
                 opts += ", std.lv = TRUE";
@@ -399,7 +435,8 @@ fn analysis(cmd: &str, a: &Value) -> Option<Vec<String>> {
             if boot > 0 {
                 opts += &format!(", se = \"bootstrap\", bootstrap = {boot}");
             }
-            o.push(format!("m <- {}  # install.packages(\"lavaan\") once", q(model)));
+            o.push("# The model as PrismStatistics read it, written again with one term to a line.".into());
+            o.push(format!("m <- {}  # install.packages(\"lavaan\") once", model));
             if boot > 0 {
                 o.push(format!("set.seed({})  # R's random numbers differ from PrismStatistics', so bootstrap intervals differ slightly", a["seed"].as_u64().unwrap_or(20_260_101)));
             }
@@ -600,7 +637,10 @@ fn analysis(cmd: &str, a: &Value) -> Option<Vec<String>> {
             }
         }
         "sem_invariance" => {
-            let model = a["model"].as_str()?;
+            let model = match sem_model(a)? {
+                Ok(m) => m,
+                Err(why) => return Some(why),
+            };
             let mut opts = format!(", group = {}", q(a["group"].as_str()?));
             if a["std_lv"].as_bool() == Some(true) {
                 opts += ", std.lv = TRUE";
@@ -617,18 +657,18 @@ fn analysis(cmd: &str, a: &Value) -> Option<Vec<String>> {
             if !pa.is_empty() {
                 opts += &format!(", group.partial = {}", vec_r(&pa.iter().map(|s| s.replace(' ', "")).collect::<Vec<_>>()));
             }
-            o.push(format!("m <- {}  # install.packages(\"lavaan\") once", q(model)));
-            let steps = { let s = strs(&a["steps"]); if s.is_empty() { vec!["configural".to_string(), "metric".into(), "scalar".into(), "strict".into()] } else { s } };
+            o.push("# The model as PrismStatistics read it, written again with one term to a line.".into());
+            o.push(format!("m <- {}  # install.packages(\"lavaan\") once", model));
+            let all = [("configural", "character()"), ("metric", "c(\"loadings\")"), ("scalar", "c(\"loadings\", \"intercepts\")"), ("strict", "c(\"loadings\", \"intercepts\", \"residuals\")")];
+            let wanted = strs(&a["steps"]);
+            if wanted.iter().any(|w| !all.iter().any(|(st, _)| st == w)) {
+                return Some(vec!["# Left out: a step is not one PrismStatistics uses.".into()]);
+            }
+            // As PrismStatistics runs them: in this order, each once.
             let mut names = Vec::new();
-            for st in &steps {
-                let eq = match st.as_str() {
-                    "metric" => "c(\"loadings\")",
-                    "scalar" => "c(\"loadings\", \"intercepts\")",
-                    "strict" => "c(\"loadings\", \"intercepts\", \"residuals\")",
-                    _ => "character()",
-                };
+            for (st, eq) in all.iter().filter(|(st, _)| wanted.is_empty() || wanted.iter().any(|w| w == st)) {
                 o.push(format!("{st} <- lavaan::cfa(m, data = x{opts}, group.equal = {eq})"));
-                names.push(st.clone());
+                names.push(*st);
             }
             o.push(format!("print(lavaan::lavTestLRT({}))", names.join(", ")));
             o.push(format!("print(sapply(list({}), lavaan::fitMeasures, fit.measures = c(\"chisq\", \"df\", \"cfi\", \"rmsea\", \"srmr\")))", names.iter().map(|n| format!("{n} = {n}")).collect::<Vec<_>>().join(", ")));
@@ -931,15 +971,16 @@ fn analysis(cmd: &str, a: &Value) -> Option<Vec<String>> {
             for c in strs(&a["covariates"]) {
                 rhs.push(if xl == 0 { c.clone() } else { format!("lag({c}, 0:{xl})") });
             }
+            let (Some(model), Some(effect)) = (option(&a["model"], &["twosteps", "onestep"]), option(&a["effect"], &["twoways", "individual"])) else {
+                return Some(vec!["# Left out: the model or effect setting is not one PrismStatistics uses.".into()]);
+            };
             o.push("library(plm)  # install.packages(\"plm\") once".to_string());
             o.push(format!("p <- pdata.frame(x, index = c(\"{}\", \"{}\"))", a["individual"].as_str()?, a["time"].as_str()?));
             o.push(format!(
-                "m <- pgmm({y} ~ {} | lag({y}, {}:{}), data = p, effect = \"{}\", model = \"{}\", collapse = {}); print(summary(m, robust = {}))",
+                "m <- pgmm({y} ~ {} | lag({y}, {}:{}), data = p, effect = \"{effect}\", model = \"{model}\", collapse = {}); print(summary(m, robust = {}))",
                 rhs.join(" + "),
                 a["gmm_min"].as_u64().unwrap_or(2),
                 a["gmm_max"].as_u64().unwrap_or(99),
-                a["effect"].as_str().unwrap_or("twoways"),
-                a["model"].as_str().unwrap_or("twosteps"),
                 if a["collapse"].as_bool() == Some(true) { "TRUE" } else { "FALSE" },
                 if a["robust"].as_bool() == Some(false) { "FALSE" } else { "TRUE" }
             ));
@@ -952,8 +993,9 @@ fn analysis(cmd: &str, a: &Value) -> Option<Vec<String>> {
                     rhs.push(format!("factor({})", f(n)));
                 }
             }
-            let model = a["model"].as_str().unwrap_or("within");
-            let effect = a["effect"].as_str().unwrap_or("individual");
+            let (Some(model), Some(effect)) = (option(&a["model"], &["within", "random", "pooling", "between", "fd"]), option(&a["effect"], &["individual", "time", "twoways"])) else {
+                return Some(vec!["# Left out: the model or effect setting is not one PrismStatistics uses.".into()]);
+            };
             o.push("library(plm)  # install.packages(\"plm\") once".to_string());
             o.push(format!("m <- plm({y} ~ {}, data = x, index = c(\"{}\", \"{}\"), model = \"{model}\", effect = \"{effect}\")", rhs.join(" + "), a["individual"].as_str()?, a["time"].as_str()?));
             if a["robust"].as_bool() == Some(true) {
@@ -1379,7 +1421,7 @@ pub fn script(p: &Project) -> String {
     let mut dates_helper = false;
     let mut row_helpers = false;
     for op in &p.operations {
-        if !plain(&op.args) {
+        if !settings_are_plain(&op.command, &op.args) {
             out.push(String::new());
             out.push(format!("# {} is left out: its settings hold characters that can't be written safely into R code.", op.command));
             continue;
@@ -1947,6 +1989,20 @@ abc", "apply": true })).unwrap();
             p.operations.push(prism_engine::project::Operation { seq: 92, command: "descriptives".into(), args: json!({ "variables": ["y"], "data": { "filter": "y > 1 & system('calc')" } }) });
             p.operations.push(prism_engine::project::Operation { seq: 93, command: "ttest_one_sample".into(), args: json!({ "test_variables": [evil], "test_value": 0 }) });
             p.operations.push(prism_engine::project::Operation { seq: 94, command: "sem".into(), args: json!({ "model": evil }) });
+            let models = ["y ~ a*g\nx := system('calc')", "y ~ a*g\nx := system(a)", "y ~ a*g\na == system(a)", "y ~ a*g\na < system(a)", "y ~ a*g\nx := unlink", "# \"\ny ~ a*g # \" ; x := system(a)", "y ~ calc*g\nf =~ a*g + efa*system\n(calc)*a == a"];
+            for m in models {
+                p.operations.push(prism_engine::project::Operation { seq: 100, command: "sem".into(), args: json!({ "model": m }) });
+                p.operations.push(prism_engine::project::Operation { seq: 101, command: "sem_invariance".into(), args: json!({ "model": m, "group": "g" }) });
+            }
+            p.operations.push(prism_engine::project::Operation { seq: 103, command: "sem_invariance".into(), args: json!({ "model": "y ~ a*g", "group": "g", "steps": ["configural", "system"] }) });
+            // One setting at a time holds an R command that needs no line break, or a word that is no option.
+            for v in ["within\"); system('calc'); c(\"", "system", "x; system(1)"] {
+                for (cmd, key) in [("panel", "model"), ("panel", "effect"), ("pgmm", "model"), ("pgmm", "effect")] {
+                    let mut args = json!({ "dependent": "y", "covariates": ["y2"], "individual": "g", "time": "y2" });
+                    args[key] = json!(v);
+                    p.operations.push(prism_engine::project::Operation { seq: 102, command: cmd.into(), args });
+                }
+            }
             for r in &mut p.results {
                 r.bundle.title = evil.to_string();
             }
@@ -1957,6 +2013,15 @@ abc", "apply": true })).unwrap();
             assert!(!code.contains(bad), "{bad} outside a string or comment:\n{code}\n--- script ---\n{script}");
         }
         assert!(script.contains("is left out: its settings hold characters"), "{script}");
+        // A string is safe from R itself, but lavaan evaluates a model's text, so no call may be in there either.
+        for line in script.lines().filter(|l| l.contains("m <- \"")) {
+            assert!(!line.contains("system") && !line.contains("unlink") && !line.contains("calc"), "{line}");
+        }
+        assert_eq!(script.matches("# The model is left out").count(), 13, "{script}");
+        assert_eq!(script.matches("m <- \"y ~ a*g\"").count(), 2, "a comment is dropped and the rest of the model kept\n{script}");
+        assert!(!script.contains("plm(") && !script.contains("pgmm("), "{script}");
+        assert_eq!(script.matches("# Left out: the model or effect setting").count(), 4, "{script}");
+        assert_eq!(script.matches("# Left out: a step").count(), 1, "{script}");
         assert!(script.contains("Compute Variable y2 is left out") || script.contains("can't be read"), "{script}");
         assert!(script.contains("stop(\"The Select Cases condition"), "{script}");
         if let Ok(path) = std::env::var("PRISM_WRITE_R_EVIL") {

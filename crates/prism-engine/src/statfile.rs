@@ -369,9 +369,9 @@ pub fn read_sas7bdat(bytes: &[u8], name: &str) -> Result<(Dataset, ImportReport)
     Ok((ds, report))
 }
 
-/// The value-label sets of a SAS format catalog (.sas7bcat).
+/// The value-label sets of a format catalog (.sas7bcat).
 pub fn read_sas_catalog(bytes: &[u8]) -> Result<Vec<sas7bdat::LabelSet>> {
-    let layout = sas7bdat::catalog::parse_catalog(&mut Cursor::new(bytes)).map_err(|e| Error::Invalid(format!("This file isn't a SAS format catalog (.sas7bcat), or it is damaged ({e}).")))?;
+    let layout = sas7bdat::catalog::parse_catalog(&mut Cursor::new(bytes)).map_err(|e| Error::Invalid(format!("This file isn't a format catalog (.sas7bcat), or it is damaged ({e}).")))?;
     Ok(layout.label_sets)
 }
 
@@ -382,11 +382,11 @@ pub struct CatalogOutcome {
     pub labeled: Vec<String>,
     /// Text variables whose format has labels; PrismStatistics keeps value labels for numeric codes only.
     pub text_skipped: Vec<String>,
-    /// Format names the data use that the catalog doesn't define (built-in SAS formats such as BEST12 are not listed).
+    /// Format names the data use that the catalog doesn't define (built-in formats such as BEST12 are not listed).
     pub missing: Vec<String>,
 }
 
-/// Attaches value labels from catalog label sets to the variables whose SAS format names them. Existing labels for the
+/// Attaches value labels from catalog label sets to the variables whose format names them. Existing labels for the
 /// same code are replaced; others are kept. Special missing codes (.A to .Z) have no numeric code here and are skipped.
 pub fn apply_sas_labels(ds: &mut Dataset, formats: &[(String, String)], sets: &[sas7bdat::LabelSet]) -> CatalogOutcome {
     let mut out = CatalogOutcome::default();
@@ -424,7 +424,7 @@ pub fn apply_sas_labels(ds: &mut Dataset, formats: &[(String, String)], sets: &[
     out
 }
 
-/// SAS's own formats, which never come from a catalog.
+/// The built-in formats, which never come from a catalog.
 fn is_builtin_format(f: &str) -> bool {
     let base = f.trim_start_matches('$').trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
     ["BEST", "F", "W", "COMMA", "COMMAX", "DOLLAR", "PERCENT", "Z", "E", "CHAR", "DATE", "DATETIME", "TIME", "MMDDYY", "DDMMYY", "YYMMDD", "WEEKDATE", "WORDDATE", "MONYY", "YEAR", "HHMM", "NLNUM", "BESTD", "UPCASE", "HEX", "ROMAN", "WORDS", "", "IS8601DA", "IS8601DT", "E8601DA", "E8601DT", "B8601DA"]

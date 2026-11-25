@@ -1,4 +1,4 @@
-//! Opening a Google Sheets spreadsheet from its link (product owner decision, 2026-11-11: shared link, no sign-in).
+//! Opening an online spreadsheet from its link (product owner decision, 2026-11-11: shared link, no sign-in).
 //!
 //! The sheet must be shared as "Anyone with the link can view". PrismStatistics asks Google for that spreadsheet as an
 //! .xlsx file, the same download a person gets from File › Download in the browser, and then reads it like any other
@@ -10,7 +10,7 @@ use std::io::Read;
 /// Downloads stop here; a teaching or research sheet is far smaller.
 const MAX_BYTES: u64 = 100 * 1024 * 1024;
 
-/// The spreadsheet ID in a Google Sheets link, or None when the text isn't one.
+/// The spreadsheet ID in an online spreadsheet's link, or None when the text isn't one.
 pub fn sheet_id(link: &str) -> Option<String> {
     let link = link.trim();
     let rest = link.split("docs.google.com/spreadsheets/").nth(1)?;

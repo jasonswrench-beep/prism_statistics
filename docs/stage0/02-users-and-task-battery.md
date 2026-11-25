@@ -8,7 +8,7 @@ Draft 1 · November 10, 2026 · Spec §2, §5
 |---|---|---|---|
 | **Undergraduate student** | Intro or research-methods course, often a first stats package | Open a course dataset, find and run a standard test without code, read diagnostics, write and check an interpretation, hand in a project | Secure exams; methods beyond the 1.0 catalog |
 | **Instructor** | Teaches a term with a fixed release | Hand out data and tasks, keep menus stable all term, open a student's submitted copy, replay it, see student vs. generated text | Assignment authoring and auto-grading (Stage 6) |
-| **Applied researcher** | Survey or experimental study, thesis or paper | Import XLSX/SAV/DTA/SAS7BDAT, Google Sheets or `.jasp` data with labels intact, score scales, run regressions with diagnostics, export an editable report, reproduce it later | Multilevel, SEM, survey-design inference, imputation |
+| **Applied researcher** | Survey or experimental study, thesis or paper | Import XLSX/SAV/DTA/SAS7BDAT, online spreadsheet or `.jasp` data with labels intact, score scales, run regressions with diagnostics, export an editable report, reproduce it later | Multilevel, SEM, survey-design inference, imputation |
 | **Professional analyst** | Repeats the same analysis on new data | Saved workflow with input roles, batch runner with exit codes, version-stamped outputs | Scheduling, servers, regulated-use validation |
 | **Migrating user** (any of the above) | Coming from a menu-driven or command-driven package, R Commander, JASP or PSPP | Find familiar places for data, variables, procedures, output and syntax; understand where defaults differ | Running their old scripts or opening their old output files |
 
@@ -30,7 +30,7 @@ These tasks are used three ways: in Stage 0 with clickable mockups (discovery on
 | TB-08 | "Undo the recode you just did. Which outputs are now out of date?" | All | 2 / 3 | Undo works; points to the stale markers |
 | TB-09 | "Find the procedures for descriptives, reliability, correlation and regression." | All | 0 | Each found in under 20 seconds (median) by menu or search |
 | TB-10 | "Reverse-score items 3 and 7 on this 1–5 scale and make a mean score that needs at least 4 of 6 answers." | Researcher | 3 | Bounds entered as 1–5 rather than observed; minimum-answered rule set; preview checked |
-| TB-11 | "Export the result as a Word document for your instructor." | All | 2 | DOCX opens; tables are real tables; N and missing data stated |
+| TB-11 | "Export the result as a .docx document for your instructor." | All | 2 | DOCX opens; tables are real tables; N and missing data stated |
 | TB-12 | Instructor: "Open Sam's submission and check that the numbers reproduce." | Instructor | 3 | Opens in review mode; replay matches; original untouched |
 | TB-13 | Repeat TB-02 and TB-11 using **only the keyboard** (plus screen reader where applicable). | Accessibility participants | 2 | No step requires a pointer; status changes are announced |
 | TB-14 | "Run last month's workflow on this new file." (file is missing one variable) | Professional | 3 | Run stops with a clear validation failure; no partial report |

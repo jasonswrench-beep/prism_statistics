@@ -1,5 +1,5 @@
 //! Reading files into datasets: CSV, TSV and `.xlsx` (see `xlsx.rs`). `.sav`, `.dta`, `.sas7bdat`, `.jasp` data and
-//! Google Sheets follow (decision D06).
+//! online spreadsheets follow (decision D06).
 
 use std::io::Read;
 use std::path::Path;
@@ -19,7 +19,7 @@ pub struct ImportReport {
     /// Rows that had more fields than the header; the extra fields were left out.
     #[serde(default)]
     pub long_rows: usize,
-    /// Fully empty rows that were left out.
+    /// Blank lines (text files) or fully empty rows (workbooks) that were left out.
     #[serde(default)]
     pub skipped_blank_rows: usize,
     /// The sheet that was read, for a workbook.
@@ -31,7 +31,7 @@ pub struct ImportReport {
     /// Anything else the user should know, in plain words.
     #[serde(default)]
     pub notes: Vec<String>,
-    /// For a .sas7bdat file: each variable's SAS format name (variable, format), so value labels from a catalog
+    /// For a .sas7bdat file: each variable's format name (variable, format), so value labels from a catalog
     /// (.sas7bcat) can be attached, at import or later.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sas_formats: Vec<(String, String)>,
@@ -47,18 +47,26 @@ pub enum RawCell {
 
 /// Reads a delimited text file. The first row names the variables. A column whose non-empty cells all read as numbers
 /// becomes numeric; any other column is text. Empty cells are system missing.
-pub fn read_delimited<R: Read>(reader: R, delimiter: u8, name: &str) -> Result<(Dataset, ImportReport)> {
-    let mut rdr = csv::ReaderBuilder::new().delimiter(delimiter).has_headers(true).flexible(true).from_reader(reader);
+pub fn read_delimited<R: Read>(mut reader: R, delimiter: u8, name: &str) -> Result<(Dataset, ImportReport)> {
+    let mut bytes = Vec::new();
+    reader.read_to_end(&mut bytes)?;
+    read_text(&bytes, delimiter, name)
+}
+
+fn read_text(bytes: &[u8], delimiter: u8, name: &str) -> Result<(Dataset, ImportReport)> {
+    let mut rdr = csv::ReaderBuilder::new().delimiter(delimiter).has_headers(true).flexible(true).from_reader(bytes);
     let headers: Vec<String> = rdr.headers()?.iter().map(|h| h.trim().trim_start_matches('\u{feff}').to_string()).collect();
     if headers.is_empty() || headers.iter().all(String::is_empty) {
         return Err(Error::NoHeader);
     }
-    let mut report = ImportReport::default();
+    // The CSV reader skips an empty line without saying so; blank_lines counts them.
+    let mut report = ImportReport { skipped_blank_rows: blank_lines(bytes, delimiter), ..Default::default() };
     let mut rows = Vec::new();
     for record in rdr.records() {
         let record = record?;
-        // A line of nothing but spaces (or delimiters) is a blank row, left out like the empty lines the reader skips.
-        if record.iter().all(|f| f.trim().is_empty()) {
+        // A line of nothing but spaces is blank too. A row of delimiters (",,,") is a case with every cell empty, and
+        // stays; so does an empty cell of a file with one column.
+        if headers.len() > 1 && record.len() == 1 && record[0].trim().is_empty() {
             report.skipped_blank_rows += 1;
             continue;
         }
@@ -89,10 +97,49 @@ pub fn read_delimited<R: Read>(reader: R, delimiter: u8, name: &str) -> Result<(
         report.notes.push(format!("{} had more fields than the header; the extra fields were left out. Check the delimiter and any quotes in those rows.", rows(report.long_rows)));
     }
     if report.skipped_blank_rows > 0 {
-        let were = if report.skipped_blank_rows == 1 { "was" } else { "were" };
-        report.notes.push(format!("{} that {were} blank {were} left out.", rows(report.skipped_blank_rows)));
+        let n = report.skipped_blank_rows;
+        report.notes.push(if n == 1 { "1 blank line was left out.".to_string() } else { format!("{n} blank lines were left out.") });
     }
     Ok((ds, report))
+}
+
+/// The empty lines between the header and the last row, outside quoted text: the lines the CSV reader skips. Empty
+/// lines after the last row aren't counted.
+fn blank_lines(bytes: &[u8], delimiter: u8) -> usize {
+    let (mut counted, mut pending, mut seen_text) = (0, 0, false);
+    let (mut line_empty, mut field_start, mut quoted) = (true, true, false);
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if quoted {
+            if b == b'"' {
+                if bytes.get(i + 1) == Some(&b'"') {
+                    i += 1;
+                } else {
+                    quoted = false;
+                }
+            }
+        } else if b == b'\n' || b == b'\r' {
+            if b == b'\r' && bytes.get(i + 1) == Some(&b'\n') {
+                i += 1;
+            }
+            if line_empty {
+                pending += usize::from(seen_text);
+            }
+            (line_empty, field_start) = (true, true);
+        } else {
+            if line_empty {
+                counted += pending;
+                pending = 0;
+                seen_text = true;
+            }
+            line_empty = false;
+            quoted = field_start && b == b'"';
+            field_start = b == delimiter;
+        }
+        i += 1;
+    }
+    counted
 }
 
 /// The delimiter of a text file whose extension doesn't say: tab, semicolon or comma, whichever the first line has
@@ -188,7 +235,7 @@ fn text_data(bytes: &[u8], delimiter: u8, name: &str) -> Result<(Dataset, Import
     if looks_binary(bytes) {
         return Err(Error::Invalid(format!("This file isn't a text data file (it looks like a document, an archive or an image). PrismStatistics opens {OPENS} files.")));
     }
-    read_delimited(bytes, delimiter, name)
+    read_text(bytes, delimiter, name)
 }
 
 pub fn extension(file_name: &str) -> Option<String> {
@@ -268,10 +315,33 @@ mod tests {
     fn says_what_happened_to_short_long_and_blank_rows() {
         let data = "a,b,c,d\n1,2,3,4\n5,6\n\n   \n7,8,9,10,11\n12,13,14,15\n";
         let (ds, report) = read_bytes("t.csv", "t", data.as_bytes(), None).unwrap();
-        assert_eq!((report.rows, report.short_rows, report.long_rows, report.skipped_blank_rows), (4, 1, 1, 1));
+        assert_eq!((report.rows, report.short_rows, report.long_rows, report.skipped_blank_rows), (4, 1, 1, 2));
         assert_eq!(ds.n_rows(), 4);
         let notes = report.notes.join(" ");
-        assert!(notes.contains("1 row had fewer fields") && notes.contains("1 row had more fields") && notes.contains("blank was left out"), "{notes}");
+        assert!(notes.contains("1 row had fewer fields") && notes.contains("1 row had more fields") && notes.contains("2 blank lines were left out."), "{notes}");
+        // One empty line, the case first reported; empty lines at the end of a file are nothing to report.
+        let (_, report) = read_bytes("t.csv", "t", b"a,b\r\n1,2\r\n\r\n3,4\r\n\r\n\r\n", None).unwrap();
+        assert_eq!((report.rows, report.notes.join(" ").as_str()), (2, "1 blank line was left out."));
+        let (_, report) = read_bytes("t.csv", "t", b"a,b\n1,2\n3,4\n\n", None).unwrap();
+        assert_eq!((report.rows, report.notes.len()), (2, 0));
+    }
+
+    #[test]
+    fn a_case_with_every_cell_empty_is_kept() {
+        let (ds, report) = read_bytes("t.csv", "t", b"a,b,c\n1,2,3\n,,\n4,5,6\n", None).unwrap();
+        assert_eq!((ds.n_rows(), report.skipped_blank_rows, report.notes.len()), (3, 0, 0));
+        assert_eq!(ds.columns[0], Column::Numeric(vec![Some(1.0), None, Some(4.0)]));
+        let (ds, report) = read_bytes("t.tsv", "t", b"a\tb\n1\t2\n\t\n3\t4\n", None).unwrap();
+        assert_eq!((ds.n_rows(), report.skipped_blank_rows), (3, 0));
+        // One column: a quoted empty cell is an empty cell.
+        let (ds, _) = read_bytes("t.csv", "t", b"a\n1\n\"\"\n3\n", None).unwrap();
+        assert_eq!(ds.n_rows(), 3);
+    }
+
+    #[test]
+    fn an_empty_line_inside_quoted_text_is_not_a_blank_row() {
+        let (ds, report) = read_bytes("t.csv", "t", b"a,b\n1,\"first\n\nsecond \"\"quoted\"\"\n\"\n2,x\"y\n3,z\n", None).unwrap();
+        assert_eq!((ds.n_rows(), report.skipped_blank_rows), (3, 0));
     }
 
     #[test]

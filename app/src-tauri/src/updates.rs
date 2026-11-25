@@ -7,7 +7,9 @@
 //! request sends: the program's version and the computer's kind. Installing is always a second step that needs the
 //! person's go-ahead:
 //! the download is checked against a signature made with the maintainer's update key (its public half is built into the
-//! program) before anything runs, so a file that doesn't match is refused. Unsaved work is copied to the recovery folder
+//! program) before anything runs, so a file that doesn't match is refused. The feed itself is not signed, so what it
+//! announces is held to the signature: the file must have been signed under the announced version's name, and it is
+//! fetched only from that version's own release. Unsaved work is copied to the recovery folder
 //! first, so it is offered again after the update.
 //!
 //! While `PUBKEY` is empty the updater is "not set up" and cannot connect to anything (`tools/make-update-key.ps1` puts the
@@ -25,6 +27,9 @@ pub const ENDPOINT: &str = "https://github.com/jasonswrench-beep/prism_statistic
 /// copies the outgoing `latest.json` there). Signed with the same key.
 pub const ROLLBACK_ENDPOINT: &str = "https://github.com/jasonswrench-beep/prism_statistics/releases/latest/download/previous.json";
 
+/// Where installers are fetched from: each release's own files, `<DOWNLOADS>v<version>/<installer>`.
+pub const DOWNLOADS: &str = "https://github.com/jasonswrench-beep/prism_statistics/releases/download/";
+
 /// The public half of the update key (the text of the `.pub` file `tools/make-update-key.ps1` makes). Empty until that is
 /// done, and then the updater is "not set up".
 pub const PUBKEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDQ1OTQ5MDk1MjYxNjRFRkMKUldUOFRoWW1sWkNVUldGdnV6QUMzZUFCV3dBUWg1aUFHN2Vtd3Z5R3Q5L01MWGxaNGMxeTBnYWUK";
@@ -34,10 +39,12 @@ pub const PUBKEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6ID
 pub struct Feed {
     pub endpoint: String,
     pub pubkey: String,
+    /// The start of the only addresses an installer is fetched from.
+    pub downloads: String,
 }
 
-/// Debug builds only: PRISM_UPDATE_ENDPOINT, PRISM_ROLLBACK_ENDPOINT and PRISM_UPDATE_PUBKEY point the program at a test
-/// feed (as Prism Reference Manager's PRM_ variables do). A release build always uses the built-in ones.
+/// Debug builds only: PRISM_UPDATE_ENDPOINT, PRISM_ROLLBACK_ENDPOINT, PRISM_UPDATE_DOWNLOADS and PRISM_UPDATE_PUBKEY point
+/// the program at a test feed (as Prism Reference Manager's PRM_ variables do). A release build always uses the built-in ones.
 fn setting(name: &str, built_in: &str) -> String {
     #[cfg(debug_assertions)]
     if let Ok(v) = std::env::var(name) {
@@ -49,12 +56,12 @@ fn setting(name: &str, built_in: &str) -> String {
 
 impl Feed {
     pub fn built_in() -> Feed {
-        Feed { endpoint: setting("PRISM_UPDATE_ENDPOINT", ENDPOINT), pubkey: setting("PRISM_UPDATE_PUBKEY", PUBKEY) }
+        Feed { endpoint: setting("PRISM_UPDATE_ENDPOINT", ENDPOINT), pubkey: setting("PRISM_UPDATE_PUBKEY", PUBKEY), downloads: setting("PRISM_UPDATE_DOWNLOADS", DOWNLOADS) }
     }
 
     /// The feed for Return to the previous version.
     pub fn rollback() -> Feed {
-        Feed { endpoint: setting("PRISM_ROLLBACK_ENDPOINT", ROLLBACK_ENDPOINT), pubkey: setting("PRISM_UPDATE_PUBKEY", PUBKEY) }
+        Feed { endpoint: setting("PRISM_ROLLBACK_ENDPOINT", ROLLBACK_ENDPOINT), pubkey: setting("PRISM_UPDATE_PUBKEY", PUBKEY), downloads: setting("PRISM_UPDATE_DOWNLOADS", DOWNLOADS) }
     }
 
     /// True when both the address and the key are present. Without them nothing is ever requested.
@@ -107,6 +114,42 @@ fn updater_for<R: Runtime>(app: &AppHandle<R>, feed: &Feed, rollback: bool, befo
         .map_err(|e| e.to_string())
 }
 
+/// The installer's file name for a version.
+fn installer_name(version: &str) -> String {
+    format!("PrismStatistics_{version}_x64-setup.exe")
+}
+
+/// An installer is fetched only from its own release, under its own name.
+fn check_address(url: &str, downloads: &str, version: &str) -> Result<(), String> {
+    if url == format!("{downloads}v{version}/{}", installer_name(version)) {
+        return Ok(());
+    }
+    Err(format!("The address the update was announced at is not version {version}'s own release page, so it was not downloaded."))
+}
+
+/// The name of the file a signature was made for, from its trusted comment, which the signature covers: the download is
+/// checked against the key first, so the comment is the maintainer's.
+fn signed_name(bytes: &[u8], signature: &str, pubkey: &str) -> Result<String, String> {
+    use base64::Engine;
+    let text = |s: &str| base64::engine::general_purpose::STANDARD.decode(s.trim()).ok().and_then(|b| String::from_utf8(b).ok()).ok_or("The update's signature can't be read.");
+    let key = minisign_verify::PublicKey::decode(&text(pubkey)?).map_err(|e| e.to_string())?;
+    let signature = minisign_verify::Signature::decode(&text(signature)?).map_err(|e| e.to_string())?;
+    key.verify(bytes, &signature, true).map_err(|e| e.to_string())?;
+    signature.trusted_comment().split('\t').find_map(|part| part.strip_prefix("file:")).map(|name| name.trim().to_string()).ok_or_else(|| "The update's signature doesn't name a file.".to_string())
+}
+
+/// The announced installer, downloaded from its own release, signed with the update key, and signed under the name of
+/// the version that was announced.
+async fn download_checked(update: &Update, feed: &Feed, on_chunk: impl FnMut(usize, Option<u64>)) -> Result<Vec<u8>, String> {
+    check_address(update.download_url.as_str(), &feed.downloads, &update.version)?;
+    let bytes = update.download(on_chunk, || {}).await.map_err(|e| e.to_string())?;
+    let name = signed_name(&bytes, &update.signature, &feed.pubkey)?;
+    if name != installer_name(&update.version) {
+        return Err(format!("The file was signed as {name}, not as version {}.", update.version));
+    }
+    Ok(bytes)
+}
+
 /// Asks the feed whether a version newer than this one exists. The one request, made only when this is called.
 pub async fn check_update<R: Runtime>(app: &AppHandle<R>, feed: &Feed) -> Result<Option<Update>, String> {
     let up = updater(app, feed, || {})?;
@@ -124,8 +167,8 @@ pub async fn check<R: Runtime>(app: &AppHandle<R>, feed: &Feed) -> Result<Value,
     })
 }
 
-/// The Install button: checks again (the feed may have moved on), downloads, verifies the signature, saves a recovery
-/// copy of unsaved work (`before_exit`), and runs the installer, which replaces the program.
+/// The Install button: checks again (the feed may have moved on), downloads, verifies the signature and the version it
+/// was signed for, saves a recovery copy of unsaved work (`before_exit`), and runs the installer, which replaces the program.
 pub async fn install<R: Runtime>(app: &AppHandle<R>, feed: &Feed, before_exit: impl Fn() + Send + Sync + 'static) -> Result<Value, String> {
     if !feed.is_set_up() {
         return Err(NOT_SET_UP.into());
@@ -136,21 +179,18 @@ pub async fn install<R: Runtime>(app: &AppHandle<R>, feed: &Feed, before_exit: i
     };
     let handle = app.clone();
     let mut received: u64 = 0;
-    update
-        .download_and_install(
-            move |chunk, total| {
-                received += chunk as u64;
-                let _ = handle.emit("update-progress", json!({ "received": received, "total": total }));
-            },
-            || {},
-        )
-        .await
-        .map_err(|e| format!("The update wasn't installed: {e}"))?;
+    let bytes = download_checked(&update, feed, move |chunk, total| {
+        received += chunk as u64;
+        let _ = handle.emit("update-progress", json!({ "received": received, "total": total }));
+    })
+    .await
+    .map_err(|e| format!("The update wasn't installed: {e}"))?;
+    update.install(bytes).map_err(|e| format!("The update wasn't installed: {e}"))?;
     Ok(json!({ "installed": true, "version": update.version }))
 }
 
 /// Return to the previous version: `install` false only says which older version is offered; true downloads it,
-/// verifies the signature with the same key, saves the recovery copy and runs its installer.
+/// verifies the signature with the same key and the version it was signed for, saves the recovery copy and runs its installer.
 pub async fn rollback<R: Runtime>(app: &AppHandle<R>, feed: &Feed, install: bool, before_exit: impl Fn() + Send + Sync + 'static) -> Result<Value, String> {
     if !feed.is_set_up() {
         return Err("Returning to the previous version is not set up in this copy of PrismStatistics.".into());
@@ -162,7 +202,8 @@ pub async fn rollback<R: Runtime>(app: &AppHandle<R>, feed: &Feed, install: bool
     if !install {
         return Ok(json!({ "available": true, "version": update.version, "notes": update.body.clone().unwrap_or_default() }));
     }
-    update.download_and_install(|_, _| {}, || {}).await.map_err(|e| format!("The earlier version wasn't installed: {e}"))?;
+    let bytes = download_checked(&update, feed, |_, _| {}).await.map_err(|e| format!("The earlier version wasn't installed: {e}"))?;
+    update.install(bytes).map_err(|e| format!("The earlier version wasn't installed: {e}"))?;
     Ok(json!({ "installed": true, "version": update.version }))
 }
 
@@ -178,6 +219,9 @@ mod tests {
     const OTHER_PUB: &str = include_str!("../tests/fixtures/update-other.pub");
     const SIGNATURE: &str = include_str!("../tests/fixtures/update-setup.bin.sig");
     const SETUP: &[u8] = include_bytes!("../tests/fixtures/update-setup.bin");
+    // The same file signed as PrismStatistics_9.9.9_x64-setup.exe, with a key made for this and thrown away.
+    const NAMED_PUB: &str = include_str!("../tests/fixtures/update-named.pub");
+    const NAMED_SIGNATURE: &str = include_str!("../tests/fixtures/update-named.sig");
 
     fn app() -> tauri::App<MockRuntime> {
         let mut context = mock_context(noop_assets());
@@ -190,8 +234,12 @@ mod tests {
         requests: Arc<Mutex<Vec<String>>>,
     }
 
-    /// A feed on this computer: `/latest.json` announces `version`, and `/setup.exe` gives `bytes`.
+    /// A feed on this computer: `/latest.json` announces `version`, and its installer's address gives `bytes`.
     fn serve(version: &str, bytes: &'static [u8], status_for_feed: u16) -> Server {
+        serve_signed(version, bytes, status_for_feed, SIGNATURE, None)
+    }
+
+    fn serve_signed(version: &str, bytes: &'static [u8], status_for_feed: u16, signature: &str, address: Option<&str>) -> Server {
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let base = format!("http://127.0.0.1:{}", server.server_addr().to_ip().unwrap().port());
         let requests = Arc::new(Mutex::new(Vec::new()));
@@ -200,7 +248,7 @@ mod tests {
             "version": version,
             "notes": "Fixes for the test.",
             "pub_date": "2026-11-15T12:00:00Z",
-            "platforms": { "windows-x86_64": { "signature": SIGNATURE.trim(), "url": format!("{base}/setup.exe") } },
+            "platforms": { "windows-x86_64": { "signature": signature.trim(), "url": address.map_or_else(|| format!("{base}/v{version}/{}", installer_name(version)), str::to_string) } },
         })
         .to_string();
         std::thread::spawn(move || {
@@ -209,7 +257,7 @@ mod tests {
                 log.lock().unwrap().push(url.clone());
                 let response = if url == "/latest.json" && status_for_feed == 200 {
                     tiny_http::Response::from_string(manifest.clone()).with_header("Content-Type: application/json".parse::<tiny_http::Header>().unwrap()).boxed()
-                } else if url == "/setup.exe" {
+                } else if url.ends_with("-setup.exe") {
                     tiny_http::Response::from_data(bytes.to_vec()).boxed()
                 } else {
                     tiny_http::Response::from_string("not here").with_status_code(status_for_feed.max(404)).boxed()
@@ -221,7 +269,7 @@ mod tests {
     }
 
     fn feed(server: &Server, pubkey: &str) -> Feed {
-        Feed { endpoint: format!("{}/latest.json", server.base), pubkey: pubkey.trim().to_string() }
+        Feed { endpoint: format!("{}/latest.json", server.base), pubkey: pubkey.trim().to_string(), downloads: format!("{}/", server.base) }
     }
 
     fn block_on<T>(f: impl std::future::Future<Output = T>) -> T {
@@ -232,7 +280,7 @@ mod tests {
     fn without_a_key_or_an_address_nothing_is_ever_asked() {
         let app = app();
         let server = serve("9.9.9", SETUP, 200);
-        for f in [Feed { endpoint: String::new(), pubkey: PUB.trim().into() }, Feed { endpoint: format!("{}/latest.json", server.base), pubkey: String::new() }] {
+        for f in [Feed { endpoint: String::new(), ..feed(&server, PUB) }, feed(&server, "")] {
             assert!(!f.is_set_up());
             assert_eq!(state(app.handle(), &f, &f)["set_up"], false);
             assert!(block_on(rollback(app.handle(), &f, false, || {})).unwrap_err().contains("not set up"));
@@ -244,6 +292,7 @@ mod tests {
         assert!(Feed::built_in().endpoint.starts_with("https://github.com/"), "the address is a secure one, on GitHub");
         assert!(ENDPOINT.ends_with("/releases/latest/download/latest.json") && ROLLBACK_ENDPOINT.ends_with("/releases/latest/download/previous.json"), "the newest full release's files");
         assert_eq!(Feed::built_in().host(), "github.com");
+        assert_eq!((Feed::built_in().downloads.as_str(), Feed::rollback().downloads.as_str()), (DOWNLOADS, DOWNLOADS));
     }
 
     #[test]
@@ -278,7 +327,7 @@ mod tests {
     fn a_missing_feed_or_nobody_listening_fails_in_words() {
         let app = app();
         assert!(block_on(check(app.handle(), &feed(&serve("9.9.9", SETUP, 404), PUB))).unwrap_err().starts_with("Couldn't check for updates"));
-        let nobody = Feed { endpoint: "http://127.0.0.1:1/latest.json".into(), pubkey: PUB.trim().into() };
+        let nobody = Feed { endpoint: "http://127.0.0.1:1/latest.json".into(), pubkey: PUB.trim().into(), downloads: "http://127.0.0.1:1/".into() };
         assert!(block_on(check(app.handle(), &nobody)).is_err());
     }
 
@@ -306,9 +355,61 @@ mod tests {
                     let _ = request.respond(response);
                 }
             });
-            let f = Feed { endpoint: format!("{base}/latest.json"), pubkey: pubkey.trim().to_string() };
+            let f = Feed { endpoint: format!("{base}/latest.json"), pubkey: pubkey.trim().to_string(), downloads: format!("{base}/") };
+            if should_pass {
+                assert_eq!(signed_name(file, &signature, &f.pubkey).unwrap(), name, "the signature names the installer");
+                check_address(url, DOWNLOADS, feed_file["version"].as_str().unwrap()).unwrap();
+            }
             let update = block_on(check_update(app.handle(), &f)).unwrap().expect("announced");
             assert_eq!(block_on(update.download(|_, _| {}, || {})).is_ok(), should_pass);
+        }
+    }
+
+    #[test]
+    fn the_signature_must_be_for_the_version_announced() {
+        let app = app();
+        let get = |server: &Server, key: &str| {
+            let f = feed(server, key);
+            let update = block_on(check_update(app.handle(), &f)).unwrap().expect("announced");
+            block_on(download_checked(&update, &f, |_, _| {}))
+        };
+        assert_eq!(get(&serve_signed("9.9.9", SETUP, 200, NAMED_SIGNATURE, None), NAMED_PUB).expect("signed as 9.9.9"), SETUP);
+        // The same good signature under another version's announcement, and a good signature for another file.
+        assert!(get(&serve_signed("9.9.10", SETUP, 200, NAMED_SIGNATURE, None), NAMED_PUB).unwrap_err().contains("signed as PrismStatistics_9.9.9_x64-setup.exe"));
+        assert!(get(&serve("9.9.9", SETUP, 200), PUB).unwrap_err().contains("signed as fixture-setup.bin"));
+        assert!(get(&serve_signed("9.9.9", SETUP, 200, NAMED_SIGNATURE, None), PUB).is_err(), "another key's signature");
+        // The name can't be edited: the signature covers it.
+        use base64::Engine;
+        let b64 = base64::engine::general_purpose::STANDARD;
+        let edited = String::from_utf8(b64.decode(NAMED_SIGNATURE.trim()).unwrap()).unwrap().replace("_9.9.9_", "_9.9.10_");
+        assert!(get(&serve_signed("9.9.10", SETUP, 200, &b64.encode(edited), None), NAMED_PUB).is_err(), "an edited comment");
+        // Installing and returning to the previous version go through the same check.
+        let wrong = serve_signed("9.9.10", SETUP, 200, NAMED_SIGNATURE, None);
+        assert!(block_on(install(app.handle(), &feed(&wrong, NAMED_PUB), || {})).unwrap_err().contains("signed as"));
+        let wrong = serve_signed("0.0.1", SETUP, 200, NAMED_SIGNATURE, None);
+        assert!(block_on(rollback(app.handle(), &feed(&wrong, NAMED_PUB), true, || {})).unwrap_err().contains("signed as"));
+    }
+
+    #[test]
+    fn an_installer_is_fetched_only_from_its_own_release() {
+        let app = app();
+        let elsewhere = serve("9.9.9", SETUP, 200);
+        let address = format!("{}/v9.9.9/{}", elsewhere.base, installer_name("9.9.9"));
+        let server = serve_signed("9.9.9", SETUP, 200, NAMED_SIGNATURE, Some(&address));
+        assert!(block_on(install(app.handle(), &feed(&server, NAMED_PUB), || {})).unwrap_err().contains("own release page"));
+        assert!(elsewhere.requests.lock().unwrap().is_empty(), "the other host is never asked");
+        let own = |v: &str| format!("{DOWNLOADS}v{v}/{}", installer_name(v));
+        assert!(check_address(&own("0.2.2"), DOWNLOADS, "0.2.2").is_ok());
+        for bad in [
+            own("0.2.1"),
+            own("0.2.2").replace("https:", "http:"),
+            own("0.2.2").replace("github.com", "github.com.example.org"),
+            own("0.2.2").replace("github.com", "me@github.com"),
+            own("0.2.2").replace("prism_statistics", "other"),
+            own("0.2.2") + "?x=1",
+            format!("{DOWNLOADS}v0.2.2/../v0.2.1/{}", installer_name("0.2.2")),
+        ] {
+            assert!(check_address(&bad, DOWNLOADS, "0.2.2").is_err(), "{bad}");
         }
     }
 

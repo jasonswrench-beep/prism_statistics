@@ -97,8 +97,7 @@ pub fn paragraph(r: &ResultBundle) -> Option<String> {
     }
     .map(|text| {
         // Added here once for every paragraph, so a template never writes it itself.
-        let excluded = if text.contains(" In total, ") { String::new() } else { exclusion_sentence(r) };
-        text + &bayes_sentence(r) + &excluded
+        text + &bayes_sentence(r) + &exclusion_sentence(r)
     })
 }
 

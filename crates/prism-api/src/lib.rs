@@ -119,7 +119,7 @@ pub struct Session {
     pub project: Option<Project>,
     pub path: Option<PathBuf>,
     pub dirty: bool,
-    /// A Google Sheets download waiting for a tab to be chosen: (link, file name, bytes).
+    /// An online spreadsheet's download waiting for a tab to be chosen: (link, file name, bytes).
     google: Option<(String, String, Vec<u8>)>,
     /// Where unsaved work is copied for crash recovery (the desktop app sets it; see recovery.rs).
     pub recovery: Option<recovery::Recovery>,
@@ -308,7 +308,7 @@ impl Session {
                                 Err(e) => vec![format!("{name} couldn't be read, so no value labels were attached: {e}")],
                             }
                         }
-                        None => vec!["Value labels for a .sas7bdat file live in a separate format catalog (.sas7bcat). None was found next to this file; to add them, choose File › Import › SAS value labels.".into()],
+                        None => vec!["Value labels for a .sas7bdat file live in a separate format catalog (.sas7bcat). None was found next to this file; to add them, choose File › Import › Value labels from a format catalog (.sas7bcat).".into()],
                     };
                     if let Some(list) = opened["report"]["notes"].as_array_mut() {
                         list.extend(notes.into_iter().map(Value::String));
@@ -1156,7 +1156,7 @@ impl Session {
         Ok(())
     }
 
-    /// Attaches the value labels of a SAS format catalog to the open .sas7bdat data, recording it so the project shows
+    /// Attaches the value labels of a format catalog to the open .sas7bdat data, recording it so the project shows
     /// where the labels came from. Returns the notes for the user.
     fn attach_sas_catalog(&mut self, name: &str, bytes: &[u8]) -> Result<Vec<String>, String> {
         let sets = prism_engine::statfile::read_sas_catalog(bytes).map_err(|e| e.to_string())?;
@@ -1870,10 +1870,9 @@ mod tests {
         assert!(p["paragraph"].as_str().unwrap().starts_with("The sample included 7 participants. For g, 42.9% A (*n* = 3)"), "{p}");
     }
 
-    #[test]
-    fn every_preview_analysis_runs_and_reruns() {
-        let mut s = session();
-        let calls = [
+    /// One run of every analysis, on variables g and g2 (codes 1 and 2) and y.
+    fn every_call() -> Vec<(&'static str, Value)> {
+        vec![
             ("ttest_one_sample", json!({ "test_variables": ["y"], "test_value": 5 })),
             ("ttest_paired", json!({ "pairs": [["g", "y"]] })),
             ("anova_oneway", json!({ "dependent": ["y"], "factor": "g", "post_hoc": "tukey" })),
@@ -1934,7 +1933,36 @@ mod tests {
             ("chart", json!({ "kind": "scatter", "x": "g2", "y": "y" })),
             ("chart", json!({ "kind": "qq", "variables": ["y"] })),
             ("regression", json!({ "dependent": "y", "covariates": ["g2"], "factors": [], "plots": true })),
-        ];
+        ]
+    }
+
+    #[test]
+    fn a_paragraph_says_what_was_excluded_at_most_once() {
+        let mut s = session();
+        // Cases empty in each variable, so every way of leaving cases out is used.
+        s.handle("open_text", json!({ "name": "gaps.csv", "text": "g,g2,y\n1,1,3\n1,2,4\n1,1,6\n2,2,5\n2,1,7\n2,2,9\n2,2,8\n,1,5\n1,,6\n2,1,\n1,2,\n" })).unwrap();
+        let (mut said, mut checked) = (0, 0);
+        let mut calls = every_call();
+        calls.push(("ttest_independent", json!({ "test_variables": ["y"], "grouping_variable": "g", "groups": [1.0, 2.0] })));
+        for (command, args) in calls {
+            let Ok(out) = s.handle(command, args) else { continue };
+            for item in out.as_array().unwrap() {
+                let Some(p) = item["paragraph"].as_str() else { continue };
+                checked += 1;
+                let n = p.matches("excluded from this analysis").count();
+                let left_out = item["bundle"]["cases"]["total"].as_u64() > item["bundle"]["cases"]["analyzed"].as_u64();
+                assert_eq!(n, usize::from(left_out), "{command}: {p}");
+                assert!(p.matches("excluded").count() <= 1, "{command}: {p}");
+                said += n;
+            }
+        }
+        assert!(checked > 40 && said > 20, "{checked} paragraphs, {said} with excluded cases");
+    }
+
+    #[test]
+    fn every_preview_analysis_runs_and_reruns() {
+        let mut s = session();
+        let calls = every_call();
         s.handle("open_text", json!({ "name": "demo.csv", "text": "g,g2,y
 1,1,3
 1,2,4
@@ -2088,7 +2116,7 @@ mod tests {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../prism-engine/tests/reference/statfile.sas7bdat");
         let opened = s.handle("open_file", json!({ "path": path })).unwrap();
         let notes: Vec<&str> = opened["report"]["notes"].as_array().unwrap().iter().filter_map(|n| n.as_str()).collect();
-        assert!(notes.iter().any(|n| n.contains("SAS value labels")), "{notes:?}");
+        assert!(notes.iter().any(|n| n.contains("Value labels from a format catalog (.sas7bcat)")), "{notes:?}");
         let err = s.handle("load_sas_catalog", json!({ "file_name": "x.sas7bcat", "base64": "bm90IGEgY2F0YWxvZw==" })).unwrap_err();
         assert!(err.contains(".sas7bcat"), "{err}");
     }

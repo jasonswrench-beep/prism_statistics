@@ -66,6 +66,6 @@ The installer is written to `app/src-tauri/target/release/bundle/nsis/`. The bui
 
 ## Not done yet
 
-- **Code signing.** `python tools/release.py build --sign` signs and timestamps the program, the installer's parts and the installer with Azure Artifact Signing, then checks the installer's signature. The account names come from the `OPENSTAGE_SIGN_*` environment variables and the sign-in from `az login`; `python tools/sign_windows.py --ready` says whether everything it needs is there.
+- **Code signing.** `python tools/release.py build --sign` signs and timestamps the program, the installer's parts and the installer with the code-signing service, then checks the installer's signature. The account names come from the `OPENSTAGE_SIGN_*` environment variables and the sign-in from `az login`; `python tools/sign_windows.py --ready` says whether everything it needs is there.
 - **macOS or web version** for spring 2027 (D12).
 - **Automatic updates.**

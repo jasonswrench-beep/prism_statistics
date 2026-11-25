@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Signs Windows program files with Azure Artifact Signing, and timestamps every signature.
+"""Signs Windows program files with the code-signing service, and timestamps every signature.
 
   python tools/sign_windows.py FILE...              sign each file that is not signed yet, then check it
   python tools/sign_windows.py --description TEXT FILE...   the same, with the program name written into the signature
@@ -11,21 +11,21 @@
 tools/release.py build --sign uses it through Tauri's bundle.windows.signCommand, one file at a time: the program, the installer's
 plugins, the uninstaller and the setup file. (The same script signs the owner's other programs.)
 
-Why the timestamp is not optional: an Artifact Signing certificate is valid for three days. A signature without a timestamp stops validating when its
+Why the timestamp is not optional: the service's certificate is valid for three days. A signature without a timestamp stops validating when its
 certificate runs out, so a file is only counted as signed here when its signature is valid AND timestamped.
 
 The account details come from environment variables, so they never go into the repository (the names are shared with the owner's other programs):
   OPENSTAGE_SIGN_ENDPOINT   the account's regional address, for example https://eus.codesigning.azure.net/
-  OPENSTAGE_SIGN_ACCOUNT    the Artifact Signing account's name
+  OPENSTAGE_SIGN_ACCOUNT    the code-signing account's name
   OPENSTAGE_SIGN_PROFILE    the certificate profile's name (a Public Trust profile)
   OPENSTAGE_SIGN_PUBLISHER  optional: the name the signature must show (the verified identity); a file signed by anyone else fails the check
-  OPENSTAGE_SIGN_DLIB       optional: Microsoft's Azure.CodeSigning.Dlib.dll (x64), from the NuGet package Microsoft.ArtifactSigning.Client;
+  OPENSTAGE_SIGN_DLIB       optional: the signing library, Azure.CodeSigning.Dlib.dll (x64), from the NuGet package Microsoft.ArtifactSigning.Client;
                             by default <your folder>\Tools\artifact-signing\bin\x64\Azure.CodeSigning.Dlib.dll
   OPENSTAGE_SIGNTOOL        optional: signtool.exe (x64); by default the newest one in the Windows SDK, 10.0.22621 or later
   OPENSTAGE_SIGN_METADATA   optional: where to write the signing library's settings file (default target/signing/metadata.json)
   OPENSTAGE_SIGN_DRY_RUN=1  print the commands instead of running them, and check nothing (for tests)
 
-Signing in: Microsoft's signing library finds the sign-in itself (Azure's DefaultAzureCredential). On a person's own computer that is `az login`,
+Signing in: the signing library finds the sign-in itself (its DefaultAzureCredential). On a person's own computer that is `az login`,
 once; nothing secret is stored by this script.
 """
 
@@ -40,10 +40,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 # Kept in the build folder, never with the files that are handed out.
 METADATA = Path(os.environ["OPENSTAGE_SIGN_METADATA"]) if os.environ.get("OPENSTAGE_SIGN_METADATA") else ROOT / "target" / "signing" / "metadata.json"
-TIMESTAMP_URL = "http://timestamp.acs.microsoft.com"  # Microsoft's RFC 3161 timestamp service for Artifact Signing
+TIMESTAMP_URL = "http://timestamp.acs.microsoft.com"  # the code-signing service's RFC 3161 timestamp server
 SDK_BIN = Path(r"C:\Program Files (x86)\Windows Kits\10\bin")
-LOWEST_SDK = (10, 0, 22621)  # Microsoft asks for SignTool 10.0.22621.755 or later with its signing library
-REFUSED_SDK = (10, 0, 20348)  # "20348 Windows SDK version isn't supported with our dlib" (Microsoft's page)
+LOWEST_SDK = (10, 0, 22621)  # the signing library asks for SignTool 10.0.22621.755 or later
+REFUSED_SDK = (10, 0, 20348)  # "20348 Windows SDK version isn't supported with our dlib" (the library's page)
 TRIES = 3
 WAITS = (5, 15)  # seconds before the second and the third try
 PROGRAM_FILES = (".exe", ".dll", ".pyd")
@@ -63,7 +63,7 @@ def settings():
     found = {key: os.environ.get(var, "").strip() for key, var in names.items()}
     missing = [names[key] for key, value in found.items() if not value]
     if missing:
-        raise SignError("these are not set: " + ", ".join(missing) + ". They name the Artifact Signing account (see the top of tools/sign_windows.py).")
+        raise SignError("these are not set: " + ", ".join(missing) + ". They name the code-signing account (see the top of tools/sign_windows.py).")
     if not re.fullmatch(r"https://[a-z0-9]+\.codesigning\.azure\.net/?", found["Endpoint"]):
         raise SignError(f"OPENSTAGE_SIGN_ENDPOINT should look like https://eus.codesigning.azure.net/ (it is {found['Endpoint']!r}).")
     return found
@@ -95,7 +95,7 @@ def find_signtool():
         return Path(chosen)
     found = sorted((p for p in SDK_BIN.glob("*/x64/signtool.exe") if usable_sdk(sdk_version(p))), key=sdk_version)
     if not found:
-        raise SignError("no signtool.exe from Windows SDK 10.0.22621 or later was found (an older one does not work with Microsoft's signing library). "
+        raise SignError("no signtool.exe from Windows SDK 10.0.22621 or later was found (an older one does not work with the signing library). "
                         "Install the Windows SDK, or set OPENSTAGE_SIGNTOOL.")
     return found[-1]
 
@@ -104,7 +104,7 @@ def find_dlib():
     chosen = os.environ.get("OPENSTAGE_SIGN_DLIB")
     path = Path(chosen) if chosen else Path.home() / "Tools" / "artifact-signing" / "bin" / "x64" / "Azure.CodeSigning.Dlib.dll"
     if not path.is_file():
-        raise SignError(f"Microsoft's signing library is not at {path}. It comes in the NuGet package Microsoft.ArtifactSigning.Client (bin\\x64); "
+        raise SignError(f"the signing library is not at {path}. It comes in the NuGet package Microsoft.ArtifactSigning.Client (bin\\x64); "
                         "set OPENSTAGE_SIGN_DLIB if it is somewhere else.")
     return path
 
@@ -213,7 +213,7 @@ def sign_one(path, signtool, dlib, metadata, description=None, publisher=None):
 
 
 def ready():
-    """Everything signing needs, each with whether it is here. Signs nothing and asks Azure nothing."""
+    """Everything signing needs, each with whether it is here. Signs nothing and asks the service nothing."""
     lines, ok = [], True
 
     def note(good, text):
@@ -226,7 +226,7 @@ def ready():
         note(True, f"account {values['CodeSigningAccountName']}, profile {values['CertificateProfileName']}, at {values['Endpoint']}")
     except SignError as e:
         note(False, str(e))
-    for label, finder in (("signtool", find_signtool), ("Microsoft's signing library", find_dlib)):
+    for label, finder in (("signtool", find_signtool), ("the signing library", find_dlib)):
         try:
             note(True, f"{label}: {finder()}")
         except SignError as e:
