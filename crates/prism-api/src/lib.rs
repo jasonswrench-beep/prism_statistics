@@ -14,6 +14,7 @@ pub use ai::write_value as ai_write;
 mod google;
 pub mod mcp;
 mod recheck;
+mod record;
 pub mod recovery;
 mod rexpr;
 pub mod rscript;
@@ -136,6 +137,9 @@ pub struct Session {
     pub(crate) script_replace: Option<Vec<String>>,
     /// Whether each result is out of date, kept until the data it reads change (recheck.rs).
     recheck: std::sync::Mutex<recheck::Recheck>,
+    /// The project was opened for review (File › Open for Review): the submitted file, which saving never replaces.
+    /// None for ordinary work.
+    pub(crate) review: Option<PathBuf>,
 }
 
 /// A result as the Output tab shows it.
@@ -172,6 +176,17 @@ struct BytesArgs {
 /// A path given by the user, a script or an assistant, for a file on this computer. Network shares and device paths
 /// (`\\server\share`, `\\?\`, `\\.\`) are refused: reaching one makes Windows contact another computer and offer the
 /// user's sign-in. So are drive-relative paths (`C:file`), which depend on a hidden current folder.
+/// Whether two paths name the same file (compared after resolving them where they exist, and ignoring case on Windows).
+fn same_file(a: &Path, b: &Path) -> bool {
+    let full = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let (a, b) = (full(a), full(b));
+    if cfg!(windows) {
+        a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+    } else {
+        a == b
+    }
+}
+
 pub(crate) fn local_path(p: &str) -> Result<PathBuf, String> {
     let t = p.trim();
     if t.is_empty() {
@@ -509,6 +524,9 @@ impl Session {
                 if self.path.as_ref() != Some(&path) {
                     self.may_write(&path)?;
                 }
+                if self.review.as_ref().is_some_and(|r| same_file(r, &path)) {
+                    return Err("This is the submitted project, opened for review: save the review copy under another name, so the submitted file stays as it was.".into());
+                }
                 project::save(&path, &self.to_save()?).map_err(|e| e.to_string())?;
                 self.path = Some(path);
                 self.dirty = false;
@@ -704,9 +722,28 @@ impl Session {
                     /// Use the Report Builder's layout.
                     #[serde(default)]
                     report: bool,
+                    /// The process record, with its results in place.
+                    #[serde(default)]
+                    record: bool,
                 }
                 let a: A = parse(args)?;
+                if a.record {
+                    return self.export_record(&a.format, a.path.as_deref());
+                }
                 self.export(&a.format, a.path.as_deref(), a.ids.as_deref(), a.report)
+            }
+            "record_get" | "record_add" | "record_edit" | "record_delete" | "record_settings" | "reproduce" => self.record_command(command, args),
+            "open_for_review" => {
+                // An instructor's copy of a submitted project: the same project, but saving asks for a new file, so the
+                // submitted one is never changed.
+                let a: PathArgs = parse(args)?;
+                let path = local_path(&a.path)?;
+                let p = project::load(&path).map_err(|e| e.to_string())?;
+                self.project = Some(p);
+                self.path = None;
+                self.dirty = false;
+                self.review = Some(path);
+                Ok(json!({ "state": self.state(), "dataset": self.summary()?, "results": self.outputs(), "record": self.record_view()? }))
             }
             "export_data" => {
                 // The dataset itself, as CSV (codes, or value labels) or .sav/.zsav, with its codebook where the format
@@ -719,13 +756,12 @@ impl Session {
                 }
                 let a: A = parse(args)?;
                 let ds = &self.project()?.dataset;
-                let (bytes, ext) = match a.format.as_str() {
-                    "csv" => (prism_engine::dataset_export::to_csv(ds, false), "csv"),
-                    "csv_labels" => (prism_engine::dataset_export::to_csv(ds, true), "csv"),
-                    "sav" => (prism_engine::dataset_export::to_sav(ds, false).map_err(|e| e.to_string())?, "sav"),
-                    "zsav" => (prism_engine::dataset_export::to_sav(ds, true).map_err(|e| e.to_string())?, "zsav"),
-                    f => return Err(format!("Unknown data format \"{f}\". Use csv, csv_labels, sav or zsav.")),
+                let to = match a.format.as_str() {
+                    "pstat" => return Err("Save the project with File › Save.".into()),
+                    f => prism_engine::convert::target(f).map_err(|e| e.to_string())?,
                 };
+                let written = prism_engine::convert::write(ds, None, to).map_err(|e| e.to_string())?;
+                let (bytes, ext, notes) = (written.bytes, written.ext, written.notes);
                 let stem: String = ds.name.chars().map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' || c == '_' { c } else { ' ' }).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ");
                 let file_name = format!("{}.{ext}", if stem.is_empty() { "data" } else { &stem });
                 let (rows, vars) = (ds.n_rows(), ds.variables.len());
@@ -734,10 +770,55 @@ impl Session {
                         let target = local_path(&path)?;
                         self.may_write(&target)?;
                         project::write_atomic(&target, &bytes).map_err(|e| format!("Could not save {path}: {e}"))?;
-                        Ok(json!({ "path": path, "rows": rows, "variables": vars }))
+                        Ok(json!({ "path": path, "rows": rows, "variables": vars, "notes": notes }))
                     }
-                    None => Ok(json!({ "file_name": file_name, "base64": base64::engine::general_purpose::STANDARD.encode(&bytes), "rows": rows, "variables": vars })),
+                    None => Ok(json!({ "file_name": file_name, "base64": base64::engine::general_purpose::STANDARD.encode(&bytes), "rows": rows, "variables": vars, "notes": notes })),
                 }
+            }
+            "convert_targets" => Ok(json!(prism_engine::convert::TARGETS)),
+            "convert_files" => {
+                // File › Convert Files: files on disk converted without opening them; the open dataset is not touched.
+                #[derive(Deserialize)]
+                struct A {
+                    paths: Vec<String>,
+                    format: String,
+                    #[serde(default)]
+                    folder: Option<String>,
+                    #[serde(default)]
+                    replace: bool,
+                }
+                let a: A = parse(args)?;
+                if a.paths.is_empty() {
+                    return Err("Choose the files to convert.".into());
+                }
+                let to = prism_engine::convert::target(&a.format).map_err(|e| e.to_string())?;
+                let folder = match &a.folder {
+                    Some(f) if !f.trim().is_empty() => {
+                        let p = local_path(f)?;
+                        if !p.is_dir() {
+                            return Err(format!("{f} is not a folder."));
+                        }
+                        Some(p)
+                    }
+                    _ => None,
+                };
+                let mut outcomes = Vec::new();
+                for p in &a.paths {
+                    let path = match local_path(p) {
+                        Ok(path) => path,
+                        Err(e) => {
+                            outcomes.push(json!({ "input": p, "output": null, "rows": 0, "variables": 0, "notes": [], "error": e }));
+                            continue;
+                        }
+                    };
+                    let target_path = folder.clone().unwrap_or_else(|| path.parent().map(Path::to_path_buf).unwrap_or_default()).join(format!("{}.{}", path.file_stem().and_then(|s| s.to_str()).unwrap_or("data"), to.ext));
+                    if let Err(e) = self.may_write(&target_path) {
+                        outcomes.push(json!({ "input": p, "output": null, "rows": 0, "variables": 0, "notes": [], "error": e }));
+                        continue;
+                    }
+                    outcomes.push(serde_json::to_value(prism_engine::convert::convert_path(&path, to, folder.as_deref(), a.replace)).map_err(|e| e.to_string())?);
+                }
+                Ok(json!({ "outcomes": outcomes }))
             }
             "export_item" => {
                 // One figure as PNG or SVG, or one table as CSV (full-precision numbers), from a result's own menu.
@@ -984,11 +1065,11 @@ impl Session {
         Ok(json!({ "report": report, "dataset": self.summary()?, "state": self.state() }))
     }
 
-    fn project(&self) -> Result<&Project, String> {
+    pub(crate) fn project(&self) -> Result<&Project, String> {
         self.project.as_ref().ok_or_else(|| "Open a data file first.".to_string())
     }
 
-    fn project_mut(&mut self) -> Result<&mut Project, String> {
+    pub(crate) fn project_mut(&mut self) -> Result<&mut Project, String> {
         self.project.as_mut().ok_or_else(|| "Open a data file first.".to_string())
     }
 
@@ -999,7 +1080,7 @@ impl Session {
     }
 
     /// Adds an operation to the record and returns its number.
-    fn record(&mut self, command: &str, args: Value) -> Result<u32, String> {
+    pub(crate) fn record(&mut self, command: &str, args: Value) -> Result<u32, String> {
         let p = self.project_mut()?;
         let seq = p.operations.iter().map(|o| o.seq).max().unwrap_or(0) + 1;
         p.operations.push(Operation { seq, command: command.to_string(), args });
@@ -1017,6 +1098,7 @@ impl Session {
             "extension": project::EXTENSION,
             "undo": self.undo_names().0,
             "redo": self.undo_names().1,
+            "review": self.review.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().to_string()),
         })
     }
 
@@ -1147,6 +1229,14 @@ impl Session {
         let new_ids: Vec<u32> = fresh.iter().map(|r| r.id).collect();
         let at = at.min(p.results.len());
         p.results.splice(at..at, fresh);
+        // The record's entries about a result follow it to its new run.
+        for op in p.operations.iter_mut().filter(|o| o.command == "note") {
+            if let Some(k) = op.args["result"].as_u64().and_then(|r| old_ids.iter().position(|o| u64::from(*o) == r)) {
+                if let Some(n) = new_ids.get(k) {
+                    op.args["result"] = json!(n);
+                }
+            }
+        }
         // The report keeps pointing at the same results, now run again.
         if let Some(rep) = &mut p.report {
             rep.blocks.retain_mut(|b| match b {
@@ -1194,6 +1284,58 @@ impl Session {
     /// Writes the results (all, or the chosen ones) as a Word or HTML document. With a path the file is written there;
     /// without one (the browser test server) the bytes come back for the interface to download.
     fn export(&self, format: &str, path: Option<&str>, ids: Option<&[u32]>, report: bool) -> Result<Value, String> {
+        self.export_layout(format, path, ids, report, None)
+    }
+
+    /// File › Export › Process record: the record in order, each entry marked as the program's, the student's or the
+    /// instructor's, with each result in place where it was made.
+    fn export_record(&self, format: &str, path: Option<&str>) -> Result<Value, String> {
+        let view = self.record_view()?;
+        let p = self.project()?;
+        let name = self.path.as_ref().and_then(|p| p.file_stem()).and_then(|s| s.to_str()).unwrap_or(&p.dataset.name).to_string();
+        let mut blocks = vec![ReportBlock::Text { text: "This record lists the work done in this project, in order: what PrismStatistics did, and what the student and the instructor wrote, each marked as theirs. It records the work, not how anyone reasoned, and it does not show who did the work.".into() }];
+        let words = |kind: &str| match kind {
+            "question" => "Research question",
+            "reason" => "Why this analysis",
+            "diagnostics" => "Review of the checks",
+            "interpretation" => "Interpretation",
+            "reflection" => "Reflection",
+            "comment" => "Comment",
+            _ => "Note",
+        };
+        for e in view["entries"].as_array().into_iter().flatten() {
+            let by = e["by"].as_str().unwrap_or("student");
+            let text = e["text"].as_str().unwrap_or("");
+            let about = e["result_title"].as_str().map(|t| format!(" (about {t})")).unwrap_or_default();
+            match e["kind"].as_str().unwrap_or("") {
+                "step" => {
+                    let results = e["results"].as_array().cloned().unwrap_or_default();
+                    if results.is_empty() {
+                        blocks.push(ReportBlock::Text { text: format!("PrismStatistics: {text}.") });
+                    }
+                    for r in results {
+                        if let Some(id) = r["id"].as_u64() {
+                            blocks.push(ReportBlock::Heading { text: format!("PrismStatistics ran: {}", r["title"].as_str().unwrap_or(text)) });
+                            blocks.push(ReportBlock::Result { id: id as u32, charts: true, tables: true, checks: true, paragraph: true, method: true });
+                        }
+                    }
+                }
+                "guidance" => {
+                    let answers: Vec<String> = e["answers"].as_array().into_iter().flatten().map(|a| format!("{} {}", a["ask"].as_str().unwrap_or(""), a["answer"].as_str().unwrap_or(""))).collect();
+                    blocks.push(ReportBlock::Text { text: format!("Help me choose (rules {}): {} It suggested {}.", e["rules"].as_str().unwrap_or(""), answers.join(" "), e["ending"].as_str().unwrap_or("an analysis")) });
+                }
+                kind => {
+                    let who = if by == "instructor" { "Instructor" } else { "Student" };
+                    let revised = if e["revised"].is_null() { "" } else { " (revised)" };
+                    blocks.push(ReportBlock::Text { text: format!("{who}, {}{about}{revised}: {text}", words(kind).to_lowercase()) });
+                }
+            }
+        }
+        let layout = Report { title: format!("{name}: Process record"), blocks };
+        self.export_layout(format, path, None, false, Some(layout))
+    }
+
+    fn export_layout(&self, format: &str, path: Option<&str>, ids: Option<&[u32]>, report: bool, record: Option<Report>) -> Result<Value, String> {
         if let Some(p) = path {
             local_path(p)?;
         }
@@ -1218,7 +1360,8 @@ impl Session {
         let all = self.outputs();
         let name = self.path.as_ref().and_then(|p| p.file_stem()).and_then(|s| s.to_str()).unwrap_or(&p.dataset.name).to_string();
         // What goes in, in order: every result (or the chosen ones), or the Report Builder's layout.
-        let layout = if report { self.report_layout() } else { Report { title: format!("{name}: Output"), blocks: all.iter().filter(|o| ids.is_none_or(|ids| ids.contains(&o.id))).map(|o| ReportBlock::Result { id: o.id, charts: true, tables: true, checks: true, paragraph: true, method: true }).collect() } };
+        let is_record = record.is_some();
+        let layout = if let Some(r) = record { r } else if report { self.report_layout() } else { Report { title: format!("{name}: Output"), blocks: all.iter().filter(|o| ids.is_none_or(|ids| ids.contains(&o.id))).map(|o| ReportBlock::Result { id: o.id, charts: true, tables: true, checks: true, paragraph: true, method: true }).collect() } };
         let mut chosen: Vec<(&OutputItem, export::Parts, Vec<export::Block>)> = Vec::new();
         let mut pending: Vec<export::Block> = Vec::new();
         for b in &layout.blocks {
@@ -1233,7 +1376,7 @@ impl Session {
             }
         }
         if chosen.is_empty() {
-            return Err(if report { "The report has no results in it yet. Add some on the Report screen.".into() } else { "There are no results to export yet. Run an analysis first.".into() });
+            return Err(if is_record { "The record has no results in it yet. Run an analysis first.".into() } else if report { "The report has no results in it yet. Add some on the Report screen.".into() } else { "There are no results to export yet. Run an analysis first.".into() });
         }
         // A reviewed or edited AI draft takes the place of the template paragraph; an unreviewed one never leaves the app.
         let reviewed: Vec<Option<(String, String)>> = chosen.iter().map(|(o, _, _)| ai::reviewed_text(o.ai.as_ref())).collect();
@@ -1420,7 +1563,7 @@ fn pngs(b: &ResultBundle, format: &str) -> Vec<Vec<u8>> {
 
 /// Runs an analysis the user asked for, as a job the window can follow and cancel. A cancelled run, or one that failed
 /// inside the engine, comes back as an error and leaves the project as it was.
-fn run_job(ds: &Dataset, command: &str, args: &Value) -> Result<Vec<(ResultBundle, Option<String>)>, String> {
+pub(crate) fn run_job(ds: &Dataset, command: &str, args: &Value) -> Result<Vec<(ResultBundle, Option<String>)>, String> {
     let job = prism_engine::job::begin(command);
     let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_analysis(ds, command, args)));
     if job.cancelled() {
@@ -1595,9 +1738,13 @@ fn same_numbers(a: &ResultBundle, b: &ResultBundle) -> bool {
     if a.status != b.status || a.cases != b.cases {
         return false;
     }
-    let numbers = |r: &ResultBundle| r.fields.iter().filter_map(|(k, v)| if let Field::Number(n) = v { Some((k.clone(), *n)) } else { None }).collect::<Vec<_>>();
-    let (x, y) = (numbers(a), numbers(b));
-    x.len() == y.len() && x.iter().zip(&y).all(|((ka, va), (kb, vb))| ka == kb && (va == vb || (va.is_nan() && vb.is_nan()) || (va - vb).abs() <= 1e-12 * va.abs().max(1.0)))
+    // Every number the stored result (`b`) holds must come out the same. A statistic a later version adds (one the
+    // stored result never had) doesn't make it out of date: its numbers are still right.
+    b.fields.iter().all(|(k, vb)| match (vb, a.fields.get(k)) {
+        (Field::Number(vb), Some(Field::Number(va))) => va == vb || (va.is_nan() && vb.is_nan()) || (va - vb).abs() <= 1e-12 * va.abs().max(1.0),
+        (Field::Number(_), _) => false,
+        _ => true,
+    })
 }
 
 /// Today's date (UTC) as "November 11, 2026", for the document header.
@@ -2315,6 +2462,63 @@ mod tests {
             assert_eq!((g.label.as_str(), g.value_labels.len(), g.missing_values.clone()), ("Group", 2, vec![9.0]), "{fmt}: codebook kept");
             assert_eq!(back.columns[2], prism_engine::model::Column::Text(vec![Some("a, b".into()), Some("x".into()), None]), "{fmt}: text kept");
         }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_statistic_added_later_doesnt_make_a_stored_result_out_of_date() {
+        let mut s = session();
+        s.handle("open_text", json!({ "name": "d.csv", "text": "y
+1
+2
+4
+" })).unwrap();
+        let out = s.handle("descriptives", json!({ "variables": ["y"] })).unwrap();
+        let fresh: ResultBundle = serde_json::from_value(out[0]["bundle"].clone()).unwrap();
+        let mut stored = fresh.clone();
+        let key = stored.fields.keys().next().unwrap().clone();
+        stored.fields.remove(&key);
+        assert!(same_numbers(&fresh, &stored), "a number the stored result never had");
+        let mut changed = fresh.clone();
+        if let Some(Field::Number(n)) = changed.fields.values_mut().find(|v| matches!(v, Field::Number(_))) {
+            *n += 1.0;
+        }
+        assert!(!same_numbers(&fresh, &changed), "a stored number that differs");
+        let mut lost = fresh.clone();
+        let fresh_less = { let mut f = fresh.clone(); f.fields.retain(|_, v| !matches!(v, Field::Number(_))); f };
+        lost.fields.retain(|_, _| true);
+        assert!(!same_numbers(&fresh_less, &lost), "a stored number the analysis no longer gives");
+    }
+
+    #[test]
+    fn files_convert_to_projects_and_back_without_touching_the_open_data() {
+        let mut s = Session::new();
+        s.handle("open_text", json!({ "name": "open.csv", "text": "a\n1\n" })).unwrap();
+        let dir = std::env::temp_dir().join(format!("prism-convert-{}", std::process::id()));
+        let out = dir.join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::write(dir.join("one.csv"), "g,score\n1,3.5\n2,4\n").unwrap();
+        std::fs::write(dir.join("two.tsv"), "x\ty\n1\t2\n").unwrap();
+        std::fs::write(dir.join("bad.sav"), "not a data file").unwrap();
+        let paths: Vec<String> = ["one.csv", "two.tsv", "bad.sav"].iter().map(|f| dir.join(f).to_string_lossy().into_owned()).collect();
+        let r = s.handle("convert_files", json!({ "paths": paths, "format": "pstat", "folder": out.to_string_lossy() })).unwrap();
+        let o = r["outcomes"].as_array().unwrap();
+        assert_eq!(o.len(), 3);
+        assert!(o[0]["output"].as_str().unwrap().ends_with("one.pstat") && o[0]["rows"] == 2, "{o:?}");
+        assert!(o[1]["error"].is_null() && o[2]["output"].is_null() && o[2]["error"].as_str().is_some(), "{o:?}");
+        // Again: the projects exist, so they are left alone unless replacing is asked for.
+        let again = s.handle("convert_files", json!({ "paths": [&paths[0]], "format": "pstat", "folder": out.to_string_lossy() })).unwrap();
+        assert!(again["outcomes"][0]["error"].as_str().unwrap().contains("already exists"));
+        let replaced = s.handle("convert_files", json!({ "paths": [&paths[0]], "format": "pstat", "folder": out.to_string_lossy(), "replace": true })).unwrap();
+        assert!(replaced["outcomes"][0]["error"].is_null());
+        // And the project back to a data file.
+        let project = out.join("one.pstat").to_string_lossy().into_owned();
+        let back = s.handle("convert_files", json!({ "paths": [project], "format": "dta" })).unwrap();
+        assert!(back["outcomes"][0]["output"].as_str().unwrap().ends_with("one.dta"), "{back}");
+        let (ds, _) = prism_engine::import::read_file(&out.join("one.dta")).unwrap();
+        assert_eq!(ds.columns[1], prism_engine::model::Column::Numeric(vec![Some(3.5), Some(4.0)]));
+        assert_eq!(s.project.as_ref().unwrap().dataset.variables[0].name, "a", "the open data is untouched");
+        assert!(s.handle("convert_files", json!({ "paths": [&paths[0]], "format": "sas7bdat" })).unwrap_err().contains("can be read but not written"));
         std::fs::remove_dir_all(&dir).ok();
     }
 

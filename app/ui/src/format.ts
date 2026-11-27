@@ -94,3 +94,11 @@ export function maskAccount(text: string): string {
 export function withoutAccount(path: string): string {
   return path.replace(/^(?:[A-Za-z]:[\\/]Users|\/home|\/Users)[\\/][^\\/]+(?=[\\/]|$)/i, 'your user folder');
 }
+
+/** A path per line from the browser's text box; blank lines left out. */
+export function pathsFrom(text: string): string[] {
+  return text
+    .split(/\r?\n/)
+    .map((l) => l.trim().replace(/^"(.*)"$/, '$1'))
+    .filter(Boolean);
+}

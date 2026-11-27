@@ -9,7 +9,8 @@
 //! density). The likelihood's gradient is the analytic one of the ML fit function. Each chain starts near the ML
 //! estimates and runs NUTS (Hoffman & Gelman, 2014) with step sizes tuned by dual averaging and a diagonal metric
 //! estimated during warm-up, from a seeded generator. Reported: posterior means, standard deviations and 95% equal-tail
-//! intervals, split-R̂ (PSRF), the posterior predictive p (χ² discrepancy), DIC and WAIC.
+//! intervals, split-R̂ (PSRF), the posterior predictive p (χ² discrepancy), DIC, WAIC and LOOIC (PSIS-LOO as R's loo,
+//! see [`super::loo`], with its Pareto k diagnostics).
 
 use prismqda_stats::rng::SplitMix64;
 
@@ -406,6 +407,66 @@ fn quantile(sorted: &[f64], p: f64) -> f64 {
     sorted[lo] + (h - lo as f64) * (sorted[hi] - sorted[lo])
 }
 
+/// The starting metric: the ML variances (`v`, the ML covariance of the estimates) carried to the sampling scale.
+fn start_metric(kinds: &[Kind], th: &[f64], start: &[f64], v: &Mat) -> Vec<f64> {
+    kinds
+        .iter()
+        .enumerate()
+        .map(|(k, kind)| {
+            let d = match kind {
+                Kind::Normal(_) => 1.0,
+                Kind::Var => 2.0 * th[k],
+                Kind::Cov(..) => {
+                    let r = start[k].tanh();
+                    (1.0 - r * r) * (th[k] / r.abs().max(1e-6)).abs().max(1e-6)
+                }
+            };
+            (v[k][k] / (d * d)).clamp(1e-8, 100.0)
+        })
+        .collect()
+}
+
+/// Each case's log-likelihood at θ under the model-implied mean and covariance (multivariate normal), as blavaan's
+/// casewise log-likelihoods for its WAIC and LOO: without a mean structure the means are the sample means, and with
+/// fixed predictors the likelihood is conditional on them (their own marginal density, at the sample moments, is
+/// taken out). None when the implied covariance is not positive definite.
+pub fn casewise_loglik(model: &Model, block: &Block, t: &[f64]) -> Option<Vec<f64>> {
+    let p = model.p();
+    let ln2pi = std::f64::consts::TAU.ln();
+    let xs = &model.xvars;
+    let px = xs.len() as f64;
+    let sub = |m: &Mat| -> Mat { xs.iter().map(|&i| xs.iter().map(|&j| m[i][j]).collect()).collect() };
+    let im = model.implied_full(0, t)?;
+    let sig: Mat = (0..p).map(|i| (0..p).map(|j| im.full[i][j]).collect()).collect();
+    let l = cholesky(&sig)?;
+    let w = crate::analysis::linalg::invert(&sig)?;
+    let ld = 2.0 * l.iter().enumerate().map(|(i, r)| r[i].ln()).sum::<f64>();
+    let llx: Option<(f64, Mat)> = if xs.is_empty() {
+        None
+    } else {
+        let sx = sub(&sig);
+        Some((super::log_det(&sx)?, crate::analysis::linalg::invert(&sx)?))
+    };
+    let mu: Vec<f64> = if model.meanstructure { im.mean[..p].to_vec() } else { block.mean.clone() };
+    Some(
+        block
+            .rows
+            .iter()
+            .map(|row| {
+                let d: Vec<f64> = row.iter().zip(&mu).map(|(x, m)| x - m).collect();
+                let q: f64 = (0..p).map(|a| d[a] * (0..p).map(|c| w[a][c] * d[c]).sum::<f64>()).sum();
+                let mut v = -0.5 * (p as f64 * ln2pi + ld + q);
+                if let Some(lx) = llx.as_ref() {
+                    let dx: Vec<f64> = xs.iter().map(|&a| d[a]).collect();
+                    let qx: f64 = (0..xs.len()).map(|a| dx[a] * (0..xs.len()).map(|c| lx.1[a][c] * dx[c]).sum::<f64>()).sum();
+                    v += 0.5 * (px * ln2pi + lx.0 + qx);
+                }
+                v
+            })
+            .collect(),
+    )
+}
+
 pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     if spec.group.is_some() || spec.missing != Missing::Listwise || spec.cluster.is_some() {
         return Err(Error::Invalid("Bayesian SEM here fits one group to complete cases.".into()));
@@ -420,7 +481,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     let n = estimate::total_n(&pr.blocks);
     let lv = level_text(0.95);
     let note = format!(
-        "Bayesian SEM with blavaan's default priors (normal(0, 10) on loadings and paths, normal(0, 32) on intercepts, gamma(1, 0.5) on standard deviations, uniform on correlations), sampled by the No-U-Turn sampler: {} chains of {} draws after {} of warm-up (seed {}), started near the ML estimates. Posterior means, standard deviations and {lv} equal-tail intervals; PSRF is the split R̂. PPP is the posterior predictive p of the χ² discrepancy; DIC and WAIC as blavaan. Computed by PrismStatistics.",
+        "Bayesian SEM with blavaan's default priors (normal(0, 10) on loadings and paths, normal(0, 32) on intercepts, gamma(1, 0.5) on standard deviations, uniform on correlations), sampled by the No-U-Turn sampler: {} chains of {} draws after {} of warm-up (seed {}), started near the ML estimates. Posterior means, standard deviations and {lv} equal-tail intervals; PSRF is the split R̂. PPP is the posterior predictive p of the χ² discrepancy; DIC, WAIC and LOOIC as blavaan (LOOIC by Pareto-smoothed importance sampling as R's loo, with relative efficiencies from the chains). Computed by PrismStatistics.",
         spec.chains, spec.samples, spec.burnin, spec.seed
     );
     let mut b = common::bundle(super::SEM, super::METHOD_VERSION, "Bayesian Structural Equation Model".into(), serde_json::to_value(spec).expect("a spec always serializes"), pr.tally.clone().accounting(pr.total, n as usize), note);
@@ -443,24 +504,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         fail(&mut b, "The ML estimates have a negative variance (a Heywood case), so the sampler has no valid starting point.");
         return Ok(b);
     };
-    // The starting metric: the ML variances carried to the sampling scale.
-    let th = &c.fit.theta;
-    let minv0: Vec<f64> = target
-        .kinds
-        .iter()
-        .enumerate()
-        .map(|(k, kind)| {
-            let d = match kind {
-                Kind::Normal(_) => 1.0,
-                Kind::Var => 2.0 * th[k],
-                Kind::Cov(..) => {
-                    let r = start[k].tanh();
-                    (1.0 - r * r) * (th[k] / r.abs().max(1e-6)).abs().max(1e-6)
-                }
-            };
-            (c.v[k][k] / (d * d)).clamp(1e-8, 100.0)
-        })
-        .collect();
+    let minv0 = start_metric(&target.kinds, &c.fit.theta, &start, &c.v);
     let mut chains: Vec<Vec<Vec<f64>>> = Vec::new();
     let mut divergent = 0;
     for ch in 0..spec.chains {
@@ -514,9 +558,11 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         rows.push(vec![text(name.clone()), num(mean, 3), num(sd, 3), num(lo, 3), num(hi, 3), num(rhat, 3), num(smean, 3)]);
     }
     set(&mut b, "par.count", names.len() as f64);
-    // Fit: DIC, WAIC (on up to 4000 draws) and the posterior predictive p.
+    // Fit: DIC, WAIC and LOO (on about 4000 draws, thinned within each chain so that every chain keeps the same
+    // number, as loo's relative efficiency needs) and the posterior predictive p.
     let thin = (total_draws / 4000).max(1);
-    let used: Vec<&Vec<f64>> = draws.iter().step_by(thin).copied().collect();
+    let used: Vec<&Vec<f64>> = chains.iter().flat_map(|c| c.iter().step_by(thin)).collect();
+    let per_chain = spec.samples.div_ceil(thin);
     let dev = |t: &[f64]| estimate::objective(&model, &pr.blocks, t).map(|f| n * f);
     let mean_theta: Vec<f64> = (0..model.nfree).map(|k| draws.iter().map(|d| d[k]).sum::<f64>() / total_draws as f64).collect();
     let dbar = used.iter().filter_map(|t| dev(t)).sum::<f64>() / used.len() as f64;
@@ -536,12 +582,15 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     let sub = |m: &Mat| -> Mat { xs.iter().map(|&i| xs.iter().map(|&j| m[i][j]).collect()).collect() };
     let logl_x = if xs.is_empty() { 0.0 } else { super::log_det(&sub(&block.cov)).map_or(f64::NAN, |ld| -n / 2.0 * (px * ln2pi + ld + px)) };
     for t in &used {
+        let Some(li) = casewise_loglik(&model, block, t) else { continue };
+        for (i, v) in li.into_iter().enumerate() {
+            ll[i].push(v);
+        }
+        // The implied moments again, for the replicated data and the predictors' discrepancy (they exist, as the
+        // casewise likelihood was computed from them).
         let Some(im) = model.implied_full(0, t) else { continue };
         let sig: Mat = (0..p).map(|i| (0..p).map(|j| im.full[i][j]).collect()).collect();
         let Some(l) = cholesky(&sig) else { continue };
-        let Some(w) = crate::analysis::linalg::invert(&sig) else { continue };
-        let ld = 2.0 * l.iter().enumerate().map(|(i, r)| r[i].ln()).sum::<f64>();
-        // The predictors' implied moments (their sample values) for the conditional pointwise likelihood.
         let llx: Option<(f64, Mat)> = if xs.is_empty() {
             None
         } else {
@@ -552,16 +601,6 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
             }
         };
         let mu: Vec<f64> = if model.meanstructure { im.mean[..p].to_vec() } else { block.mean.clone() };
-        for (i, row) in block.rows.iter().enumerate() {
-            let d: Vec<f64> = row.iter().zip(&mu).map(|(x, m)| x - m).collect();
-            let q: f64 = (0..p).map(|a| d[a] * (0..p).map(|c| w[a][c] * d[c]).sum::<f64>()).sum();
-            ll[i].push(-0.5 * (p as f64 * ln2pi + ld + q));
-            if let Some(lx) = llx.as_ref() {
-                let dx: Vec<f64> = xs.iter().map(|&a| d[a]).collect();
-                let qx: f64 = (0..xs.len()).map(|a| dx[a] * (0..xs.len()).map(|c| lx.1[a][c] * dx[c]).sum::<f64>()).sum();
-                *ll[i].last_mut().expect("just pushed") += 0.5 * (px * ln2pi + lx.0 + qx);
-            }
-        }
         // Replicated data from this draw.
         let nn = block.rows.len();
         let rep: Vec<Vec<f64>> = (0..nn)
@@ -605,9 +644,37 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         p_waic += li.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / (s - 1.0);
     }
     let waic = -2.0 * (lppd - p_waic);
+    // PSIS-LOO as blavaan (loo::loo on the casewise log-likelihoods, r_eff from the chains). Should a draw have been
+    // skipped (an implied covariance that is not positive definite), the chains no longer line up and r_eff is 1,
+    // loo's default.
+    let whole = ll.iter().all(|li| li.len() == chains.len() * per_chain);
+    let r_eff = if whole { super::loo::relative_eff(&ll, chains.len()) } else { vec![1.0; ll.len()] };
+    let lo = super::loo::loo(&ll, &r_eff);
+    let bad = lo.bad();
+    let k_max = lo.pareto_k.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     let dhat = dhat + 2.0 * logl_x;
     let ppp = exceed / ppp_n.max(1.0);
-    for (k, v) in [("fit.ppp", ppp), ("fit.dic", dhat + 2.0 * p_dic), ("fit.p_dic", p_dic), ("fit.waic", waic), ("fit.p_waic", p_waic), ("npar", model.nfree as f64), ("divergent", divergent as f64), ("rhat.max", max_rhat), ("draws", total_draws as f64)] {
+    for (k, v) in [
+        ("fit.ppp", ppp),
+        ("fit.dic", dhat + 2.0 * p_dic),
+        ("fit.p_dic", p_dic),
+        ("fit.waic", waic),
+        ("fit.p_waic", p_waic),
+        ("fit.looic", lo.looic),
+        ("fit.se_loo", lo.se_looic),
+        ("fit.p_loo", lo.p_loo),
+        ("fit.se_p_loo", lo.se_p_loo),
+        ("fit.elpd_loo", lo.elpd),
+        ("fit.se_elpd_loo", lo.se_elpd),
+        ("loo.k.max", k_max),
+        ("loo.k.threshold", lo.k_threshold),
+        ("loo.k.bad", bad as f64),
+        ("loo.draws", used.len() as f64),
+        ("npar", model.nfree as f64),
+        ("divergent", divergent as f64),
+        ("rhat.max", max_rhat),
+        ("draws", total_draws as f64),
+    ] {
         set(&mut b, k, v);
     }
     let small = |x: f64| crate::apa::no_leading_zero(x, 3);
@@ -621,11 +688,18 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
             vec![text("Effective parameters (DIC)"), num(p_dic, 2)],
             vec![text("WAIC"), num(waic, 2)],
             vec![text("Effective parameters (WAIC)"), num(p_waic, 2)],
+            vec![text("LOOIC"), num(lo.looic, 2)],
+            vec![text("SE of LOOIC"), num(lo.se_looic, 2)],
+            vec![text("Effective parameters (LOO)"), num(lo.p_loo, 2)],
+            vec![text("Largest Pareto k"), num(k_max, 2)],
             vec![text("Largest PSRF"), num(max_rhat, 3)],
             vec![text("Draws"), text(format!("{} chains × {}", spec.chains, spec.samples))],
             vec![text("Cases"), count(n as usize)],
         ],
-        footnotes: vec!["A PPP near .5 means the model reproduces the data's covariances about as well as data simulated from it; values near 0 point to misfit. PSRF (split R̂) above 1.05 means the chains have not mixed.".into()],
+        footnotes: vec![
+            "A PPP near .5 means the model reproduces the data's covariances about as well as data simulated from it; values near 0 point to misfit. PSRF (split R̂) above 1.05 means the chains have not mixed.".into(),
+            format!("LOOIC is leave-one-out cross-validation by Pareto-smoothed importance sampling (as R's loo), from {} draws; a case's Pareto k above {} means its leave-one-out estimate is unreliable. Lower DIC, WAIC and LOOIC mean better expected predictive fit.", used.len(), crate::apa::num(lo.k_threshold, 2)),
+        ],
     });
     b.tables.push(Table {
         id: "posterior".into(),
@@ -638,6 +712,13 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         Diagnostic { id: "convergence".into(), title: "Convergence".into(), state: DiagnosticState::NoConcernDetected, message: format!("Every PSRF is at most {} and no transition diverged.", crate::apa::num(max_rhat, 3)) }
     } else {
         Diagnostic { id: "convergence".into(), title: "Convergence".into(), state: DiagnosticState::ReviewNeeded, message: format!("The largest PSRF is {} and {divergent} transitions diverged; run longer chains before relying on the results.", crate::apa::num(max_rhat, 3)) }
+    });
+    let kt = crate::apa::num(lo.k_threshold, 2);
+    b.diagnostics.push(if bad == 0 {
+        Diagnostic { id: "pareto_k".into(), title: "Pareto k (LOO)".into(), state: DiagnosticState::NoConcernDetected, message: format!("Every case's Pareto k is at most {kt} (the largest is {}), so the leave-one-out estimates are reliable.", crate::apa::num(k_max, 2)) }
+    } else {
+        let cases = if bad == 1 { "1 case has".to_string() } else { format!("{bad} cases have") };
+        Diagnostic { id: "pareto_k".into(), title: "Pareto k (LOO)".into(), state: DiagnosticState::ReviewNeeded, message: format!("{cases} a Pareto k above {kt} (the largest is {}), so LOOIC may be unreliable (and WAIC with it): those cases are highly influential or poorly fitted by the model. Look at them before comparing models by these criteria; more draws help only when k is just above the threshold.", crate::apa::num(k_max, 2)) }
     });
     b.diagnostics.push(common::size_diagnostic(n as usize, format!("{} complete cases", n as usize)));
     Ok(b)
@@ -675,6 +756,160 @@ mod tests {
             dn[k] -= h;
             let num = (t.logp(&up, false).unwrap().0 - t.logp(&dn, false).unwrap().0) / (2.0 * h);
             assert!((num - gr[k]).abs() < 1e-5 * num.abs().max(1.0), "parameter {k}: {num} vs {}", gr[k]);
+        }
+    }
+
+    fn reference(file: &str) -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("reference").join(file)
+    }
+
+    fn loo_reference() -> serde_json::Map<String, serde_json::Value> {
+        serde_json::from_str(&std::fs::read_to_string(reference("loo_reference.json")).unwrap()).unwrap()
+    }
+
+    fn ml_spec(model: &str) -> Spec {
+        Spec { model: model.into(), modindices: false, reliability: false, ..Spec::default() }
+    }
+
+    /// The casewise log-likelihood matrix (cases × draws, chain by chain) of the path model on the first 40 cases
+    /// of holzinger.csv, the last of them made an outlier on x4, from 3 chains of 101 draws: a small posterior, so that
+    /// some Pareto k are large, and an odd chain length, so that the split chains drop their middle draws.
+    fn fixture_draws() -> (Vec<Vec<f64>>, usize) {
+        let hs = crate::import::read_file(&reference("holzinger.csv")).unwrap().0;
+        let mut ds = Dataset::new("loo");
+        for name in ["x1", "x2", "x4", "x9"] {
+            let mut col: Vec<Option<f64>> = hs.numeric_cells(name).unwrap()[..40].iter().map(|c| if let crate::model::NumericCell::Value(v) = c { Some(*v) } else { None }).collect();
+            if name == "x4" {
+                col[39] = Some(9.0);
+            }
+            ds.add_variable(name, Column::Numeric(col)).unwrap();
+        }
+        let spec = ml_spec("x4 ~ x1 + x2\nx9 ~ x4 + x1");
+        let pr = prepare(&ds, &spec).unwrap();
+        let c = core(&pr, &spec).ok().unwrap();
+        let t = Target { model: &c.model, blocks: &pr.blocks, n: estimate::total_n(&pr.blocks), kinds: kinds(&c.model).unwrap() };
+        let start = t.unconstrain(&c.fit.theta).unwrap();
+        let minv0 = start_metric(&t.kinds, &c.fit.theta, &start, &c.v);
+        let mut ll = vec![Vec::new(); pr.blocks[0].rows.len()];
+        for ch in 0..3u64 {
+            let (draws, _) = chain(&t, &start, &minv0, 200, 101, 5 + ch * 7919).unwrap();
+            for d in &draws {
+                for (i, v) in casewise_loglik(&c.model, &pr.blocks[0], d).unwrap().into_iter().enumerate() {
+                    ll[i].push(v);
+                }
+            }
+        }
+        (ll, 3)
+    }
+
+    /// Writes loo_fixture.csv for make_loo_reference.R (run with --ignored, then the R script).
+    #[test]
+    #[ignore = "writes the reference fixture"]
+    fn write_loo_fixture() {
+        let (ll, chains) = fixture_draws();
+        let s = ll[0].len();
+        let mut out = String::from("chain");
+        for i in 0..ll.len() {
+            out += &format!(",c{}", i + 1);
+        }
+        out.push('\n');
+        for d in 0..s {
+            out += &format!("{}", d / (s / chains) + 1);
+            for li in &ll {
+                out += &format!(",{:?}", li[d]);
+            }
+            out.push('\n');
+        }
+        std::fs::write(reference("loo_fixture.csv"), out).unwrap();
+    }
+
+    fn close(got: f64, want: f64, tol: f64) -> bool {
+        (got - want).abs() <= tol * want.abs().max(1.0) || got == want
+    }
+
+    /// PSIS-LOO on the fixture's log-likelihoods against loo::loo(ll, r_eff = loo::relative_eff(exp(ll), chain_id)) on
+    /// exactly that matrix (make_loo_reference.R).
+    #[test]
+    fn psis_loo_matches_r_loo() {
+        let r = loo_reference();
+        let text = std::fs::read_to_string(reference("loo_fixture.csv")).unwrap();
+        let mut lines = text.lines();
+        let n = lines.next().unwrap().split(',').count() - 1;
+        let mut ll = vec![Vec::new(); n];
+        let mut chain_ids = Vec::new();
+        for line in lines {
+            let mut f = line.split(',');
+            chain_ids.push(f.next().unwrap().parse::<usize>().unwrap());
+            for (i, v) in f.enumerate() {
+                ll[i].push(v.parse::<f64>().unwrap());
+            }
+        }
+        let chains = *chain_ids.iter().max().unwrap();
+        let want = |k: &str| r[k].as_f64().unwrap_or_else(|| panic!("{k}"));
+        let mut failures = Vec::new();
+        let r_eff = super::super::loo::relative_eff(&ll, chains);
+        for (i, v) in r_eff.iter().enumerate() {
+            let w = want(&format!("r_eff.{}", i + 1));
+            if !close(*v, w, 1e-8) {
+                failures.push(format!("r_eff {}: {v} vs R {w}", i + 1));
+            }
+        }
+        // Once with this r_eff, once with R's (the smoothing alone).
+        let r_r_eff: Vec<f64> = (1..=n).map(|i| want(&format!("r_eff.{i}"))).collect();
+        for (label, re) in [("own r_eff", &r_eff), ("R's r_eff", &r_r_eff)] {
+            let lo = super::super::loo::loo(&ll, re);
+            for (name, got) in [("elpd_loo", lo.elpd), ("se_elpd_loo", lo.se_elpd), ("p_loo", lo.p_loo), ("se_p_loo", lo.se_p_loo), ("looic", lo.looic), ("se_looic", lo.se_looic), ("k_threshold", lo.k_threshold), ("k_bad", lo.bad() as f64)] {
+                if !close(got, want(name), 1e-8) {
+                    failures.push(format!("{label} {name}: {got} vs R {}", want(name)));
+                }
+            }
+            for (i, k) in lo.pareto_k.iter().enumerate() {
+                let w = want(&format!("k.{}", i + 1));
+                if !close(*k, w, 1e-8) {
+                    failures.push(format!("{label} k {}: {k} vs R {w}", i + 1));
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+        // The fixture is meant to exercise the diagnostics: some k above loo's threshold for 303 draws (below 0.7).
+        assert!(want("k_bad") >= 1.0 && want("k_threshold") < 0.7);
+    }
+
+    /// The fixture is reproducible from the seeded sampler (so it is PrismStatistics' own draws).
+    #[test]
+    fn loo_fixture_is_reproducible() {
+        let (ll, _) = fixture_draws();
+        let text = std::fs::read_to_string(reference("loo_fixture.csv")).unwrap();
+        let second = text.lines().nth(1).unwrap();
+        let got: Vec<f64> = second.split(',').skip(1).map(|v| v.parse().unwrap()).collect();
+        for (i, li) in ll.iter().enumerate() {
+            assert_eq!(li[0], got[i], "case {}", i + 1);
+        }
+    }
+
+    /// Each case's log-likelihood at a fixed parameter vector (blavaan's posterior means) against mvtnorm::dmvnorm
+    /// with lavaan's implied covariance (conditional on the fixed predictors in the path model).
+    #[test]
+    fn casewise_loglik_matches_r() {
+        let r = loo_reference();
+        let bayes: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&std::fs::read_to_string(reference("bayes_sem_reference.json")).unwrap()).unwrap();
+        let hs = crate::import::read_file(&reference("holzinger.csv")).unwrap().0;
+        for (prefix, model) in [("bcfa", "visual =~ x1 + x2 + x3\ntextual =~ x4 + x5 + x6\nspeed =~ x7 + x8 + x9"), ("bpath", "x4 ~ x1 + x2\nx9 ~ x4 + x1")] {
+            let spec = ml_spec(model);
+            let pr = prepare(&hs, &spec).unwrap();
+            let c = core(&pr, &spec).ok().unwrap();
+            let theta: Vec<f64> = (0..c.model.nfree)
+                .map(|k| {
+                    let p = c.model.params.iter().find(|p| p.free == Some(k)).unwrap();
+                    bayes[&format!("{prefix}.{}.mean", p.name().replace(' ', ""))].as_f64().unwrap()
+                })
+                .collect();
+            let got = casewise_loglik(&c.model, &pr.blocks[0], &theta).unwrap();
+            assert_eq!(got.len(), 301);
+            for (i, g) in got.iter().enumerate() {
+                let w = r[&format!("{prefix}.ll.{}", i + 1)].as_f64().unwrap();
+                assert!(close(*g, w, 1e-10), "{prefix} case {}: {g} vs R {w}", i + 1);
+            }
         }
     }
 }

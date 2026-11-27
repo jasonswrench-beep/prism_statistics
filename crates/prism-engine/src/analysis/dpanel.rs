@@ -1,5 +1,5 @@
 //! Dynamic panel models (checklist E-4): Arellano and Bond's difference GMM as R's plm computes it (pgmm with
-//! transformation "d").
+//! transformation "d"), and Blundell and Bond's system GMM (transformation "ld").
 //!
 //! The model is first-differenced: Δyᵢₜ on its own lags, covariates (each at lags 0..L) and, for two-way effects,
 //! differenced time dummies. Instruments are the lags `gmm_min..gmm_max` of y available in each period (a block for
@@ -9,6 +9,17 @@
 //! (Σ Wᵢ'eᵢeᵢ'Wᵢ)⁻¹ from the one-step residuals. Robust standard errors are plm's vcovHC (with Windmeijer's
 //! correction for two steps). Tests: Sargan (two-step weights), Arellano-Bond AR(1) and AR(2) tests of the
 //! differenced residuals, and Wald tests of the coefficients and of the time dummies.
+//!
+//! System GMM stacks each individual's differenced rows on its level rows (periods TL2 + 1.. with TL2 = TL1 − 1). The
+//! level equation is instrumented by the lagged difference Δyᵢ,ₜ₋₁ (one column per period, or a single column when
+//! collapsed; the lag range of the GMM instruments does not apply to it) and by the covariates in levels; the
+//! differenced covariates instrument the differenced equation only. Two-way effects put an intercept and time dummies
+//! in the level equation (their differences in the differenced one) and instrument the level equation with them;
+//! with individual effects there is no intercept, as in plm. The one-step weight uses plm's "full" matrix for "ld":
+//! [G, FD; FD', I], FD linking each differenced error to the two level errors it is made of. The rest (two steps,
+//! vcovHC with Windmeijer's correction, Sargan) is the same algebra on the stacked rows; the AR tests use the
+//! differenced residuals only, as plm's mtest does. plm builds the level instruments correctly only when TL2 ≤ 2
+//! (for TL2 ≥ 3 it reshapes a matrix of the wrong size, with R warnings), so system GMM is offered for TL2 ≤ 2.
 
 #![allow(clippy::needless_range_loop)]
 
@@ -31,6 +42,21 @@ pub enum Effect {
     Individual,
     #[default]
     Twoways,
+}
+
+/// plm's `transformation`: "d" (difference GMM) or "ld" (system GMM).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Transformation {
+    #[default]
+    Difference,
+    System,
+}
+
+impl Transformation {
+    fn is_difference(&self) -> bool {
+        *self == Transformation::Difference
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -81,6 +107,10 @@ pub struct Spec {
     pub effect: Effect,
     #[serde(default)]
     pub model: Steps,
+    /// Difference GMM (the default) or system GMM. Left out of the saved settings when it is the default, so a
+    /// difference-GMM result is stored as before.
+    #[serde(default, skip_serializing_if = "Transformation::is_difference")]
+    pub transformation: Transformation,
     #[serde(default = "yes")]
     pub robust: bool,
     #[serde(default = "level")]
@@ -230,15 +260,24 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     let n_ind = present.len();
     let main_max = spec.y_lags.max(if spec.covariates.is_empty() { 0 } else { spec.x_lags });
     let tl1 = (main_max + 1).max(spec.gmm_min);
+    let system = spec.transformation == Transformation::System;
+    // The level equation starts one period earlier than the differenced one (plm's TL2).
+    let tl2 = tl1 - 1;
+    if system && tl2 > 2 {
+        return Err(Error::Invalid("System GMM is available with at most 2 lags of the outcome and of the covariates, and instruments from lag 2 or 3 (with more, plm cannot build the level-equation instruments).".into()));
+    }
     let ylab = ds.variable(&spec.dependent)?.display_name().to_string();
     let effect_name = if spec.effect == Effect::Twoways { "two-way (individual and time) effects" } else { "individual effects" };
     let note = format!(
-        "Dynamic panel model by Arellano and Bond's difference GMM, as R's plm (pgmm): {}-step estimator with {effect_name}; GMM instruments lags {} to {} of {}{}; {} standard errors. Computed by PrismStatistics.",
+        "Dynamic panel model by {}, as R's plm (pgmm{}): {}-step estimator with {effect_name}; GMM instruments lags {} to {} of {}{}{}; {} standard errors. Computed by PrismStatistics.",
+        if system { "Blundell and Bond's system GMM (differenced and level equations stacked)" } else { "Arellano and Bond's difference GMM" },
+        if system { ", transformation \"ld\"" } else { "" },
         if spec.model == Steps::Onestep { "one" } else { "two" },
         spec.gmm_min,
         spec.gmm_max,
         ylab,
         if spec.collapse { " (collapsed)" } else { "" },
+        if system { format!(", and the lagged difference of {ylab} for the level equation{}", if spec.collapse { " (collapsed)" } else { "" }) } else { String::new() },
         if spec.robust { if spec.model == Steps::Twosteps { "robust (Windmeijer-corrected)" } else { "robust" } } else { "conventional" }
     );
     let mut b = common::bundle(PGMM, METHOD_VERSION, format!("Dynamic Panel Model (GMM): {ylab}"), serde_json::to_value(spec).expect("a spec always serializes"), tally.accounting(total, used), note);
@@ -266,13 +305,20 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         let _ = j;
     }
     let k_main = names.len();
-    let tdum = if spec.effect == Effect::Twoways { rows } else { 0 };
+    let twoways = spec.effect == Effect::Twoways;
+    // System GMM with two-way effects has an intercept in the level equation (plm's "(Intercept)").
+    let k_int = usize::from(system && twoways);
+    if k_int == 1 {
+        names.push("Intercept".into());
+        keys.push("intercept".into());
+    }
+    let tdum = if twoways { rows } else { 0 };
     for tt in tl1..nt {
         names.push(format!("Period {}", tlabels[tt]));
         keys.push(format!("time.{}", tlabels[tt]));
     }
-    names.truncate(k_main + tdum);
-    keys.truncate(k_main + tdum);
+    names.truncate(k_main + k_int + tdum);
+    keys.truncate(k_main + k_int + tdum);
     let kt = names.len();
     // Instruments per period row (0-based period tt = tl1 + r): y lags gmm_min..gmm_max available.
     let gmm_cols: Vec<Vec<usize>> = (0..rows)
@@ -285,12 +331,29 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         .collect();
     let n_gmm = if spec.collapse { (nt - spec.gmm_min).min(spec.gmm_max + 1 - spec.gmm_min) } else { gmm_cols.iter().map(Vec::len).sum() };
     let n_iv = spec.covariates.len() * (spec.x_lags + 1);
-    let p = n_gmm + tdum + n_iv;
+    // System GMM: the level rows (periods tl2..nt − 1, 0-based), their GMM instruments (Δy at t − 1: one column per
+    // period 2..nt − 1, or one column collapsed), the intercept and time dummies as level instruments, and the
+    // covariates in levels.
+    let lrows = if system { rows + 1 } else { 0 };
+    let n_lev = if !system {
+        0
+    } else if spec.collapse {
+        1
+    } else {
+        nt - 2
+    };
+    let n_v2 = if system && twoways { 1 + rows } else { 0 };
+    let total_rows = rows + lrows;
+    // Instrument columns: difference [gmm | time dummies | covariates]; system [gmm (differenced) | gmm (levels) |
+    // intercept and time dummies | covariates (differenced) | covariates (levels)].
+    let p = if system { n_gmm + n_lev + n_v2 + 2 * n_iv } else { n_gmm + tdum + n_iv };
     let value = |i: usize, tt: isize, v: usize| -> f64 { if tt < 0 { f64::NAN } else { grid[i][tt as usize][v] } };
+    let zero_na = |v: f64| if v.is_nan() { 0.0 } else { v };
     let mut units: Vec<Unit> = Vec::with_capacity(n_ind);
     let mut nobs = 0usize;
+    let mut nobs_levels = 0usize;
     for &i in &present {
-        let (mut uy, mut ux, mut uw) = (vec![0.0; rows], zeros(rows, kt), zeros(rows, p));
+        let (mut uy, mut ux, mut uw) = (vec![0.0; total_rows], zeros(total_rows, kt), zeros(total_rows, p));
         for r in 0..rows {
             let tt = (tl1 + r) as isize; // 0-based period of this differenced row
             let d = |v: usize, lag: usize| value(i, tt - lag as isize, v) - value(i, tt - lag as isize - 1, v);
@@ -303,6 +366,8 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
                     row_x.push(d(1 + j, k));
                 }
             }
+            // The intercept differences to zero.
+            row_x.extend(std::iter::repeat_n(0.0, k_int));
             let dy = d(0, 0);
             // Differenced time dummies (plm: diff(diag(rows + 1)) without its first column): +1 at r, −1 at r − 1.
             let mut tdv = vec![0.0; tdum];
@@ -325,48 +390,111 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
             let mut col = 0;
             if spec.collapse {
                 for (q, &pp) in gmm_cols[r].iter().rev().enumerate() {
-                    let v = grid[i][pp][0];
-                    uw[r][q] = if v.is_nan() { 0.0 } else { v };
+                    uw[r][q] = zero_na(grid[i][pp][0]);
                 }
                 col = n_gmm;
             } else {
                 for rr in 0..rows {
                     for &pp in &gmm_cols[rr] {
                         if rr == r {
-                            let v = grid[i][pp][0];
-                            uw[r][col] = if v.is_nan() { 0.0 } else { v };
+                            uw[r][col] = zero_na(grid[i][pp][0]);
                         }
                         col += 1;
                     }
                 }
             }
-            for (q, v) in tdv.iter().enumerate() {
-                uw[r][col + q] = *v;
+            if system {
+                // The level instruments come next; the time dummies instrument the level equation only.
+                col += n_lev + n_v2;
+            } else {
+                for (q, v) in tdv.iter().enumerate() {
+                    uw[r][col + q] = *v;
+                }
+                col += tdum;
             }
-            col += tdum;
             for j in 0..spec.covariates.len() {
                 for k in 0..=spec.x_lags {
-                    let v = d(1 + j, k);
-                    uw[r][col] = if v.is_nan() { 0.0 } else { v };
+                    uw[r][col] = zero_na(d(1 + j, k));
+                    col += 1;
+                }
+            }
+        }
+        for l in 0..lrows {
+            let tt = tl2 + l; // 0-based period of this level row
+            let at = |v: usize, lag: usize| value(i, tt as isize - lag as isize, v);
+            let mut row_x = Vec::with_capacity(kt);
+            for k in 1..=spec.y_lags {
+                row_x.push(at(0, k));
+            }
+            for j in 0..spec.covariates.len() {
+                for k in 0..=spec.x_lags {
+                    row_x.push(at(1 + j, k));
+                }
+            }
+            let yl = at(0, 0);
+            if yl.is_nan() || row_x.iter().any(|v| v.is_nan()) {
+                continue;
+            }
+            nobs_levels += 1;
+            let rr = rows + l;
+            uy[rr] = yl;
+            // The intercept, then the dummy for period tl1 + q, which is 1 in level row q + 1.
+            if twoways {
+                row_x.push(1.0);
+                row_x.extend((0..rows).map(|q| if l == q + 1 { 1.0 } else { 0.0 }));
+            }
+            for (c, v) in row_x.iter().enumerate() {
+                ux[rr][c] = *v;
+            }
+            let mut col = n_gmm;
+            // Δy at t − 1 (none for the first level row when tl2 = 1, which plm pads with zeros).
+            if tt >= 2 {
+                let v = zero_na(grid[i][tt - 1][0] - grid[i][tt - 2][0]);
+                uw[rr][col + if spec.collapse { 0 } else { tt - 2 }] = v;
+            }
+            col += n_lev;
+            for (q, v) in row_x[k_main..].iter().enumerate() {
+                uw[rr][col + q] = *v;
+            }
+            col += n_v2 + n_iv;
+            for j in 0..spec.covariates.len() {
+                for k in 0..=spec.x_lags {
+                    uw[rr][col] = zero_na(at(1 + j, k));
                     col += 1;
                 }
             }
         }
         units.push(Unit { y: uy, x: ux, w: uw });
     }
-    set(&mut b, "n", nobs as f64);
+    set(&mut b, "n", (nobs + nobs_levels) as f64);
+    if system {
+        set(&mut b, "n.differenced", nobs as f64);
+        set(&mut b, "n.levels", nobs_levels as f64);
+    }
     set(&mut b, "instruments", p as f64);
-    if nobs <= kt || p < kt {
+    if nobs + nobs_levels <= kt || p < kt {
         fail(&mut b, "There are too few usable observations or instruments for the model.");
         return Ok(b);
     }
-    // H: 2 on the diagonal, −1 beside it.
-    let mut h = zeros(rows, rows);
+    // H: 2 on the diagonal, −1 beside it; for system GMM plm's "full" matrix [G, FD; FD', I].
+    let mut h = zeros(total_rows, total_rows);
     for r in 0..rows {
         h[r][r] = 2.0;
         if r + 1 < rows {
             h[r][r + 1] = -1.0;
             h[r + 1][r] = -1.0;
+        }
+    }
+    if system {
+        for r in 0..rows {
+            // Δεₜ = εₜ − εₜ₋₁: level row r is period t − 1 and level row r + 1 is period t.
+            for (c, v) in [(r, -1.0), (r + 1, 1.0)] {
+                h[r][rows + c] = v;
+                h[rows + c][r] = v;
+            }
+        }
+        for l in 0..lrows {
+            h[rows + l][rows + l] = 1.0;
         }
     }
     let nu = units.len() as f64;
@@ -391,7 +519,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         fail(&mut b, "The model could not be estimated: the regressors are collinear given the instruments.");
         return Ok(b);
     };
-    let resid = |coef: &[f64]| -> Vec<Vec<f64>> { units.iter().map(|u| (0..rows).map(|r| u.y[r] - u.x[r].iter().zip(coef).map(|(x, c)| x * c).sum::<f64>()).collect()).collect() };
+    let resid = |coef: &[f64]| -> Vec<Vec<f64>> { units.iter().map(|u| (0..total_rows).map(|r| u.y[r] - u.x[r].iter().zip(coef).map(|(x, c)| x * c).sum::<f64>()).collect()).collect() };
     let e1 = resid(&coef1);
     let mut a2 = zeros(p, p);
     for (u, e) in units.iter().zip(&e1) {
@@ -430,7 +558,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
             // Σ W'(−x_k e₁' − e₁ x_k')W = −(a b' + b a') with a = W'x_k, b = W'e₁, summed over units.
             let mut wexkw = zeros(p, p);
             for (u, ei) in units.iter().zip(&e1) {
-                let xk: Vec<f64> = (0..rows).map(|r| u.x[r][k]).collect();
+                let xk: Vec<f64> = (0..total_rows).map(|r| u.x[r][k]).collect();
                 let av = tv(&u.w, &xk);
                 let bv = tv(&u.w, ei);
                 for a in 0..p {
@@ -471,7 +599,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         if spec.model == Steps::Twosteps {
             set(&mut b, format!("{key}.step1"), coef1[j]);
         }
-        if j < k_main {
+        if j < k_main + k_int {
             rows_out.push(vec![text(names[j].clone()), num(coef[j], 4), num(se, 4), num(z, 3), common::p(pv), text(format!("[{}, {}]", apa::num(coef[j] - zq * se, 4), apa::num(coef[j] + zq * se, 4)))]);
         }
     }
@@ -511,13 +639,15 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         let mut ex = vec![0.0; kt];
         let mut zve = vec![0.0; p];
         for (u, ei) in units.iter().zip(&e) {
-            let el: Vec<f64> = (0..rows).map(|r| if r >= order { ei[r - order] } else { 0.0 }).collect();
-            let s: f64 = ei.iter().zip(&el).map(|(a, c)| a * c).sum();
+            // The differenced residuals and their lags (zero on the level rows of system GMM, as plm's mtest).
+            let ed: Vec<f64> = (0..total_rows).map(|r| if r < rows { ei[r] } else { 0.0 }).collect();
+            let el: Vec<f64> = (0..total_rows).map(|r| if r < rows && r >= order { ei[r - order] } else { 0.0 }).collect();
+            let s: f64 = ed.iter().zip(&el).map(|(a, c)| a * c).sum();
             num_ += s;
             eve += s * s;
             let exu = tv(&u.x, &el);
             ex.iter_mut().zip(exu).for_each(|(a, c)| *a += c);
-            let we = tv(&u.w, ei);
+            let we = tv(&u.w, &ed);
             zve.iter_mut().zip(we).for_each(|(a, c)| *a += c * s);
         }
         let bxz = mul(&vcov, &t(&xz)); // K × p
@@ -536,7 +666,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         tests.push(vec![text("Wald test of the coefficients"), text(format!("χ²({df}) = {}", apa::num(w, 2))), common::p(wp)]);
     }
     if tdum > 0 {
-        if let Some((w, wp, df)) = wald(k_main, kt) {
+        if let Some((w, wp, df)) = wald(k_main + k_int, kt) {
             set(&mut b, "wald.time", w);
             set(&mut b, "wald.time.p", wp);
             tests.push(vec![text("Wald test of the time dummies"), text(format!("χ²({df}) = {}", apa::num(w, 2))), common::p(wp)]);
@@ -544,10 +674,14 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     }
     b.tables.push(Table {
         id: "coefficients".into(),
-        title: "Coefficients (differenced equation)".into(),
+        title: if system { "Coefficients (system GMM: differenced and level equations)".into() } else { "Coefficients (differenced equation)".into() },
         columns: vec!["Term".into(), "Estimate".into(), if spec.robust { "Robust SE".into() } else { "SE".into() }, "z".into(), "p".into(), format!("{} CI", level_text(spec.level))],
         rows: rows_out,
-        footnotes: vec![format!("{} observations (differenced) from {} individuals; {} instruments{}.", nobs, n_ind, p, if tdum > 0 { "; time dummies estimated but not shown" } else { "" })],
+        footnotes: vec![if system {
+            format!("{} observations ({} differenced, {} in levels) from {} individuals; {} instruments{}.", nobs + nobs_levels, nobs, nobs_levels, n_ind, p, if tdum > 0 { "; the intercept is in the level equation; time dummies estimated but not shown" } else { "" })
+        } else {
+            format!("{} observations (differenced) from {} individuals; {} instruments{}.", nobs, n_ind, p, if tdum > 0 { "; time dummies estimated but not shown" } else { "" })
+        }],
     });
     b.tables.push(Table { id: "tests".into(), title: "Specification tests".into(), columns: vec!["Test".into(), "Statistic".into(), "p".into()], rows: tests, footnotes: vec!["A valid model shows first-order but not second-order autocorrelation in the differenced residuals, and a nonsignificant Sargan test (the Sargan test is not robust to heteroscedasticity).".into()] });
     if g1 || g2 {

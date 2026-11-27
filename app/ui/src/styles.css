@@ -758,3 +758,37 @@ table.dg td.found{outline:2px solid #C86B00;outline-offset:-2px;background:#FFF4
   font: inherit;
   margin: 6px 0 0;
 }
+
+/* File › Convert Files */
+.convertlist { list-style: none; margin: 0 0 8px; padding: 0; max-height: 160px; overflow: auto; }
+.convertlist li { display: flex; align-items: center; gap: 8px; justify-content: space-between; padding: 2px 0; }
+.convertlist li span { min-width: 0; overflow-wrap: anywhere; }
+.btn.small { padding: 2px 8px; font-size: 0.9em; }
+.convertresults { margin: 4px 0 0; padding-left: 18px; }
+.convertresults > li { margin-bottom: 6px; overflow-wrap: anywhere; }
+.convertresults > li.failed > strong { color: #9B1C34; }
+.convertresults ul { margin: 2px 0 0; padding-left: 18px; color: var(--muted, inherit); }
+.textinput.wide { width: 100%; min-width: 0; box-sizing: border-box; flex: 1; }
+.dbody select#cvFormat { max-width: 100%; }
+
+/* The Record screen (process record) */
+.recordview { padding: 20px 24px; max-width: 860px; }
+.recordview h2 { margin: 0 0 6px; }
+.reviewbanner { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin: 10px 0; background: #F3F1FC; }
+.reviewbanner span { flex: 1; min-width: 200px; }
+.reproduce ul { padding-left: 18px; }
+.reproduce li.differs, .reproduce li.failed { color: #9B1C34; }
+.recordlist { list-style: none; padding: 0; margin: 14px 0; display: flex; flex-direction: column; gap: 8px; }
+.rec { border-left: 3px solid var(--line); padding: 4px 0 4px 12px; }
+.rec.student { border-left-color: var(--accent); }
+.rec.instructor { border-left-color: #B45309; }
+.rec p { margin: 4px 0 0; overflow-wrap: anywhere; }
+.rec .said { white-space: pre-wrap; }
+.rechead { display: flex; gap: 8px; flex-wrap: wrap; align-items: baseline; font-size: 12px; color: var(--muted); }
+.rechead .who { font-weight: 700; color: var(--ink); }
+.rechead .kind { font-weight: 600; }
+.recactions { display: flex; gap: 12px; margin-top: 2px; }
+.recedit { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+.recadd { border-top: 1px solid var(--line); padding-top: 12px; display: flex; flex-direction: column; gap: 4px; }
+.recadd select { max-width: 100%; }
+.recbuttons { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 6px; }

@@ -13,7 +13,8 @@ use crate::model::Dataset;
 use crate::result::{ResultBundle, Table};
 
 pub const INVARIANCE: &str = "sem.invariance";
-pub const METHOD_VERSION: u32 = 1;
+/// 2: with fixed observed predictors, the scaled (MLM, MLR) tests leave the predictors' own moments out, as lavaan.
+pub const METHOD_VERSION: u32 = 2;
 
 fn yes() -> bool {
     true

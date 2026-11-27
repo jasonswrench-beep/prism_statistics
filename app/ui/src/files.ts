@@ -30,10 +30,11 @@ export async function chooseExportPath(format: 'docx' | 'html' | 'pdf' | 'r', su
 }
 
 /** Where to save the dataset itself (File › Export › Data). undefined in a browser, where the file is downloaded. */
-export async function chooseDataPath(ext: 'csv' | 'sav', suggested: string): Promise<string | null | undefined> {
+export async function chooseDataPath(ext: 'csv' | 'tsv' | 'sav' | 'dta' | 'xlsx', suggested: string): Promise<string | null | undefined> {
   if (!inTauri()) return undefined;
   const { save } = await import('@tauri-apps/plugin-dialog');
-  const picked = await save({ defaultPath: `${suggested.replace(/[^A-Za-z0-9 \-_]+/g, ' ').replace(/\s+/g, ' ').trim() || 'data'}.${ext}`, filters: [{ name: ext === 'csv' ? 'CSV data' : 'SAV data file', extensions: [ext] }] });
+  const name = { csv: 'CSV data', tsv: 'Tab-separated data', sav: 'SAV data file', dta: 'DTA data file', xlsx: 'Workbook' }[ext];
+  const picked = await save({ defaultPath: `${suggested.replace(/[^A-Za-z0-9 \-_]+/g, ' ').replace(/\s+/g, ' ').trim() || 'data'}.${ext}`, filters: [{ name, extensions: [ext] }] });
   return picked ?? null;
 }
 

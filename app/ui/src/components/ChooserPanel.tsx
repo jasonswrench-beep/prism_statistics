@@ -3,7 +3,7 @@
 // variables the user picks here already in their roles.
 
 import { useState } from 'react';
-import { LEVELS, LEVELS_NOTE, NODES, isEnding, startArgs, type Ending, type Question, type Slot, type SlotKey, type Args } from '../chooser';
+import { LEVELS, LEVELS_NOTE, NODES, RULES_VERSION, isEnding, startArgs, type Ending, type Question, type Slot, type SlotKey, type Args } from '../chooser';
 import { helpFor } from '../help';
 import type { DatasetInfo, VariableInfo } from '../types';
 import { Icon } from './Icon';
@@ -46,7 +46,14 @@ function SlotPicker({ slot, vars, value, onChange }: { slot: Slot; vars: Variabl
   );
 }
 
-export function ChooserPanel({ dataset, onOpen, onHelp, onClose }: { dataset: DatasetInfo | null; onOpen: (dialog: string, args: Args) => void; onHelp: (id: string) => void; onClose: () => void }) {
+/** What Help me choose asked and was answered, for the process record. */
+export interface Trail {
+  answers: { ask: string; answer: string }[];
+  rules: string;
+  ending: string;
+}
+
+export function ChooserPanel({ dataset, onOpen, onHelp, onClose }: { dataset: DatasetInfo | null; onOpen: (dialog: string, args: Args, trail: Trail) => void; onHelp: (id: string) => void; onClose: () => void }) {
   // The questions answered so far and the node they led to; the last entry is the one shown.
   const [path, setPath] = useState<{ id: string; answer?: string }[]>([{ id: 'start' }]);
   const [chosen, setChosen] = useState<Partial<Record<SlotKey, string[]>>>({});
@@ -86,7 +93,7 @@ export function ChooserPanel({ dataset, onOpen, onHelp, onClose }: { dataset: Da
             <p className="muted">Open data to run it. You can still read about it.</p>
           ))}
         <div className="chooseactions">
-          <button type="button" className="btn primary" disabled={!usable} onClick={() => onOpen(e.dialog, startArgs(e, chosen, measure))}>
+          <button type="button" className="btn primary" disabled={!usable} onClick={() => onOpen(e.dialog, startArgs(e, chosen, measure), { answers: path.filter((p) => p.answer).map((p) => ({ ask: (NODES[p.id] as Question).ask, answer: p.answer! })), rules: RULES_VERSION, ending: e.title })}>
             Open {e.title}
           </button>
           {help && (

@@ -809,7 +809,7 @@ fn tools() -> Vec<Value> {
             "chains": { "type": "integer", "default": 3, "description": "Bayesian estimation: MCMC chains." },
             "burnin": { "type": "integer", "default": 500, "description": "Bayesian estimation: warm-up draws per chain." },
             "samples": { "type": "integer", "default": 1000, "description": "Bayesian estimation: kept draws per chain." },
-            "estimator": choice(&["ml", "mlm", "mlr", "wlsmv", "bayes"], "ml", "ml: maximum likelihood; mlm: Satorra-Bentler robust SEs and scaled χ² (complete data); mlr: robust (Huber-White) SEs and the Yuan-Bentler scaled χ²; wlsmv: ordinal indicators (polychoric correlations, DWLS, scaled-and-shifted χ²); bayes: Bayesian SEM by MCMC with blavaan's default priors (posterior summaries, PPP, DIC, WAIC)."),
+            "estimator": choice(&["ml", "mlm", "mlr", "wlsmv", "bayes"], "ml", "ml: maximum likelihood; mlm: Satorra-Bentler robust SEs and scaled χ² (complete data); mlr: robust (Huber-White) SEs and the Yuan-Bentler scaled χ²; wlsmv: ordinal indicators (polychoric correlations, DWLS, scaled-and-shifted χ²); bayes: Bayesian SEM by MCMC with blavaan's default priors (posterior summaries, PPP, DIC, WAIC, LOOIC with Pareto k checks)."),
             "h1_information": choice(&["structured", "unstructured"], "structured", "With mlm: the Satorra-Bentler weight at the model-implied moments (lavaan's default) or at the sample moments (unstructured, as some other packages compute it)."),
             "ordered": { "type": "array", "items": { "type": "string" }, "default": [], "description": "With wlsmv, the ordinal variables (all observed variables when empty)." },
             "missing": choice(&["listwise", "fiml"], "listwise", "listwise: complete cases only; fiml: full-information ML using every case (missing at random)."),
@@ -1104,7 +1104,7 @@ fn tools() -> Vec<Value> {
             "fold_variable": var("Optional variable giving each case's fold"),
             "choice": choice(&["1se", "min"], "1se", "λ_1se (the one-standard-error rule) or λ_min."),
         }), &["dependent"], true),
-        tool("pgmm", "Dynamic panel GMM (Arellano-Bond)", "Arellano and Bond's difference GMM for dynamic panel models, as R's plm pgmm: the outcome on its own lags and covariates in first differences, instrumented by deeper lags of the outcome (optionally collapsed) and the differenced covariates; one or two steps, individual or two-way effects, robust (Windmeijer) standard errors, Sargan, AR(1), AR(2) and Wald tests.", json!({
+        tool("pgmm", "Dynamic panel GMM (Arellano-Bond, Blundell-Bond)", "Arellano and Bond's difference GMM or Blundell and Bond's system GMM for dynamic panel models, as R's plm pgmm: the outcome on its own lags and covariates in first differences, instrumented by deeper lags of the outcome (optionally collapsed) and the differenced covariates, with system GMM adding the level equation instrumented by lagged differences; one or two steps, individual or two-way effects, robust (Windmeijer) standard errors, Sargan, AR(1), AR(2) and Wald tests.", json!({
             "dependent": var("The outcome"),
             "covariates": vars("Covariates (exogenous; each enters at lags 0..x_lags)"),
             "individual": var("The individual (panel unit) identifier"),
@@ -1116,6 +1116,7 @@ fn tools() -> Vec<Value> {
             "collapse": { "type": "boolean", "default": false, "description": "One instrument column per lag instead of per period." },
             "effect": choice(&["twoways", "individual"], "twoways", "Two-way adds time dummies."),
             "model": choice(&["twosteps", "onestep"], "twosteps", "One- or two-step GMM."),
+            "transformation": choice(&["difference", "system"], "difference", "Difference GMM (Arellano-Bond) or system GMM (Blundell-Bond, plm's transformation \"ld\"); system GMM allows at most 2 lags."),
             "robust": { "type": "boolean", "default": true },
             "level": level(),
         }), &["dependent", "individual", "time"], true),

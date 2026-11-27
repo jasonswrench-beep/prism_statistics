@@ -108,7 +108,7 @@ Last updated: 2026-11-13.
 - [x] C1f Standardized solutions and *R*² for endogenous variables
 - [x] C1g Modification indices
 - [x] C1h Robust ML (Satorra-Bentler and Yuan-Bentler corrections)
-- [x] C1i Missing data by full-information maximum likelihood (the FIML-corrected robust CFI/TLI/RMSEA of Zhang and Savalei are not computed; scaled ones are)
+- [x] C1i Missing data by full-information maximum likelihood (with MLR, the FIML-corrected robust CFI/TLI/RMSEA of Zhang and Savalei, with the RMSEA interval and p value, beside the scaled ones)
 - [x] C1j Ordinal indicators (WLSMV) (all observed variables ordinal; the catML robust indices of Savalei are not computed, scaled ones are)
 - [x] C1k Indirect and user-defined effects with bootstrapped intervals
 - [x] C1l Multigroup models and measurement invariance (configural, metric, scalar, strict)
@@ -130,13 +130,13 @@ Last updated: 2026-11-13.
 - [x] C3g APA output: diagram as a figure with alt text; fit, loading and path tables; template text
 
 ### C4. Validation and later extensions
-- [x] C4a Every estimator and fit index checked against lavaan (CB-SEM) and seminr (PLS-SEM) (except the FIML-corrected and catML robust indices, which are not computed; SRMR and Q²predict of PLS against R computations of their definitions)
+- [x] C4a Every estimator and fit index checked against lavaan (CB-SEM) and seminr (PLS-SEM) (except the catML robust indices and the FIML-corrected robust indices of plain ML fits, which are not computed; SRMR and Q²predict of PLS against R computations of their definitions)
 - [x] C4b Checked against the product owner's SEM packages on shared example models (a CFA, a path model, the political democracy model, two-group configural and metric CFAs, a latent growth model and the Satorra-Bentler correction; scripts and values in tests/reference/make_owner_sem_reference.*, compared in owner_sem_reference.rs. Found and fixed: free predictor covariances with fixed.x off; added the unstructured Satorra-Bentler weight that one of the packages uses)
 - [x] C4c Latent growth models
 - [x] C4d Multilevel SEM (two-level random-intercept models, as lavaan with cluster =)
 - [x] C4e Latent class and mixture models (latent class analysis of categorical indicators, as poLCA; latent profile analysis of continuous indicators, as mclust)
 - [x] C4f Item response theory (Rasch, 2PL, graded response) (with M2 or M2*, RMSEA and its interval, SRMSR, TLI and CFI, and S-X² item fit, as mirt's M2() and itemfit(), since development list item F-6)
-- [x] C4g Bayesian SEM (NUTS with blavaan's default priors; one group, complete cases; LOOIC is not computed)
+- [x] C4g Bayesian SEM (NUTS with blavaan's default priors; one group, complete cases; PPP, DIC, WAIC and LOOIC by PSIS-LOO as R's loo, with Pareto k diagnostics)
 
 ## Part D. Specialist methods
 
@@ -152,7 +152,7 @@ The parts that Parts C and D left out, in build order.
 - [x] E-1 Two-way and time random-effects panel models (as plm, Swamy-Arora; two-way needs a balanced panel)
 - [x] E-2 Multilevel meta-analysis (three-level models, effects nested in clusters, as metafor's rma.mv: REML or ML, I² per level, likelihood-ratio tests of each variance component)
 - [x] E-3 Surrogate splits in decision trees (missing predictor values as rpart: splits on the cases with each predictor, up to five surrogates ranked by agreement, then the majority; rpart's variable importance)
-- [x] E-4 Dynamic panel GMM (Arellano-Bond difference GMM as plm's pgmm: one and two steps, individual or two-way effects, collapsed or limited instruments, Windmeijer-corrected robust SEs, Sargan, AR(1), AR(2) and Wald tests; system GMM is not built)
+- [x] E-4 Dynamic panel GMM (Arellano-Bond difference GMM and Blundell-Bond system GMM as plm's pgmm, transformations "d" and "ld": one and two steps, individual or two-way effects, collapsed or limited instruments, Windmeijer-corrected robust SEs, Sargan, AR(1), AR(2) and Wald tests)
 - [x] E-5 Latent profile analysis of continuous indicators (Gaussian mixtures as mclust: EEI, VVI, EEE and VVV, EM from many seeded starts, BIC, AIC, ICL and entropy, profile plot)
 - [x] E-6 Constrained mixture regions (lower limits by pseudo-components; extreme vertices of the region with upper and lower limits, with edge midpoints and the centroid, checked against cdd) and I-optimal designs (AlgDesign's I criterion)
 - [x] E-7 Bayesian random-effects meta-analysis (as bayesmeta, by numerical integration: uniform, half-normal or half-Cauchy prior for τ, uniform or normal for μ; posterior mode, median, mean, SD and shortest intervals for τ, μ, a new study's effect and each study's shrinkage estimate)

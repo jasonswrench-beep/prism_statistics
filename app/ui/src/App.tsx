@@ -7,6 +7,8 @@ import { call, inTauri } from './bridge';
 import { DataView, type FindRequest } from './components/DataView';
 import { SettingsDialog } from './components/SettingsDialog';
 import { ExamplesDialog } from './components/ExamplesDialog';
+import { ConvertDialog } from './components/ConvertDialog';
+import { RecordView, hiddenParagraphs, type RecordState } from './components/RecordView';
 import { UpdatesDialog } from './components/UpdatesDialog';
 import { getSettings, onSettings, saveSettings } from './settings';
 import { dailyCheckDue } from './updates';
@@ -43,7 +45,7 @@ import type { AiStatus, DatasetInfo, ImportReport, OutputItem, ProfileOffer, Pro
 
 type OpenDataReply = { choose_sheet: string[] } | { report: ImportReport; dataset: DatasetInfo; state: ProjectState };
 
-type Screen = 'home' | 'data' | 'output' | 'report' | 'script';
+type Screen = 'home' | 'data' | 'output' | 'report' | 'script' | 'record';
 type DataTab = 'data' | 'variables';
 
 export function App() {
@@ -110,10 +112,16 @@ export function App() {
   }, []);
 
   /** Brings the title bar and the output's out-of-date marks up to date after a change. */
+  const [record, setRecord] = useState<RecordState | null>(null);
   const refresh = useCallback(async () => {
     setProject(await call<ProjectState>('project_state'));
     setOutput(await call<OutputItem[]>('results'));
+    setRecord(await call<RecordState>('record_get').catch(() => null));
   }, []);
+  // The record follows every change of project, data and output.
+  useEffect(() => {
+    call<RecordState>('record_get').then(setRecord, () => setRecord(null));
+  }, [project, output]);
 
   /** After a Transform change: the new variables, the title bar, and the out-of-date marks. */
   const dataChanged = async (message: string) => {
@@ -171,6 +179,26 @@ export function App() {
   };
 
   /** Opens a project: the one given (a double-clicked .pstat file), or one the user chooses. */
+  /** File › Open for Review: a copy of a submitted project, which saving never replaces. */
+  const openForReview = async () => {
+    if (!(await okToReplace())) return;
+    let path = await chooseProjectToOpen();
+    if (path === undefined) path = await askPath('open');
+    if (!path) return;
+    try {
+      setError(null);
+      const r = await call<{ state: ProjectState; dataset: DatasetInfo; results: OutputItem[] }>('open_for_review', { path });
+      setOffer(null);
+      setProject(r.state);
+      setDataset(r.dataset);
+      setOutput(r.results);
+      setScreen('record');
+      say(`Opened a review copy of ${r.state.review}. Saving asks for a new name, so the submitted file stays as it was.`);
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
+
   const openProject = async (given?: string) => {
     let path: string | null | undefined = given;
     if (!path) {
@@ -311,17 +339,17 @@ export function App() {
   }, [project?.dirty]);
 
   /** Exports every result in the output: through a save dialog in the desktop app, as a download in a browser. */
-  const exportOutput = async (format: 'docx' | 'html' | 'pdf' | 'r', report = false) => {
+  const exportOutput = async (format: 'docx' | 'html' | 'pdf' | 'r', report = false, record = false) => {
     try {
-      const base = `${project?.name ?? dataset?.name ?? 'PrismStatistics'} ${format === 'r' ? 'analysis' : 'output'}`;
+      const base = `${project?.name ?? dataset?.name ?? 'PrismStatistics'} ${format === 'r' ? 'analysis' : record ? 'record' : 'output'}`;
       const path = await chooseExportPath(format, base);
       if (path === null) return;
       if (path === undefined) {
-        const r = await call<{ file_name: string; base64: string; count: number }>('export', { format, report });
+        const r = await call<{ file_name: string; base64: string; count: number }>('export', { format, report, record });
         download(r.file_name, r.base64, format === 'docx' ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' : format === 'pdf' ? 'application/pdf' : format === 'r' ? 'text/plain' : 'text/html');
         say(format === 'r' ? `Wrote the R script ${r.file_name}.` : `Exported ${r.count} result${r.count === 1 ? '' : 's'} to ${r.file_name}.`);
       } else {
-        const r = await call<{ path: string; count: number }>('export', { format, path, report });
+        const r = await call<{ path: string; count: number }>('export', { format, path, report, record });
         say(format === 'r' ? `Wrote the R script ${fileName(r.path)}.` : `Exported ${r.count} result${r.count === 1 ? '' : 's'} to ${fileName(r.path)}.`);
       }
     } catch (e) {
@@ -329,19 +357,19 @@ export function App() {
     }
   };
 
-  /** File › Export › Data: the dataset itself, as CSV (codes or labels) or .sav. */
-  const exportData = async (format: 'csv' | 'csv_labels' | 'sav') => {
+  /** File › Export › Data: the dataset itself, as CSV (codes or labels), tab-separated text, .sav, .dta or a workbook. */
+  const exportData = async (format: 'csv' | 'csv_labels' | 'tsv' | 'sav' | 'dta' | 'xlsx') => {
     try {
-      const ext = format === 'sav' ? 'sav' : 'csv';
+      const ext = format === 'csv_labels' ? 'csv' : format;
       const path = await chooseDataPath(ext, dataset?.name ?? 'data');
       if (path === null) return;
       if (path === undefined) {
-        const r = await call<{ file_name: string; base64: string; rows: number; variables: number }>('export_data', { format });
+        const r = await call<{ file_name: string; base64: string; rows: number; variables: number; notes: string[] }>('export_data', { format });
         download(r.file_name, r.base64, ext === 'csv' ? 'text/csv' : 'application/octet-stream');
-        say(`Wrote ${r.rows} cases and ${r.variables} variables to ${r.file_name}.`);
+        say([`Wrote ${r.rows} cases and ${r.variables} variables to ${r.file_name}.`, ...r.notes].join(' '));
       } else {
-        const r = await call<{ path: string; rows: number; variables: number }>('export_data', { format, path });
-        say(`Wrote ${r.rows} cases and ${r.variables} variables to ${fileName(r.path)}.`);
+        const r = await call<{ path: string; rows: number; variables: number; notes: string[] }>('export_data', { format, path });
+        say([`Wrote ${r.rows} cases and ${r.variables} variables to ${fileName(r.path)}.`, ...r.notes].join(' '));
       }
     } catch (e) {
       setError((e as Error).message);
@@ -424,12 +452,14 @@ export function App() {
         { label: 'Open data…', shortcut: 'Ctrl+O', onSelect: openFile },
         { label: 'Open project…', shortcut: 'Ctrl+Shift+O', onSelect: () => openProject() },
         { label: 'Open Example Data…', onSelect: () => setDialog('examples') },
+        { label: 'Open for Review…', onSelect: openForReview },
         '-',
         { label: 'Save project', shortcut: 'Ctrl+S', onSelect: () => saveProject(false), disabled: needData },
         { label: 'Save project as…', shortcut: 'Ctrl+Shift+S', onSelect: () => saveProject(true), disabled: needData },
         '-',
         { label: 'Import', submenu: [{ label: 'CSV or TSV file…', onSelect: openFile }, { label: 'Spreadsheet (.xlsx)…', onSelect: openFile }, { label: '.sav, .dta or .sas7bdat file…', onSelect: openFile }, { label: '.jasp file (data only)…', onSelect: openFile }, { label: 'Online spreadsheet (shared link)…', onSelect: async () => (await okToReplace()) && setGoogleOpen(true) }, { label: 'Value labels from a format catalog (.sas7bcat)…', onSelect: () => catalogRef.current?.click(), disabled: needData }] },
-        { label: 'Export', submenu: [{ label: 'Word (.docx)…', onSelect: () => exportOutput('docx'), disabled: !output.length }, { label: 'HTML…', onSelect: () => exportOutput('html'), disabled: !output.length }, { label: 'PDF (tagged, accessible)…', onSelect: () => exportOutput('pdf'), disabled: !output.length }, { label: 'R script…', onSelect: () => exportOutput('r'), disabled: needData }, '-', { label: 'Data as CSV…', onSelect: () => exportData('csv'), disabled: needData }, { label: 'Data as CSV with value labels…', onSelect: () => exportData('csv_labels'), disabled: needData }, { label: 'Data as .sav…', onSelect: () => exportData('sav'), disabled: needData }] },
+        { label: 'Export', submenu: [{ label: 'Word (.docx)…', onSelect: () => exportOutput('docx'), disabled: !output.length }, { label: 'HTML…', onSelect: () => exportOutput('html'), disabled: !output.length }, { label: 'PDF (tagged, accessible)…', onSelect: () => exportOutput('pdf'), disabled: !output.length }, { label: 'R script…', onSelect: () => exportOutput('r'), disabled: needData }, '-', { label: 'Data as CSV…', onSelect: () => exportData('csv'), disabled: needData }, { label: 'Data as CSV with value labels…', onSelect: () => exportData('csv_labels'), disabled: needData }, { label: 'Data as tab-separated text…', onSelect: () => exportData('tsv'), disabled: needData }, { label: 'Data as .sav…', onSelect: () => exportData('sav'), disabled: needData }, { label: 'Data as .dta…', onSelect: () => exportData('dta'), disabled: needData }, { label: 'Data as a workbook (.xlsx)…', onSelect: () => exportData('xlsx'), disabled: needData }] },
+        { label: 'Convert Files…', onSelect: () => setDialog('convert') },
       ],
     },
     {
@@ -503,6 +533,7 @@ export function App() {
     { id: 'output', label: 'Output', icon: 'output' },
     { id: 'report', label: 'Report', icon: 'report' },
     { id: 'script', label: 'Script', icon: 'syntax' },
+    { id: 'record', label: 'Record', icon: 'history' },
   ];
 
   return (
@@ -656,7 +687,8 @@ export function App() {
               ))}
             {screen === 'report' && <ReportView results={output} onExport={(f) => exportOutput(f, true)} />}
             {screen === 'script' && <ScriptView text={script} setText={setScript} onRan={(r) => (setOutput(r), refresh())} say={say} />}
-            {screen === 'output' && <OutputView items={output} onCopied={say} onChanged={refresh} onExport={exportOutput} onEdit={reopen} aiReady={!!ai?.enabled && !!ai?.installed} />}
+            {screen === 'output' && <OutputView items={output} onCopied={say} onChanged={refresh} onExport={exportOutput} onEdit={reopen} aiReady={!!ai?.enabled && !!ai?.installed} hidden={hiddenParagraphs(record, output)} onRecord={() => setScreen('record')} />}
+            {screen === 'record' && (project?.has_data ? <RecordView results={output} review={project?.review ?? null} record={record} onChanged={refresh} onExport={(f) => exportOutput(f, false, true)} /> : <p className="muted" style={{ padding: 24 }}>Open data or a project to keep a record of your work.</p>)}
           </div>
         </main>
         {choosing && (
@@ -664,7 +696,9 @@ export function App() {
             dataset={dataset}
             onClose={() => setChoosing(false)}
             onHelp={(id) => setHelp(id)}
-            onOpen={(id, args) => {
+            onOpen={(id, args, trail) => {
+              // What was asked and answered, with the rules' version, goes into the process record (GUIDE-01).
+              if (dataset) call('record_add', { kind: 'guidance', by: 'program', answers: trail.answers, rules: trail.rules, ending: trail.ending }).then(refresh, () => undefined);
               setInitialArgs(args);
               setDialog(id);
               if (Object.keys(args).length && id !== 'power') say('Variables filled in from Help me choose. Check them, then run.');
@@ -828,6 +862,7 @@ export function App() {
       )}
       {dialog === 'ai' && <AiSettingsDialog onClose={() => setDialog(null)} onChange={setAi} />}
       {dialog === 'mcp' && <AssistantDialog onClose={() => setDialog(null)} />}
+      {dialog === 'convert' && <ConvertDialog onClose={() => setDialog(null)} />}
       {dialog === 'examples' && <ExamplesDialog onClose={() => setDialog(null)} onOpen={openExample} onWorked={() => (setDialog(null), setHelp('two-groups'))} />}
       {dialog === 'settings' && <SettingsDialog onClose={() => setDialog(null)} onAi={() => setDialog('ai')} onAssistant={() => setDialog('mcp')} />}
       {dialog === 'design' && (

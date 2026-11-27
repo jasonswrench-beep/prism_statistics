@@ -44,6 +44,7 @@ fn run(args: &[String]) -> Result<(), String> {
         "serve" => serve::serve(rest),
         "mcp" | "--mcp" => prism_api::mcp::serve_stdio(),
         "run" => prism_api::script::batch(rest),
+        "convert" => convert(rest),
         "-h" | "--help" | "help" => {
             println!("{}", usage());
             Ok(())
@@ -56,11 +57,58 @@ fn usage() -> String {
     "usage:\n  prism info <file.csv>\n  prism serve [--port 4317] [--ui <dir>]
   prism mcp
   prism run <script.pscript> [--data <file>] [--out <report.docx|.html|.pdf>] [--project <file.pstat>]
+  prism convert <file>... --to <pstat|sav|zsav|dta|xlsx|csv|csv_labels|tsv> [--out <folder>] [--replace]
   prism ttest <file.csv> --test <var>[,<var>...] --group <var> --groups <a>,<b> [--student] [--level 0.95] [--missing var=code[,code]] [--labels var=code:label[,code:label]]".into()
 }
 
 fn load(path: &str) -> Result<Dataset, String> {
     import::read_file(Path::new(path)).map(|(ds, _)| ds).map_err(|e| e.to_string())
+}
+
+/// `prism convert a.sav b.dta --to pstat [--out folder] [--replace]`: each file converted, with what the new format
+/// didn't keep. Fails (after trying every file) when any one could not be converted.
+fn convert(args: &[String]) -> Result<(), String> {
+    use prism_engine::convert;
+    let (mut files, mut to, mut out, mut replace) = (Vec::new(), None, None, false);
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--to" => to = Some(it.next().ok_or("--to needs a format")?.clone()),
+            "--out" => out = Some(it.next().ok_or("--out needs a folder")?.clone()),
+            "--replace" => replace = true,
+            f if f.starts_with("--") => return Err(format!("unknown option {f}\n{}", usage())),
+            f => files.push(f.to_string()),
+        }
+    }
+    let to = convert::target(&to.ok_or_else(usage)?).map_err(|e| e.to_string())?;
+    if files.is_empty() {
+        return Err(usage());
+    }
+    let folder = out.as_deref().map(Path::new);
+    if let Some(f) = folder {
+        if !f.is_dir() {
+            return Err(format!("{} is not a folder.", f.display()));
+        }
+    }
+    let mut failed = 0;
+    for f in &files {
+        let o = convert::convert_path(Path::new(f), to, folder, replace);
+        match (&o.output, &o.error) {
+            (Some(path), _) => println!("{f} → {path} ({} cases, {} variables)", o.rows, o.variables),
+            (_, Some(e)) => {
+                failed += 1;
+                println!("{f}: not converted. {e}");
+            }
+            _ => {}
+        }
+        for n in &o.notes {
+            println!("  {n}");
+        }
+    }
+    if failed > 0 {
+        return Err(format!("{failed} of {} files could not be converted.", files.len()));
+    }
+    Ok(())
 }
 
 fn info(args: &[String]) -> Result<(), String> {

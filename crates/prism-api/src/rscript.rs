@@ -463,7 +463,7 @@ fn analysis(cmd: &str, a: &Value) -> Option<Vec<String>> {
                     a["samples"].as_u64().unwrap_or(1000),
                     a["seed"].as_u64().unwrap_or(20_260_101)
                 ));
-                o.push("print(summary(fit)); print(lavaan::fitMeasures(fit, c(\"ppp\", \"dic\", \"waic\")))".to_string());
+                o.push("print(summary(fit)); print(lavaan::fitMeasures(fit, c(\"ppp\", \"dic\", \"waic\", \"looic\", \"se_loo\", \"p_loo\")))".to_string());
                 return Some(o);
             }
             o.push(format!("fit <- lavaan::{fun}(m, data = x{opts}); print(summary(fit, fit.measures = TRUE, standardized = TRUE, rsquare = TRUE))"));
@@ -985,13 +985,15 @@ fn analysis(cmd: &str, a: &Value) -> Option<Vec<String>> {
             for c in strs(&a["covariates"]) {
                 rhs.push(if xl == 0 { c.clone() } else { format!("lag({c}, 0:{xl})") });
             }
-            let (Some(model), Some(effect)) = (option(&a["model"], &["twosteps", "onestep"]), option(&a["effect"], &["twoways", "individual"])) else {
+            let (Some(model), Some(effect), Some(transformation)) = (option(&a["model"], &["twosteps", "onestep"]), option(&a["effect"], &["twoways", "individual"]), option(&a["transformation"], &["difference", "system"])) else {
                 return Some(vec!["# Left out: the model or effect setting is not one PrismStatistics uses.".into()]);
             };
+            // plm's name for system GMM, chosen from the fixed list above.
+            let ld = if transformation == "system" { ", transformation = \"ld\"" } else { "" };
             o.push("library(plm)  # install.packages(\"plm\") once".to_string());
             o.push(format!("p <- pdata.frame(x, index = c(\"{}\", \"{}\"))", a["individual"].as_str()?, a["time"].as_str()?));
             o.push(format!(
-                "m <- pgmm({y} ~ {} | lag({y}, {}:{}), data = p, effect = \"{effect}\", model = \"{model}\", collapse = {}); print(summary(m, robust = {}))",
+                "m <- pgmm({y} ~ {} | lag({y}, {}:{}), data = p, effect = \"{effect}\", model = \"{model}\", collapse = {}{ld}); print(summary(m, robust = {}))",
                 rhs.join(" + "),
                 a["gmm_min"].as_u64().unwrap_or(2),
                 a["gmm_max"].as_u64().unwrap_or(99),
@@ -1435,6 +1437,10 @@ pub fn script(p: &Project) -> String {
     let mut dates_helper = false;
     let mut row_helpers = false;
     for op in &p.operations {
+        // The process record's entries are words, not steps.
+        if crate::record::is_note(&op.command) {
+            continue;
+        }
         if !settings_are_plain(&op.command, &op.args) {
             out.push(String::new());
             out.push(format!("# {} is left out: its settings hold characters that can't be written safely into R code.", op.command));
@@ -1863,6 +1869,10 @@ mod tests {
         g.handle("pgmm", json!({ "dependent": "lemp", "covariates": ["lwage", "lcap"], "individual": "firm", "time": "year", "y_lags": 2, "x_lags": 1 })).unwrap();
         let rg = super::script(g.project.as_ref().unwrap());
         assert!(rg.contains("pgmm(lemp ~ lag(lemp, 1:2) + lag(lwage, 0:1) + lag(lcap, 0:1) | lag(lemp, 2:99)"), "{rg}");
+        assert!(!rg.contains("transformation"), "{rg}");
+        g.handle("pgmm", json!({ "dependent": "lemp", "covariates": ["lwage", "lcap"], "individual": "firm", "time": "year", "y_lags": 2, "x_lags": 1, "transformation": "system" })).unwrap();
+        let rg = super::script(g.project.as_ref().unwrap());
+        assert!(rg.contains("collapse = FALSE, transformation = \"ld\"); print(summary(m, robust = TRUE))"), "{rg}");
         let csv_b = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../prism-engine/tests/reference/boston.csv")).unwrap();
         let mut ml = Session::new();
         ml.handle("open_text", json!({ "name": "bos.csv", "text": csv_b })).unwrap();
@@ -2019,7 +2029,9 @@ abc", "apply": true })).unwrap();
             p.operations.push(prism_engine::project::Operation { seq: 103, command: "sem_invariance".into(), args: json!({ "model": "y ~ a*g", "group": "g", "steps": ["configural", "system"] }) });
             // One setting at a time holds an R command that needs no line break, or a word that is no option.
             for v in ["within\"); system('calc'); c(\"", "system", "x; system(1)"] {
-                for (cmd, key) in [("panel", "model"), ("panel", "effect"), ("pgmm", "model"), ("pgmm", "effect")] {
+                for (cmd, key) in [("panel", "model"), ("panel", "effect"), ("pgmm", "model"), ("pgmm", "effect"), ("pgmm", "transformation")] {
+                    // "system" is a real choice of the transformation; "levels" is not.
+                    let v = if key == "transformation" && v == "system" { "levels" } else { v };
                     let mut args = json!({ "dependent": "y", "covariates": ["y2"], "individual": "g", "time": "y2" });
                     args[key] = json!(v);
                     p.operations.push(prism_engine::project::Operation { seq: 102, command: cmd.into(), args });
@@ -2042,7 +2054,7 @@ abc", "apply": true })).unwrap();
         assert_eq!(script.matches("# The model is left out").count(), 13, "{script}");
         assert_eq!(script.matches("m <- \"y ~ a*g\"").count(), 2, "a comment is dropped and the rest of the model kept\n{script}");
         assert!(!script.contains("plm(") && !script.contains("pgmm("), "{script}");
-        assert_eq!(script.matches("# Left out: the model or effect setting").count(), 4, "{script}");
+        assert_eq!(script.matches("# Left out: the model or effect setting").count(), 5, "{script}");
         assert_eq!(script.matches("# Left out: a step").count(), 1, "{script}");
         assert!(script.contains("Compute Variable y2 is left out") || script.contains("can't be read"), "{script}");
         assert!(script.contains("stop(\"The Select Cases condition"), "{script}");

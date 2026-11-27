@@ -997,17 +997,26 @@ fn mi_paragraph(r: &ResultBundle) -> Option<String> {
 fn sem_paragraph(r: &ResultBundle) -> Option<String> {
     if r.text("estimator") == Some("Bayes") {
         let s = &r.settings;
+        // LOOIC (with its standard error) where the run has it; earlier results have DIC and WAIC only.
+        let ics = match (r.number("fit.looic"), r.number("fit.se_loo")) {
+            (Some(l), Some(se)) => format!("DIC = {}, WAIC = {}, and LOOIC = {} (*SE* = {})", num(r.number("fit.dic")?, 2), num(r.number("fit.waic")?, 2), num(l, 2), num(se, 2)),
+            _ => format!("DIC = {}, and WAIC = {}", num(r.number("fit.dic")?, 2), num(r.number("fit.waic")?, 2)),
+        };
         let mut text = format!(
-            "A Bayesian structural equation model was estimated with blavaan's default priors (*N* = {}; {} chains of {} draws after {} of warm-up). The posterior predictive *p* was {}, DIC = {}, and WAIC = {}; the largest PSRF was {}.",
+            "A Bayesian structural equation model was estimated with blavaan's default priors (*N* = {}; {} chains of {} draws after {} of warm-up). The posterior predictive *p* was {}, {ics}; the largest PSRF was {}.",
             r.number("n")? as usize,
             s["chains"].as_u64()?,
             s["samples"].as_u64()?,
             s["burnin"].as_u64()?,
             no_leading_zero(r.number("fit.ppp")?, 3),
-            num(r.number("fit.dic")?, 2),
-            num(r.number("fit.waic")?, 2),
             num(r.number("rhat.max")?, 3)
         );
+        if let (Some(bad), Some(kt)) = (r.number("loo.k.bad"), r.number("loo.k.threshold")) {
+            if bad >= 1.0 {
+                let cases = if bad == 1.0 { "1 case".to_string() } else { format!("{} cases", bad as usize) };
+                text += &format!(" The Pareto *k* of {cases} exceeded {}, so LOOIC may be unreliable.", no_leading_zero(kt, 2));
+            }
+        }
         let count = r.number("par.count")? as usize;
         let loads: Vec<f64> = (1..=count).filter(|k| r.text(&format!("par.{k}.label")).is_some_and(|l| l.contains(" =~ "))).filter_map(|k| r.number(&format!("par.{k}.std"))).collect();
         if !loads.is_empty() {
@@ -1044,7 +1053,9 @@ fn sem_paragraph(r: &ResultBundle) -> Option<String> {
     };
     if dfv > 0.0 && r.number("fit.chisq.scaled").is_some() {
         let s = |k: &str| r.number(k).map(|v| no_leading_zero(v, 3));
-        let scaled_only = fiml || est == "WLSMV";
+        // With missing data, the FIML-corrected robust indices when they were computed (else the scaled ones).
+        let fiml_robust = fiml && est != "WLSMV" && r.number("fit.cfi.robust").is_some_and(f64::is_finite);
+        let scaled_only = (fiml && !fiml_robust) || est == "WLSMV";
         let (cfi, tli, rmsea, kind) = if scaled_only { (s("fit.cfi.scaled")?, s("fit.tli.scaled")?, s("fit.rmsea.scaled")?, "scaled") } else { (s("fit.cfi.robust")?, s("fit.tli.robust")?, s("fit.rmsea.robust")?, "robust") };
         let ci = if scaled_only { String::new() } else { format!(", 90% CI [{}, {}]", s("fit.rmsea.ci.lower.robust")?, s("fit.rmsea.ci.upper.robust")?) };
         text += &format!(
@@ -1055,6 +1066,9 @@ fn sem_paragraph(r: &ResultBundle) -> Option<String> {
             p_clause(r.number("fit.pvalue.scaled")?),
             no_leading_zero(r.number("fit.srmr")?, 3)
         );
+        if fiml_robust {
+            text += " The robust indices are the FIML-corrected ones of Zhang and Savalei (2020).";
+        }
     } else if dfv > 0.0 {
         text += &format!(
             " The χ² test {} exact fit, χ²({}) = {}, *p* {}; CFI = {}, TLI = {}, RMSEA = {}, 90% CI [{}, {}], SRMR = {}.",
@@ -1384,14 +1398,20 @@ fn lpa_paragraph(r: &ResultBundle) -> Option<String> {
 fn pgmm_paragraph(r: &ResultBundle) -> Option<String> {
     let s = &r.settings;
     let two = s["model"].as_str() != Some("onestep");
+    let system = s["transformation"].as_str() == Some("system");
     let dep = s["dependent"].as_str()?;
     let lag1 = r.number(&format!("coef.{dep}.l1.est"))?;
     let p1 = r.number(&format!("coef.{dep}.l1.p"))?;
+    let obs = match (system, r.number("n.differenced"), r.number("n.levels")) {
+        (true, Some(d), Some(l)) => format!("{} observations, {} differenced and {} in levels,", r.number("n")? as usize, d as usize, l as usize),
+        _ => format!("{} observations", r.number("n")? as usize),
+    };
     let mut text = format!(
-        "A dynamic panel model of {} was estimated by Arellano and Bond's {}-step difference GMM ({} observations from {} individuals, {} instruments{}). The lagged outcome had a coefficient of {}, *p* {}.",
+        "A dynamic panel model of {} was estimated by {} {}-step {} GMM ({obs} from {} individuals, {} instruments{}). The lagged outcome had a coefficient of {}, *p* {}.",
         r.text("y.label")?,
+        if system { "Blundell and Bond's" } else { "Arellano and Bond's" },
         if two { "two" } else { "one" },
-        r.number("n")? as usize,
+        if system { "system" } else { "difference" },
         r.number("individuals")? as usize,
         r.number("instruments")? as usize,
         if s["robust"].as_bool() != Some(false) { if two { "; Windmeijer-corrected standard errors" } else { "; robust standard errors" } } else { "" },

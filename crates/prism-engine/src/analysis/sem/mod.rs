@@ -9,6 +9,7 @@ pub mod boot;
 pub mod diagram;
 pub mod estimate;
 pub mod invariance;
+pub mod loo;
 pub mod mcmc;
 pub mod model;
 pub mod ordinal;
@@ -30,7 +31,14 @@ use crate::model::Dataset;
 use crate::result::{Diagnostic, DiagnosticState, ResultBundle, Table};
 
 pub const SEM: &str = "sem.model";
-pub const METHOD_VERSION: u32 = 1;
+/// 2 (both since 0.2.2, the last release with 1): Bayesian runs thin their draws within each chain (for LOOIC's
+/// relative efficiencies), which changes DIC, WAIC and PPP when more than 8000 draws are kept and a chain's length is
+/// not a multiple of the thinning step; and with fixed observed predictors, the robust (MLM, MLR) scaling and the
+/// Satorra-Bentler standard errors leave the predictors' own moments out, as lavaan.
+pub const METHOD_VERSION: u32 = 2;
+
+/// The method note's sentence on the fit indices of a robust fit with missing data.
+const ROBUST_FIML_NOTE: &str = " Scaled CFI, TLI and RMSEA use the scaled χ²; robust CFI, TLI and RMSEA (with a 90% interval) are the FIML-corrected ones of Zhang and Savalei (2020), as lavaan computes them: the complete-data χ² of the estimates against the EM (unrestricted) moments, corrected by its own scaling factor.";
 
 fn default_level() -> f64 {
     0.95
@@ -613,6 +621,7 @@ fn core_ordinal(pr: &Prepared, smp: &ordinal::Sample) -> std::result::Result<Cor
             rmsea_robust: f64::NAN,
             rmsea_robust_lo: f64::NAN,
             rmsea_robust_hi: f64::NAN,
+            rmsea_robust_p: f64::NAN,
         }),
     };
     Ok(Core { model, fit: d.fit, v: d.v, scaling: Some(1.0 / d.a), m })
@@ -714,6 +723,8 @@ struct Scaled {
     rmsea_robust: f64,
     rmsea_robust_lo: f64,
     rmsea_robust_hi: f64,
+    /// p of the robust RMSEA against .05.
+    rmsea_robust_p: f64,
 }
 
 fn cfi_of(x2: f64, df: f64, x2b: f64, dfb: f64) -> f64 {
@@ -797,7 +808,20 @@ fn measures(pr: &Prepared, th: &[f64], f: f64, scaling: Option<f64>, estimator: 
             let (_, base_c) = uncertainty(&base, blocks, h1, &bf, estimator, fiml, info)?;
             let base_c = base_c?;
             let (t, tb) = (chisq / c, base_chisq / base_c);
-            let rr = |lambda: f64| (c * lambda / (n * df)).max(0.0).sqrt() * g.sqrt();
+            // The robust indices (Brosseau-Liard and Savalei) correct the χ² by its scaling factor. With missing data,
+            // as lavaan, they use the FIML-corrected χ² and scaling factors of Zhang and Savalei instead (NaN, and not
+            // reported, if those can't be computed).
+            let (x3, c3, xb3, cb3) = if fiml {
+                match robust::fiml_corrected(model, blocks, h1, th, &base, &bf.theta, df, base_df) {
+                    Some(fc) => (fc.chisq, fc.c, fc.base_chisq, fc.base_c),
+                    None => (f64::NAN, f64::NAN, f64::NAN, f64::NAN),
+                }
+            } else {
+                (chisq, c, base_chisq, base_c)
+            };
+            let t3 = x3 / c3;
+            let rr = |lambda: f64| (c3 * lambda / (n * df)).max(0.0).sqrt() * g.sqrt();
+            let finite = t3.is_finite();
             Some(Scaled {
                 c,
                 chisq: t,
@@ -807,11 +831,12 @@ fn measures(pr: &Prepared, th: &[f64], f: f64, scaling: Option<f64>, estimator: 
                 cfi: cfi_of(t, df, tb, base_df),
                 tli: tli_of(t, df, tb, base_df),
                 rmsea: rm((t - df).max(0.0)),
-                cfi_robust: cfi_of(chisq, c * df, base_chisq, base_c * base_df),
-                tli_robust: 1.0 - (chisq - c * df) * base_df / ((base_chisq - base_c * base_df) * df),
-                rmsea_robust: ((chisq / n) / df - c / n).max(0.0).sqrt() * g.sqrt(),
-                rmsea_robust_lo: rr(estimate::ncp_for(t, df, 0.95)),
-                rmsea_robust_hi: rr(estimate::ncp_for(t, df, 0.05)),
+                cfi_robust: if finite && xb3.is_finite() { cfi_of(x3, c3 * df, xb3, cb3 * base_df) } else { f64::NAN },
+                tli_robust: 1.0 - (x3 - c3 * df) * base_df / ((xb3 - cb3 * base_df) * df),
+                rmsea_robust: if finite { ((x3 / n) / df - c3 / n).max(0.0).sqrt() * g.sqrt() } else { f64::NAN },
+                rmsea_robust_lo: if finite { rr(estimate::ncp_for(t3, df, 0.95)) } else { f64::NAN },
+                rmsea_robust_hi: if finite { rr(estimate::ncp_for(t3, df, 0.05)) } else { f64::NAN },
+                rmsea_robust_p: if finite { 1.0 - estimate::pnchisq(t3, df, n * df * 0.05f64.powi(2) / (c3 * g)) } else { f64::NAN },
             })
         }
         _ => None,
@@ -928,7 +953,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         (Estimator::Ml, _) => "",
         (Estimator::Wlsmv, _) => " Scaled CFI, TLI and RMSEA use the scaled-and-shifted χ²; RMSEA uses N − 1 and SRMR the correlation residuals, as lavaan.",
         (_, false) => " Scaled indices use the scaled χ²; robust CFI, TLI and RMSEA are those of Brosseau-Liard and Savalei.",
-        (_, true) => " Scaled CFI, TLI and RMSEA use the scaled χ²; the FIML-corrected robust indices are not computed.",
+        (_, true) => ROBUST_FIML_NOTE,
     };
     let note = format!(
         "Covariance-based structural equation model estimated by {estimation}, with lavaan's defaults ({}{}{}); z tests and {lv} Wald intervals. Completely standardized estimates (std.all) have delta-method standard errors. Fit: the χ² test and CFI, TLI, RMSEA (with a 90% interval), and SRMR (Bentler).{robust_note} Computed by PrismStatistics.",
@@ -959,6 +984,9 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         }
     };
     let (fit, v, model, m) = (c.fit, c.v, c.model, c.m);
+    if pr.fiml && m.scaled.as_ref().is_some_and(|sc| !(sc.cfi_robust.is_finite() && sc.rmsea_robust.is_finite())) {
+        b.method_note = b.method_note.replace(ROBUST_FIML_NOTE, " Scaled CFI, TLI and RMSEA use the scaled χ²; the FIML-corrected robust indices of Zhang and Savalei (2020) could not be computed for this model.");
+    }
     let th = fit.theta.clone();
     let multi = model.groups > 1;
     let glabel = |g: usize| pr.group_labels.get(g).cloned().unwrap_or_default();
@@ -1108,7 +1136,8 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         set(&mut b, k, val);
     }
     if let Some(sc) = &m.scaled {
-        let robust_ok = !pr.fiml;
+        // With missing data, the FIML-corrected robust indices when they could be computed.
+        let robust_ok = !pr.fiml || sc.cfi_robust.is_finite() && sc.rmsea_robust.is_finite();
         for (k, val) in [
             ("fit.chisq.scaled", sc.chisq),
             ("fit.chisq.scaling.factor", sc.c),
@@ -1123,6 +1152,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
             ("fit.rmsea.robust", sc.rmsea_robust),
             ("fit.rmsea.ci.lower.robust", sc.rmsea_robust_lo),
             ("fit.rmsea.ci.upper.robust", sc.rmsea_robust_hi),
+            ("fit.rmsea.pvalue.robust", sc.rmsea_robust_p),
         ] {
             if robust_ok || !k.ends_with(".robust") {
                 set(&mut b, k, val);
@@ -1158,10 +1188,13 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
             fit_rows.push(vec![text("Scaled CFI"), text(small(sc.cfi))]);
             fit_rows.push(vec![text("Scaled TLI"), text(small(sc.tli))]);
             fit_rows.push(vec![text("Scaled RMSEA"), text(small(sc.rmsea))]);
-        } else {
+        }
+        // The robust indices (with missing data the FIML-corrected ones, beside the scaled ones).
+        if pr.ordinal.is_none() && sc.cfi_robust.is_finite() && sc.rmsea_robust.is_finite() {
             fit_rows.push(vec![text("Robust CFI"), text(small(sc.cfi_robust))]);
             fit_rows.push(vec![text("Robust TLI"), text(small(sc.tli_robust))]);
             fit_rows.push(vec![text("Robust RMSEA [90% CI]"), text(format!("{} [{}, {}]", small(sc.rmsea_robust), small(sc.rmsea_robust_lo), small(sc.rmsea_robust_hi)))]);
+            fit_rows.push(vec![text("p (robust RMSEA ≤ .05)"), common::p(sc.rmsea_robust_p)]);
         }
     }
     fit_rows.push(vec![text("Free parameters"), count(model.nfree)]);

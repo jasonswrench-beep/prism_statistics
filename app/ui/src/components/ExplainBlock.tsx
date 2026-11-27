@@ -35,7 +35,7 @@ export function ExplainBlock({ item }: { item: OutputItem }) {
       </button>
       {open && e && (
         <div className="explainbody" id={id}>
-          {item.stale && <p className="warnline">This result is out of date: the data changed after it was run, so read it after running it again.</p>}
+          {item.stale && <p className="warnline">This result is out of date: the data, or how PrismStatistics computes it, changed after it was run, so read it after running it again.</p>}
           {asks && (
             <>
               <h4>What this analysis asks</h4>

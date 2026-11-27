@@ -1,0 +1,11 @@
+[
+{"file":"statfile","variable":"id","dta_values":true,"dta_value_labels":true,"dta_label":true,"xlsx_values":true},
+{"file":"statfile","variable":"sex","dta_values":true,"dta_value_labels":true,"dta_label":true,"xlsx_values":true},
+{"file":"statfile","variable":"age","dta_values":true,"dta_value_labels":true,"dta_label":true,"xlsx_values":true},
+{"file":"statfile","variable":"score","dta_values":true,"dta_value_labels":true,"dta_label":true,"xlsx_values":true},
+{"file":"statfile","variable":"name","dta_values":true,"dta_value_labels":true,"dta_label":true,"xlsx_values":true},
+{"file":"statfile","variable":"visit","dta_values":true,"dta_value_labels":true,"dta_label":true,"xlsx_values":true},
+{"file":"dates","variable":"d","dta_values":true,"dta_value_labels":true,"dta_label":true,"xlsx_values":true},
+{"file":"dates","variable":"t","dta_values":true,"dta_value_labels":true,"dta_label":true,"xlsx_values":true},
+{"file":"dates","variable":"h","dta_values":true,"dta_value_labels":true,"dta_label":true,"xlsx_values":true}
+]

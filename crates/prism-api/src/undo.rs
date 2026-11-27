@@ -59,7 +59,7 @@ pub(crate) fn label(command: &str) -> Option<&'static str> {
 
 /// Commands that replace the project, so the undo lists start again.
 pub(crate) fn opens(command: &str) -> bool {
-    matches!(command, "open_file" | "open_bytes" | "open_text" | "open_google_sheet" | "open_project" | "open_example" | "create_design" | "recover")
+    matches!(command, "open_file" | "open_bytes" | "open_text" | "open_google_sheet" | "open_project" | "open_for_review" | "open_example" | "create_design" | "recover")
 }
 
 fn seqs(p: &Project) -> Vec<u32> {
@@ -97,6 +97,7 @@ impl Session {
         // Other data or another project: its results are checked afresh, never against answers kept for these.
         if opens(command) {
             self.forget_checks();
+            self.review = None;
         }
         let before = label(command).and_then(|_| self.project.clone());
         let edits = self.edits;

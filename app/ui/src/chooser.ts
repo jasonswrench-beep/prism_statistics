@@ -9,6 +9,10 @@ import type { Measure } from './types';
 
 export type Args = Record<string, unknown>;
 
+/** The version of the questions and endings below. Goes up whenever a question, an answer or an ending changes, and is
+ * kept in the process record with the answers given (GUIDE-01). */
+export const RULES_VERSION = '1';
+
 export interface Answer {
   label: string;
   hint?: string;

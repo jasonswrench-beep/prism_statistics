@@ -1,5 +1,5 @@
 {
-  "_made_with": "R version 4.6.1 (2026-06-24 ucrt), blavaan 0.6.1",
+  "_made_with": "R version 4.6.1 (2026-06-24 ucrt), blavaan 0.6.1, loo 2.10.1",
   "bcfa.visual=~x2.mean": 0.57430522766934899,
   "bcfa.visual=~x2.sd": 0.11717770803097932,
   "bcfa.visual=~x2.lower": 0.3595926951502279,
@@ -90,6 +90,8 @@
   "bcfa.fit.waic": 7521.7359272911144,
   "bcfa.fit.p_waic": 24.126494475564773,
   "bcfa.fit.looic": 7521.798295051336,
+  "bcfa.fit.p_loo": 24.157678355678357,
+  "bcfa.fit.se_loo": 86.045093615730764,
   "bcfa.fit.npar": 21,
   "bpath.x4~x1.mean": 0.35856615235470934,
   "bpath.x4~x1.sd": 0.05604454755207558,
@@ -121,5 +123,7 @@
   "bpath.fit.waic": 1719.9031986716873,
   "bpath.fit.p_waic": 7.3750781776667527,
   "bpath.fit.looic": 1719.9210982164757,
+  "bpath.fit.p_loo": 7.3840279500606707,
+  "bpath.fit.se_loo": 39.990973974392951,
   "bpath.fit.npar": 6
 }

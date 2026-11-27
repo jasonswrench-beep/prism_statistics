@@ -104,15 +104,15 @@ fn bayes_compare(b: &ResultBundle, prefix: &str) -> usize {
         let want = want.as_f64().unwrap();
         if let Some(m) = rest.strip_prefix("fit.") {
             let got = b.number(&format!("fit.{m}")).or_else(|| b.number(m));
+            // The information criteria and their effective parameters within both programs' Monte Carlo error; the
+            // SE of LOOIC is a spread over cases, which moves far less with the draws than LOOIC itself.
             let tol = match m {
                 "ppp" => 0.1,
                 "dic" | "waic" | "looic" => 3.0,
-                "p_dic" | "p_waic" => 2.0,
+                "p_dic" | "p_waic" | "p_loo" => 2.0,
+                "se_loo" => 1.0,
                 _ => 0.0,
             };
-            if m == "looic" {
-                continue;
-            }
             match got {
                 Some(g) if (g - want).abs() <= tol => {}
                 other => failures.push(format!("{key}: got {other:?}, blavaan gives {want}")),
@@ -149,6 +149,17 @@ fn bayesian_sem() {
         assert!(b.number("rhat.max").unwrap() < 1.02);
         b
     };
-    assert!(bayes_compare(&run("visual =~ x1 + x2 + x3\ntextual =~ x4 + x5 + x6\nspeed =~ x7 + x8 + x9"), "bcfa") > 80);
-    assert!(bayes_compare(&run("x4 ~ x1 + x2\nx9 ~ x4 + x1"), "bpath") >= 30);
+    let cfa = run("visual =~ x1 + x2 + x3\ntextual =~ x4 + x5 + x6\nspeed =~ x7 + x8 + x9");
+    assert!(bayes_compare(&cfa, "bcfa") > 80);
+    let path = run("x4 ~ x1 + x2\nx9 ~ x4 + x1");
+    assert!(bayes_compare(&path, "bpath") >= 30);
+    for b in [&cfa, &path] {
+        // With 301 cases no case is influential enough for a large Pareto k, and LOOIC sits next to WAIC (as in
+        // blavaan, where they differ by less than 0.1 here).
+        assert_eq!(b.number("loo.k.bad"), Some(0.0));
+        assert!(b.diagnostics.iter().any(|d| d.id == "pareto_k" && d.state == prism_engine::result::DiagnosticState::NoConcernDetected));
+        assert!((b.number("fit.looic").unwrap() - b.number("fit.waic").unwrap()).abs() < 0.5);
+        let text = paragraph(b).unwrap();
+        assert!(text.contains(&format!("and LOOIC = {} (*SE* = {})", prism_engine::apa::num(b.number("fit.looic").unwrap(), 2), prism_engine::apa::num(b.number("fit.se_loo").unwrap(), 2))), "{text}");
+    }
 }

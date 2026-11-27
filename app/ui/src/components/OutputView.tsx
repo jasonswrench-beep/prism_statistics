@@ -56,7 +56,7 @@ export function focusResult(items: OutputItem[]): void {
   focusNext = items[0]?.id ?? null;
 }
 
-export function OutputView({ items, onCopied, onChanged, onExport, onEdit, aiReady }: { items: OutputItem[]; onCopied: (msg: string) => void; onChanged: () => void; onExport: (format: 'docx' | 'html' | 'pdf' | 'r') => void; onEdit?: (item: OutputItem) => void; aiReady: boolean }) {
+export function OutputView({ items, onCopied, onChanged, onExport, onEdit, aiReady, hidden, onRecord }: { items: OutputItem[]; onCopied: (msg: string) => void; onChanged: () => void; onExport: (format: 'docx' | 'html' | 'pdf' | 'r') => void; onEdit?: (item: OutputItem) => void; aiReady: boolean; hidden?: Set<number>; onRecord?: () => void }) {
   const [current, setCurrent] = useState<number | null>(null);
   useEffect(() => {
     if (focusNext === null) return;
@@ -238,7 +238,7 @@ export function OutputView({ items, onCopied, onChanged, onExport, onEdit, aiRea
                   </span>
                 )}
               </div>
-              {it.stale && <div className="rmeta" style={{ color: 'var(--warn-ink)' }}>The data changed after this result was run (for example a new missing-value code), so these numbers may no longer match. Run it again to update.</div>}
+              {it.stale && <div className="rmeta" style={{ color: 'var(--warn-ink)' }}>Running this analysis again now gives different numbers: the data changed after it was run (for example a new missing-value code), or a newer version of PrismStatistics computes it differently (the changelog says which). Run it again to update.</div>}
               <div className="rmeta">
                 {b.method_id === 'power' ? 'Planning: no data used.' : `${b.cases.analyzed} of ${b.cases.total} cases analyzed`}
                 {excluded > 0 && <> · excluded: {b.cases.excluded.map((e) => `${e.reason} (${e.count})`).join(', ')}</>}
@@ -319,7 +319,23 @@ export function OutputView({ items, onCopied, onChanged, onExport, onEdit, aiRea
                   </>
                 )}
                 <ExplainBlock item={it} />
-                {it.paragraph && (
+                {it.paragraph && hidden?.has(it.id) && (
+                  <div className="gen" style={{ marginTop: 16 }}>
+                    <div className="tag">
+                      <Icon name="text" />
+                      Template text · hidden until you write your own
+                    </div>
+                    <p style={{ margin: 0 }}>
+                      Write your interpretation of this result on the Record screen first; the template paragraph appears here once you have.{' '}
+                      {onRecord && (
+                        <button type="button" className="linkbtn" onClick={onRecord}>
+                          Go to the Record screen
+                        </button>
+                      )}
+                    </p>
+                  </div>
+                )}
+                {it.paragraph && !hidden?.has(it.id) && (
                   <div className="gen" style={{ marginTop: 16 }}>
                     <div className="tag">
                       <Icon name="text" />

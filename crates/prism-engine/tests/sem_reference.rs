@@ -65,12 +65,13 @@ fn compare(b: &ResultBundle, prefix: &str, tol_est: f64, tol_se: f64) -> usize {
     let mut checked = 0;
     let mut failures: Vec<String> = Vec::new();
     let mut worst: Vec<(f64, String)> = Vec::new();
-    // With missing data lavaan's robust CFI, TLI and RMSEA are the FIML-corrected ones of Zhang and Savalei (2020),
-    // which PrismStatistics does not compute.
+    // With missing data lavaan's robust CFI, TLI and RMSEA are the FIML-corrected ones of Zhang and Savalei (2020).
+    // PrismStatistics computes them for robust (MLR) fits; for plain ML with missing data lavaan reports a variant of
+    // them as well (its "V6"), which PrismStatistics does not.
     // With ordinal data, lavaan's robust indices are the catML ones of Savalei (2021), which are not computed either;
     // its scale parameters (~*~) are fixed at 1 and its intercepts and means (~1) at 0 in the delta parameterization.
     let skip = |k: &str| {
-        (prefix.starts_with("fiml") && k.ends_with(".robust"))
+        (prefix == "fiml" && k.ends_with(".robust"))
             || (prefix == "ord" && (k.ends_with(".robust") || k.contains("~*~") || k.contains("~1.") || k.contains(".polychoric.") || k.contains(".gamma.") || k.ends_with("fit.shift")))
     };
     for (key, want) in r.iter().filter(|(k, _)| k.starts_with(&format!("{prefix}.")) && !skip(k)) {
@@ -185,6 +186,12 @@ fn robust_maximum_likelihood() {
     let pd = data("poldem.csv");
     let b = fit(&pd, serde_json::json!({ "model": PD, "estimator": "mlr" }));
     assert!(compare(&b, "pdmlr", 1e-5, 1e-5) > 100);
+    // Observed predictors fixed at their sample moments: their own moments drop out of the scaling, as in lavaan.
+    let path = "x4 ~ a*x1 + x2\nx9 ~ b*x4 + c*x1\nx5 ~ x2\nab := a*b";
+    let b = fit(&hs, serde_json::json!({ "model": path, "estimator": "mlr" }));
+    assert!(compare(&b, "pathmlr", 1e-6, 1e-5) > 40);
+    let b = fit(&hs, serde_json::json!({ "model": path, "estimator": "mlm" }));
+    assert!(compare(&b, "pathmlm", 1e-6, 1e-5) > 40);
 }
 
 #[test]
@@ -199,6 +206,42 @@ fn full_information_maximum_likelihood() {
     assert!(paragraph(&b).unwrap().starts_with("A confirmatory factor analysis was estimated by full-information maximum likelihood"));
     let b = fit(&hm, serde_json::json!({ "model": HS, "missing": "fiml", "estimator": "mlr" }));
     assert!(compare(&b, "fimlr", 1e-5, 1e-5) > 100);
+}
+
+/// The FIML-corrected robust CFI, TLI and RMSEA (Zhang and Savalei 2020) of robust fits with missing data, against
+/// lavaan's cfi.robust, tli.robust, rmsea.robust, its interval and p value: a CFA (also across two groups), a path model
+/// with observed predictors, and the political democracy model with values missing.
+#[test]
+fn fiml_corrected_robust_indices() {
+    let hm = data("holzinger_missing.csv");
+    let robust = ["cfi.robust", "tli.robust", "rmsea.robust", "rmsea.ci.lower.robust", "rmsea.ci.upper.robust", "rmsea.pvalue.robust"];
+    let check = |b: &ResultBundle, prefix: &str| {
+        let r = r();
+        for k in robust {
+            let (got, want) = (b.number(&format!("fit.{k}")).unwrap_or_else(|| panic!("{prefix}: no fit.{k}")), r[&format!("{prefix}.fit.{k}")].as_f64().unwrap());
+            let err = (got - want).abs() / want.abs().max(1.0);
+            eprintln!("{prefix}.{k}: {got} vs lavaan {want} (relative error {err:e})");
+            assert!(err < 1e-6, "{prefix}.{k}: got {got}, lavaan gives {want} (relative error {err:e})");
+        }
+    };
+    let b = fit(&hm, serde_json::json!({ "model": HS, "missing": "fiml", "estimator": "mlr" }));
+    check(&b, "fimlr");
+    let text = paragraph(&b).unwrap();
+    assert!(text.contains("robust CFI = .936") && text.contains("robust RMSEA = .089, 90% CI [.065, .114]") && text.contains("FIML-corrected ones of Zhang and Savalei"), "{text}");
+    let fit_table = b.tables.iter().find(|t| t.id == "fit").unwrap();
+    let rows: Vec<String> = fit_table.rows.iter().map(|r| format!("{:?}", r[0])).collect();
+    assert!(["Scaled CFI", "Robust CFI", "Robust RMSEA [90% CI]", "p (robust RMSEA ≤ .05)"].iter().all(|l| rows.iter().any(|r| r.contains(l))), "{rows:?}");
+    assert!(b.method_note.contains("FIML-corrected ones of Zhang and Savalei") && !b.method_note.contains("not computed"), "{}", b.method_note);
+    let b = fit(&hm, serde_json::json!({ "model": HS, "missing": "fiml", "estimator": "mlr", "group": "school" }));
+    check(&b, "fimlrmg");
+    assert!(compare(&b, "fimlrmg", 1e-5, 1e-5) > 150);
+    let b = fit(&hm, serde_json::json!({ "model": "x4 ~ a*x2 + x3\nx9 ~ b*x4 + x3\nx5 ~ x2\nab := a*b", "missing": "fiml", "estimator": "mlr" }));
+    check(&b, "fimlrpath");
+    assert!(compare(&b, "fimlrpath", 1e-5, 1e-5) > 30);
+    let pm = data("poldem_missing.csv");
+    let b = fit(&pm, serde_json::json!({ "model": PD, "missing": "fiml", "estimator": "mlr" }));
+    check(&b, "pdfimlr");
+    assert!(compare(&b, "pdfimlr", 1e-5, 1e-5) > 100);
 }
 
 #[test]
@@ -267,6 +310,42 @@ fn measurement_invariance() {
         if k > 0 {
             close(b.number(&format!("{key}.dchisq")).unwrap(), &format!("invr.{step}.dchisq"), 2e-5);
             close(b.number(&format!("{key}.p")).unwrap(), &format!("invr.{step}.p"), 2e-5);
+        }
+    }
+}
+
+/// Measurement invariance of a model with an observed predictor (fixed at its sample moments), by ML and by MLR.
+#[test]
+fn measurement_invariance_with_a_covariate() {
+    let hs = data("holzinger.csv");
+    let model = format!("{HS}\nvisual + textual + speed ~ ageyr");
+    let run = |est: &str| sem::invariance::run(&hs, &serde_json::from_value(serde_json::json!({ "model": model, "group": "school", "estimator": est })).unwrap()).unwrap();
+    let r = r();
+    let close = |got: f64, key: &str, tol: f64| {
+        let want = r[key].as_f64().unwrap();
+        assert!((got - want).abs() / want.abs().max(1.0) <= tol, "{key}: {got} vs {want}");
+    };
+    for (est, fitp, invp) in [("ml", "mgx", "invx"), ("mlr", "mgxr", "invxr")] {
+        let b = run(est);
+        assert_eq!(b.number("steps"), Some(4.0));
+        for (k, step) in ["configural", "metric", "scalar", "strict"].iter().enumerate() {
+            let key = format!("step.{}", k + 1);
+            close(b.number(&format!("{key}.chisq")).unwrap(), &format!("{fitp}{step}.fit.chisq"), 1e-7);
+            close(b.number(&format!("{key}.df")).unwrap(), &format!("{fitp}{step}.fit.df"), 0.0);
+            if est == "ml" {
+                close(b.number(&format!("{key}.cfi")).unwrap(), &format!("{fitp}{step}.fit.cfi"), 1e-7);
+                close(b.number(&format!("{key}.rmsea")).unwrap(), &format!("{fitp}{step}.fit.rmsea"), 1e-7);
+            } else {
+                close(b.number(&format!("{key}.cfi")).unwrap(), &format!("{fitp}{step}.fit.cfi.robust"), 1e-6);
+                close(b.number(&format!("{key}.rmsea")).unwrap(), &format!("{fitp}{step}.fit.rmsea.robust"), 1e-6);
+            }
+            if k > 0 {
+                // lavTestLRT's table holds the difference to about ten digits; the scaled difference amplifies the
+                // scaling factors' 1e-6 differences as in measurement_invariance.
+                let tol = if est == "ml" { 1e-7 } else { 2e-5 };
+                close(b.number(&format!("{key}.dchisq")).unwrap(), &format!("{invp}.{step}.dchisq"), tol);
+                close(b.number(&format!("{key}.p")).unwrap(), &format!("{invp}.{step}.p"), tol);
+            }
         }
     }
 }

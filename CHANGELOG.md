@@ -8,6 +8,32 @@
 - **Updates:** an installer is fetched only from the announced version's own release page, and its signature must name that version, so an announcement can't pass off another signed file as a newer version. The same holds for Return to the previous version.
 - The URL library is updated (2.5.9) for a published advisory.
 
+### Statistics
+
+- **System GMM:** dynamic panel models can now be estimated by system GMM (Blundell and Bond) as well as difference GMM. System GMM adds the level equation, instrumented by lagged differences of the outcome, and helps when the outcome is very persistent. It gives the same estimates, robust standard errors, Sargan, autocorrelation and Wald tests as R's plm, and the R script export writes the matching call. Settings plm can't fit correctly with the level equation (three or more lags, or instruments from lag 4 on) are refused with a message.
+- **LOOIC for Bayesian SEM:** Bayesian structural equation models report LOOIC (leave-one-out cross-validation by Pareto-smoothed importance sampling) with its standard error and effective number of parameters, computed as R's loo package does for blavaan. A check flags cases whose Pareto k is too high for the leave-one-out estimate to be trusted, and the paragraph reports LOOIC beside DIC and WAIC.
+- **Robust fit indices with missing data:** with missing values and robust maximum likelihood (MLR), the robust CFI, TLI and RMSEA (with its 90% interval and p value) are the FIML-corrected ones of Zhang and Savalei (2020), matching lavaan, reported beside the scaled ones. Robust fits with complete data also report the p value of the robust RMSEA.
+
+### Converting files
+
+- **File › Convert Files** converts data files without opening them, one or many at once: any file PrismStatistics opens (.sav, .zsav, .dta, .sas7bdat, .xlsx, .csv, tab-separated, .jasp) to a project (.pstat), and a project or any of those files to .sav, .zsav, .dta, a workbook (.xlsx), .csv or tab-separated text. Each new file goes beside its original or into a chosen folder; an existing file is replaced only when you say so. After each file the dialog lists what the new format couldn't keep. The same works from a terminal: `prism convert a.sav b.dta --to pstat`.
+- **File › Export** writes the open data as .dta, as a workbook and as tab-separated text, besides .csv and .sav.
+- A .dta file keeps names (changed where the format needs it), labels, value labels on whole-number codes, dates and long text; missing-value codes become extended missing values (.a, .b, …), so they stay missing. A workbook has the data on one sheet and each variable's label, measure, value labels and missing codes on a second sheet. Both are read back by R (haven and readxl) and compared, variable by variable, with R's reading of the original .sav files.
+- A .sas7bdat file can be read but not written: its layout isn't published.
+- Awkward data are tested in every format and read back by R: no cases, empty columns, names a format can't take (str10, if), text at and past the .dta limits, extreme numbers and dates at the edges of what each format counts. A label on a missing-value code is kept in a .dta file, on the extended missing value the code became. In a workbook, a date column with a date before 1 March 1900, or a span column with a negative span, is written whole as text, so it doesn't read as a mix of dates and serial numbers. The notes say when the last cases are blank, since workbook readers leave such rows out.
+
+### Process record
+
+- **The Record screen** keeps a process record: the student's research question, why each analysis was chosen, their review of its checks, their interpretation and a reflection, in order with what PrismStatistics did, each entry marked as the student's, the instructor's or the program's. It is saved in the project and exports as .docx, HTML or PDF with each result in place.
+- **Hide each template paragraph until its interpretation has been written** lets a student write their own interpretation before seeing the generated one. The numbers are always shown.
+- **File › Open for Review** opens a copy of a submitted project: the instructor's comments are marked as theirs, saving over the submitted file is refused, and **Check the numbers** runs every analysis again and says, result by result, whether it gives the same numbers.
+- Opening an analysis from **Help me choose** adds the questions asked, the answers given and the version of its rules to the record.
+
+### Help
+
+- **Switching from another program**: short guides for people coming from a menu-driven program (.sav files), a command-driven program (.dta files), R and R Commander, JASP or jamovi, and PSPP.
+- **Defaults compared**: the settings to match when a number should agree with another program's, with R's defaults beside PrismStatistics's.
+
 ### Dates
 
 - **Dates from .sav, .dta, .sas7bdat and .xlsx files are date variables** (Date, Date and time, or Time under Type in Variable View); they used to arrive as text. They sort in order, can be subtracted, grouped and charted, and are shown as 2026-01-05, 2026-01-05T14:30:00 and 14:30:00 (a space does for the T when typing, and the seconds can be left out). Checked against R's own dates and haven's reading of the same files, before 1970 and before 1900 included.
@@ -29,6 +55,10 @@
 
 ### Fixes
 
+- A number in a project now always reads back exactly as saved. Before, a few numbers with many digits could read back different in the last digit.
+- A span of time in a .dta file written by PrismStatistics now opens as a span of time, not a date and time in 1960.
+- **Structural equation models with observed predictors and a robust estimator:** with MLM or MLR and observed predictors (fixed at their sample values, the default), the scaled χ² and its scaling factor, the scaled and robust CFI, TLI and RMSEA, and the scaled χ² difference tests of measurement invariance were wrong in every version since 0.1.0, often by a large amount, and MLM standard errors were slightly off. They now match lavaan. Models without observed predictors, and plain maximum likelihood, were not affected. Saved results of the affected models show as out of date; run them again to update them.
+- A result is marked out of date when running it again gives different numbers, also after an update that computes an analysis differently. A statistic a newer version only adds no longer marks a saved result out of date.
 - **Text files:** versions 0.2.0 to 0.2.2 left out a case whose every cell was empty (a row of nothing but delimiters), counting it as a blank row, and said nothing about an empty line. A case with every cell empty is kept again, and empty lines between rows are counted in the message. Open the original file again if it may hold such cases.
 - `prism ttest` says again how many cases were excluded, once; 0.2.0 to 0.2.2 left the sentence out.
 - A dialog that starts in one of its own fields (such as Compute Variable) gives the focus back when it closes, and one opened from the menu bar gives it back to that menu. Clicking an empty part of a dialog no longer sends the focus to its first control at the next change.

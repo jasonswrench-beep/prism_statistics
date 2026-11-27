@@ -19,7 +19,7 @@ dump <- function(p, fit) {
     put(paste0(k, ".lower"), quantile(x, 0.025)); put(paste0(k, ".upper"), quantile(x, 0.975))
   }
   fm <- lavaan::fitMeasures(fit)
-  for (m in c("ppp", "dic", "p_dic", "waic", "p_waic", "looic", "npar")) put(paste0(p, ".fit.", m), fm[[m]])
+  for (m in c("ppp", "dic", "p_dic", "waic", "p_waic", "looic", "p_loo", "se_loo", "npar")) put(paste0(p, ".fit.", m), fm[[m]])
 }
 # blavaan inspects its call, so it is called directly rather than through a wrapper.
 dump("bcfa", bcfa("visual =~ x1 + x2 + x3
@@ -28,4 +28,4 @@ speed =~ x7 + x8 + x9", hs, seed = 1, n.chains = 3, burnin = 1000, sample = 5000
 dump("bpath", bsem("x4 ~ x1 + x2
 x9 ~ x4 + x1", hs, seed = 1, n.chains = 3, burnin = 1000, sample = 5000, bcontrol = list(cores = 1)))
 lines <- sprintf('  "%s": %s', names(v), sprintf("%.17g", unlist(v)))
-writeLines(c("{", paste0('  "_made_with": "', R.version.string, ", blavaan ", packageVersion("blavaan"), '",'), paste(lines, collapse = ",\n"), "}"), "bayes_sem_reference.json")
+writeLines(c("{", paste0('  "_made_with": "', R.version.string, ", blavaan ", packageVersion("blavaan"), ", loo ", packageVersion("loo"), '",'), paste(lines, collapse = ",\n"), "}"), "bayes_sem_reference.json")

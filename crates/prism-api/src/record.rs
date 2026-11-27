@@ -1,0 +1,319 @@
+//! The process record (TEACH-02 to TEACH-04, GUIDE-01): what a student wrote about their work, kept in order with what
+//! PrismStatistics did, and an instructor's review of a submitted project.
+//!
+//! Each entry is an operation in the project's record (PSTAT-1 section 6, PrismStatistics's own) with the command `note`:
+//! `{ "kind", "text", "by", "at", "result"? , "revised"? }`. `by` is `student`, `instructor` or `program`, so what a
+//! person wrote is never confused with what the program did. The program writes one kind itself: `guidance`, the
+//! answers given in Help me choose and the version of its rules. Notes are not data changes: scripts, the R export and
+//! Run again leave them out, and Undo doesn't remove them (they are edited or deleted in the record).
+//!
+//! The setting "hide generated paragraphs until the student has written an interpretation" is the operation
+//! `record_settings` (the last one counts).
+//!
+//! The record captures the work done in the project. It does not show how a student reasoned, and it does not prove who
+//! did the work.
+
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+use crate::{parse, Session};
+
+pub(crate) const KINDS: [&str; 7] = ["question", "reason", "diagnostics", "interpretation", "reflection", "comment", "guidance"];
+
+/// Commands that write a note or a setting: in the record but not data changes.
+pub(crate) fn is_note(command: &str) -> bool {
+    matches!(command, "note" | "record_settings")
+}
+
+#[derive(Deserialize)]
+struct Add {
+    kind: String,
+    #[serde(default)]
+    text: String,
+    #[serde(default)]
+    by: Option<String>,
+    #[serde(default)]
+    at: Option<String>,
+    #[serde(default)]
+    result: Option<u32>,
+    /// Help me choose: each question and the answer given, the rules' version, and the analysis it ended at.
+    #[serde(default)]
+    answers: Option<Value>,
+    #[serde(default)]
+    rules: Option<String>,
+    #[serde(default)]
+    ending: Option<String>,
+}
+
+impl Session {
+    pub(crate) fn record_command(&mut self, command: &str, args: Value) -> Result<Value, String> {
+        match command {
+            "record_get" => self.record_view(),
+            "record_add" => {
+                let a: Add = parse(args)?;
+                if !KINDS.contains(&a.kind.as_str()) {
+                    return Err(format!("A record entry is one of: {}.", KINDS.join(", ")));
+                }
+                let by = a.by.clone().unwrap_or_else(|| if a.kind == "comment" { "instructor".into() } else { "student".into() });
+                if !matches!(by.as_str(), "student" | "instructor" | "program") {
+                    return Err("An entry is written by the student, the instructor or the program.".into());
+                }
+                // Only the program writes guidance, and only guidance is the program's.
+                if (a.kind == "guidance") != (by == "program") {
+                    return Err("Help me choose writes its own entries.".into());
+                }
+                if a.kind != "guidance" && a.text.trim().is_empty() {
+                    return Err("Write something first.".into());
+                }
+                if let Some(id) = a.result {
+                    if !self.project()?.results.iter().any(|r| r.id == id) {
+                        return Err("That result is no longer in the output.".into());
+                    }
+                }
+                let mut entry = json!({ "kind": a.kind, "text": a.text.trim(), "by": by });
+                if let Some(at) = a.at {
+                    entry["at"] = json!(at);
+                }
+                if let Some(id) = a.result {
+                    entry["result"] = json!(id);
+                }
+                if a.kind == "guidance" {
+                    entry["answers"] = a.answers.unwrap_or(Value::Array(Vec::new()));
+                    entry["rules"] = json!(a.rules.unwrap_or_default());
+                    entry["ending"] = json!(a.ending.unwrap_or_default());
+                }
+                let seq = self.record("note", entry)?;
+                Ok(json!({ "seq": seq, "record": self.record_view()? }))
+            }
+            "record_edit" | "record_delete" => {
+                #[derive(Deserialize)]
+                struct A {
+                    seq: u32,
+                    #[serde(default)]
+                    text: String,
+                    #[serde(default)]
+                    at: Option<String>,
+                    #[serde(default)]
+                    by: Option<String>,
+                }
+                let a: A = parse(args)?;
+                let p = self.project_mut()?;
+                let at = p.operations.iter().position(|o| o.seq == a.seq && o.command == "note").ok_or("That entry is no longer in the record.")?;
+                let op = &mut p.operations[at];
+                // A person changes only their own entries: the program's are fixed, and an instructor's comment isn't
+                // the student's to edit.
+                let owner = op.args["by"].as_str().unwrap_or("student").to_string();
+                let who = a.by.unwrap_or_else(|| "student".into());
+                if owner == "program" || owner != who {
+                    return Err(if owner == "program" { "PrismStatistics's own entries can't be changed.".into() } else { format!("Only the {owner} can change this entry.") });
+                }
+                if command == "record_delete" {
+                    p.operations.remove(at);
+                } else {
+                    if a.text.trim().is_empty() {
+                        return Err("Write something first, or delete the entry.".into());
+                    }
+                    op.args["text"] = json!(a.text.trim());
+                    op.args["revised"] = json!(a.at.unwrap_or_else(|| "yes".into()));
+                }
+                self.changed();
+                self.record_view()
+            }
+            "record_settings" => {
+                #[derive(Deserialize)]
+                struct A {
+                    hide_generated: bool,
+                }
+                let a: A = parse(args)?;
+                self.record("record_settings", json!({ "hide_generated": a.hide_generated }))?;
+                self.record_view()
+            }
+            "reproduce" => self.reproduce(),
+            _ => Err(format!("Unknown command \"{command}\".")),
+        }
+    }
+
+    /// The record in order: the program's steps (with the results each made) and the people's entries.
+    pub(crate) fn record_view(&self) -> Result<Value, String> {
+        let p = self.project()?;
+        let mut hide = false;
+        let mut entries = Vec::new();
+        for op in &p.operations {
+            match op.command.as_str() {
+                "record_settings" => hide = op.args["hide_generated"].as_bool().unwrap_or(false),
+                "note" => {
+                    let mut e = op.args.clone();
+                    e["seq"] = json!(op.seq);
+                    if let Some(id) = op.args["result"].as_u64() {
+                        e["result_title"] = json!(p.results.iter().find(|r| u64::from(r.id) == id).map(|r| r.bundle.title.clone()));
+                    }
+                    entries.push(e);
+                }
+                c => {
+                    let results: Vec<Value> = p.results.iter().filter(|r| r.operation == op.seq).map(|r| json!({ "id": r.id, "title": r.bundle.title })).collect();
+                    let what = match c {
+                        "import" => format!("Opened {}", op.args["file_name"].as_str().unwrap_or("the data")),
+                        "open_example" => "Opened example data".to_string(),
+                        _ => match crate::undo::label(c) {
+                            Some(l) => l.to_string(),
+                            None if !results.is_empty() => results[0]["title"].as_str().unwrap_or(c).to_string(),
+                            // An analysis whose result was cleared or run again (Run again records it anew).
+                            None => continue,
+                        },
+                    };
+                    entries.push(json!({ "seq": op.seq, "kind": "step", "by": "program", "text": what, "command": c, "results": results }));
+                }
+            }
+        }
+        // Which results the student has interpreted, so generated paragraphs can stay hidden until then.
+        let interpreted: Vec<u64> = entries.iter().filter(|e| e["kind"] == "interpretation" && e["by"] == "student").filter_map(|e| e["result"].as_u64()).collect();
+        Ok(json!({ "entries": entries, "hide_generated": hide, "interpreted": interpreted, "review": self.review }))
+    }
+
+    /// Runs every result's analysis again on the data as they are, and compares the new numbers with the stored ones.
+    /// A result made before the data were changed can't be compared this way, and is listed as such.
+    fn reproduce(&self) -> Result<Value, String> {
+        let p = self.project()?;
+        let stale: Vec<u32> = self.outputs().into_iter().filter(|o| o.stale).map(|o| o.id).collect();
+        let mut rows = Vec::new();
+        for r in &p.results {
+            let title = r.bundle.title.clone();
+            if stale.contains(&r.id) {
+                rows.push(json!({ "id": r.id, "title": title, "outcome": "not_compared", "detail": "The data changed after this result was made, so it can't be checked against the data as they are now." }));
+                continue;
+            }
+            let Some(op) = p.operations.iter().find(|o| o.seq == r.operation) else { continue };
+            let made = match crate::run_job(&p.dataset, &op.command, &op.args) {
+                Ok(m) => m,
+                Err(e) => {
+                    rows.push(json!({ "id": r.id, "title": title, "outcome": "failed", "detail": format!("It could not be run again: {e}") }));
+                    continue;
+                }
+            };
+            let fresh = made.iter().map(|(b, _)| b).find(|b| b.title == r.bundle.title).or_else(|| made.first().map(|(b, _)| b));
+            let (outcome, detail) = match fresh {
+                None => ("differs", "Running it again gave no result.".to_string()),
+                Some(b) if b.method_version != r.bundle.method_version => ("differs", format!("The method has changed since the result was made (method version {} then, {} in this version).", r.bundle.method_version, b.method_version)),
+                Some(b) => match first_difference(&serde_json::to_value(&r.bundle.tables).unwrap_or_default(), &serde_json::to_value(&b.tables).unwrap_or_default(), "") {
+                    None => ("same", "The same numbers.".to_string()),
+                    Some(at) => ("differs", format!("A number differs ({at}).")),
+                },
+            };
+            rows.push(json!({ "id": r.id, "title": title, "outcome": outcome, "detail": detail }));
+        }
+        Ok(json!({ "made_with": p.app_version, "checked_with": env!("CARGO_PKG_VERSION"), "results": rows }))
+    }
+}
+
+/// Where two JSON values first differ, numbers compared to about nine significant digits (a stored result went through
+/// JSON once). None when they agree.
+fn first_difference(a: &Value, b: &Value, at: &str) -> Option<String> {
+    match (a, b) {
+        (Value::Number(x), Value::Number(y)) => {
+            let (x, y) = (x.as_f64().unwrap_or(f64::NAN), y.as_f64().unwrap_or(f64::NAN));
+            let close = x == y || (x - y).abs() <= 1e-9 * x.abs().max(y.abs()).max(1.0);
+            (!close).then(|| format!("{at}: {x} then, {y} now"))
+        }
+        (Value::Array(x), Value::Array(y)) => {
+            if x.len() != y.len() {
+                return Some(format!("{at}: {} entries then, {} now", x.len(), y.len()));
+            }
+            x.iter().zip(y).enumerate().find_map(|(i, (p, q))| first_difference(p, q, &format!("{at}[{i}]")))
+        }
+        (Value::Object(x), Value::Object(y)) => x.iter().find_map(|(k, v)| first_difference(v, y.get(k).unwrap_or(&Value::Null), &if at.is_empty() { k.clone() } else { format!("{at}.{k}") })),
+        _ => (a != b).then(|| format!("{at}: \"{}\" then, \"{}\" now", a.as_str().unwrap_or(&a.to_string()), b.as_str().unwrap_or(&b.to_string()))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::Session;
+    use serde_json::json;
+
+    fn session() -> Session {
+        let mut s = Session::new();
+        s.handle("open_text", json!({ "name": "study.csv", "text": "g,y\n1,3\n1,4\n1,6\n2,5\n2,7\n2,9\n" })).unwrap();
+        s
+    }
+
+    #[test]
+    fn the_record_keeps_the_students_words_in_order_with_the_programs_steps() {
+        let mut s = session();
+        s.handle("record_add", json!({ "kind": "question", "text": "Do the groups differ?", "at": "2026-11-26T10:00" })).unwrap();
+        s.handle("record_add", json!({ "kind": "guidance", "by": "program", "answers": [{ "ask": "How many groups?", "answer": "Two" }], "rules": "1", "ending": "Independent-samples t test" })).unwrap();
+        let out = s.handle("ttest_independent", json!({ "test_variables": ["y"], "grouping_variable": "g", "groups": [1.0, 2.0] })).unwrap();
+        let id = out[0]["id"].as_u64().unwrap();
+        s.handle("record_add", json!({ "kind": "reason", "text": "Two independent groups.", "result": id })).unwrap();
+        s.handle("record_add", json!({ "kind": "interpretation", "text": "Group 2 scored higher.", "result": id })).unwrap();
+        let v = s.handle("record_get", json!({})).unwrap();
+        let kinds: Vec<&str> = v["entries"].as_array().unwrap().iter().map(|e| e["kind"].as_str().unwrap()).collect();
+        assert_eq!(kinds, ["step", "question", "guidance", "step", "reason", "interpretation"]);
+        assert_eq!(v["interpreted"], json!([id]));
+        // Only the program writes guidance, and the program's entries can't be changed.
+        assert!(s.handle("record_add", json!({ "kind": "guidance", "text": "x" })).is_err());
+        let guidance = v["entries"][2]["seq"].clone();
+        assert!(s.handle("record_edit", json!({ "seq": guidance, "text": "changed" })).is_err());
+        // An instructor's comment is the instructor's.
+        let c = s.handle("record_add", json!({ "kind": "comment", "text": "Check the variances.", "result": id })).unwrap();
+        assert!(s.handle("record_edit", json!({ "seq": c["seq"], "text": "mine now" })).unwrap_err().contains("instructor"));
+        assert!(s.handle("record_edit", json!({ "seq": c["seq"], "text": "Check the spread.", "by": "instructor" })).is_ok());
+        // Run again keeps the entries with the result's new run; scripts leave the entries out.
+        s.handle("set_cell", json!({ "row": 0, "name": "y", "value": "4" })).unwrap();
+        s.handle("rerun", json!({ "id": id })).unwrap();
+        let v = s.handle("record_get", json!({})).unwrap();
+        let new_id = s.project.as_ref().unwrap().results[0].id;
+        assert!(v["entries"].as_array().unwrap().iter().filter(|e| e["kind"] == "interpretation").all(|e| e["result"] == json!(new_id)));
+        let script = crate::script::from_history(&s).unwrap();
+        assert!(!script.contains("note") && !script.contains("Group 2 scored"), "{script}");
+        assert!(!crate::rscript::script(s.project.as_ref().unwrap()).contains("note"));
+    }
+
+    #[test]
+    fn a_record_exports_with_its_results_in_place() {
+        let mut s = session();
+        s.handle("record_add", json!({ "kind": "question", "text": "Do the groups differ?" })).unwrap();
+        s.handle("ttest_independent", json!({ "test_variables": ["y"], "grouping_variable": "g", "groups": [1.0, 2.0] })).unwrap();
+        s.handle("record_add", json!({ "kind": "reflection", "text": "Small groups." })).unwrap();
+        let out = s.handle("export", json!({ "format": "html", "record": true })).unwrap();
+        let html = String::from_utf8(base64::Engine::decode(&base64::engine::general_purpose::STANDARD, out["base64"].as_str().unwrap()).unwrap()).unwrap();
+        let (q, t, r) = (html.find("Do the groups differ?").unwrap(), html.find("PrismStatistics ran").unwrap(), html.find("Small groups.").unwrap());
+        assert!(q < t && t < r, "in order");
+        assert!(html.contains("Student, research question"));
+    }
+
+    #[test]
+    fn a_review_copy_never_replaces_the_submitted_file_and_checks_the_numbers() {
+        let mut s = session();
+        s.handle("ttest_independent", json!({ "test_variables": ["y"], "grouping_variable": "g", "groups": [1.0, 2.0] })).unwrap();
+        s.handle("record_add", json!({ "kind": "interpretation", "text": "Group 2 scored higher." })).unwrap();
+        let dir = std::env::temp_dir().join(format!("prism-review-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let submitted = dir.join("submitted.pstat");
+        s.handle("save_project", json!({ "path": submitted.to_string_lossy() })).unwrap();
+        let before = std::fs::read(&submitted).unwrap();
+
+        let mut t = Session::new();
+        let r = t.handle("open_for_review", json!({ "path": submitted.to_string_lossy() })).unwrap();
+        assert_eq!(r["state"]["review"], "submitted.pstat");
+        assert!(r["state"]["path"].is_null());
+        t.handle("record_add", json!({ "kind": "comment", "text": "Good." })).unwrap();
+        assert!(t.handle("save_project", json!({ "path": submitted.to_string_lossy() })).unwrap_err().contains("another name"));
+        t.handle("save_project", json!({ "path": dir.join("reviewed.pstat").to_string_lossy() })).unwrap();
+        assert_eq!(std::fs::read(&submitted).unwrap(), before, "the submitted file is unchanged");
+        let check = t.handle("reproduce", json!({})).unwrap();
+        assert_eq!(check["results"][0]["outcome"], "same", "{check}");
+        // Opening other work ends the review.
+        t.handle("open_text", json!({ "name": "x.csv", "text": "a\n1\n" })).unwrap();
+        assert!(t.handle("project_state", json!({})).unwrap()["review"].is_null());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_changed_number_is_found() {
+        let a = json!([{ "rows": [[{ "kind": "number", "value": 1.0 }]] }]);
+        let b = json!([{ "rows": [[{ "kind": "number", "value": 1.0 + 1e-12 }]] }]);
+        let c = json!([{ "rows": [[{ "kind": "number", "value": 1.01 }]] }]);
+        assert!(super::first_difference(&a, &b, "").is_none());
+        assert!(super::first_difference(&a, &c, "").unwrap().contains("1.01 now"));
+    }
+}

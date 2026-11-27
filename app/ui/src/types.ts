@@ -54,6 +54,8 @@ export interface ProjectState {
   /** What Edit › Undo and Redo would do now, by name, or null. */
   undo?: string | null;
   redo?: string | null;
+  /** The submitted project's file name while a copy of it is open for review (File › Open for Review). */
+  review?: string | null;
 }
 
 /** A Data View cell: a number, text, empty (null), or a user-missing code. */

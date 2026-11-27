@@ -29,7 +29,7 @@ dump <- function(p, fit, mi = character()) {
               "rmsea.ci.upper", "rmsea.pvalue", "srmr", "aic", "bic", "logl", "unrestricted.logl", "chisq.scaled",
               "chisq.scaling.factor", "pvalue.scaled", "baseline.chisq.scaled", "baseline.chisq.scaling.factor", "cfi.scaled",
               "tli.scaled", "rmsea.scaled", "cfi.robust", "tli.robust", "rmsea.robust", "rmsea.ci.lower.robust",
-              "rmsea.ci.upper.robust", "srmr_within", "srmr_between")) if (!is.null(fm[m]) && !is.na(fm[m])) put(paste0(p, ".fit.", m), fm[[m]])
+              "rmsea.ci.upper.robust", "rmsea.pvalue.robust", "srmr_within", "srmr_between")) if (!is.null(fm[m]) && !is.na(fm[m])) put(paste0(p, ".fit.", m), fm[[m]])
   r2 <- lavInspect(fit, "r2")
   if (lavInspect(fit, "nlevels") > 1) {
     for (l in 1:2) for (n in names(r2[[l]])) put(paste0(p, ".r2.", c("within", "between")[l], ":", n), r2[[l]][[n]])
@@ -97,9 +97,17 @@ dump("mlm", cfa(hsm, hs, estimator = "MLM"))
 dump("mlmu", cfa(hsm, hs, estimator = "MLM", h1.information = "unstructured"))
 dump("mlr", cfa(hsm, hs, estimator = "MLR"))
 dump("pdmlr", sem(pd, PoliticalDemocracy, estimator = "MLR"))
+# The path model with observed predictors (fixed at their sample moments) under MLR and MLM: lavaan leaves the
+# predictors' own moments out of the unrestricted model's information when it scales the test.
+pm_path <- "x4 ~ a*x1 + x2
+x9 ~ b*x4 + c*x1
+x5 ~ x2
+ab := a*b"
+dump("pathmlr", sem(pm_path, hs, estimator = "MLR"))
+dump("pathmlm", sem(pm_path, hs, estimator = "MLM"))
 
 # Full-information maximum likelihood with missing values, made by a fixed rule so the test data are the same.
-hm <- hs[, c("id", paste0("x", 1:9))]
+hm <- hs[, c("id", "school", paste0("x", 1:9))]
 i <- seq_len(nrow(hm))
 hm$x1[i %% 7 == 0] <- NA
 hm$x5[i %% 11 == 3] <- NA
@@ -109,7 +117,25 @@ hm$x3[i %% 13 == 4] <- NA
 hm[i %% 17 == 9, paste0("x", 4:9)] <- NA
 write.csv(hm, "holzinger_missing.csv", row.names = FALSE, na = "")
 dump("fiml", cfa(hsm, hm, missing = "ml"), c("visual=~x9", "x7~~x8"))
+# With MLR, lavaan's robust CFI, TLI and RMSEA are the FIML-corrected ones of Zhang and Savalei (2020).
 dump("fimlr", cfa(hsm, hm, missing = "ml", estimator = "MLR"))
+# The same across the two schools, a path model with observed predictors (cases missing a predictor are dropped, as
+# fixed.x requires), and the political democracy model with values missing by a fixed rule (some cases lose the
+# whole second wave).
+dump("fimlrmg", cfa(hsm, hm, missing = "ml", estimator = "MLR", group = "school"))
+dump("fimlrpath", sem("x4 ~ a*x2 + x3
+x9 ~ b*x4 + x3
+x5 ~ x2
+ab := a*b", hm, missing = "ml", estimator = "MLR"))
+pm <- PoliticalDemocracy
+j <- seq_len(nrow(pm))
+pm$y2[j %% 9 == 2] <- NA
+pm$y6[j %% 8 == 5] <- NA
+pm$x3[j %% 11 == 7] <- NA
+pm$y3[j %% 7 == 3] <- NA
+pm[j %% 13 == 1, c("y5", "y6", "y7", "y8")] <- NA
+write.csv(pm, "poldem_missing.csv", row.names = FALSE, na = "")
+dump("pdfimlr", sem(pd, pm, missing = "ml", estimator = "MLR"))
 
 # Multigroup models and measurement invariance across the two schools (groups in order of first appearance, as lavaan
 # orders them: Pasteur, then Grant-White).
@@ -134,6 +160,25 @@ for (k in 2:4) {
 dump("mgpartial", cfa(hsm, hs, group = "school", group.equal = c("loadings", "intercepts"), group.partial = "x3~1"))
 # Equal loadings with factor variances fixed at 1 (the variances are then free in the second group).
 dump("mgstd", cfa(hsm, hs, group = "school", group.equal = "loadings", std.lv = TRUE))
+# Measurement invariance of a model with an observed predictor (age in years, fixed at its sample moments), under
+# ML and MLR: each step's fit and the χ² difference tests.
+hsx <- paste(hsm, "visual + textual + speed ~ ageyr", sep = "\n")
+fx <- list(); fxr <- list()
+for (st in names(steps)) {
+  fx[[st]] <- cfa(hsx, hs, group = "school", group.equal = steps[[st]])
+  fxr[[st]] <- cfa(hsx, hs, group = "school", group.equal = steps[[st]], estimator = "MLR")
+  f <- fitMeasures(fx[[st]], c("chisq", "df", "cfi", "rmsea"))
+  for (m in names(f)) put(paste0("mgx", st, ".fit.", m), f[[m]])
+  f <- fitMeasures(fxr[[st]], c("chisq", "df", "chisq.scaled", "chisq.scaling.factor", "cfi.robust", "rmsea.robust"))
+  for (m in names(f)) put(paste0("mgxr", st, ".fit.", m), f[[m]])
+}
+for (k in 2:4) {
+  a <- names(steps)[k - 1]; b <- names(steps)[k]
+  l <- lavTestLRT(fx[[a]], fx[[b]])
+  put(paste0("invx.", b, ".dchisq"), l[2, "Chisq diff"]); put(paste0("invx.", b, ".ddf"), l[2, "Df diff"]); put(paste0("invx.", b, ".p"), l[2, "Pr(>Chisq)"])
+  l <- lavTestLRT(fxr[[a]], fxr[[b]])
+  put(paste0("invxr.", b, ".dchisq"), l[2, "Chisq diff"]); put(paste0("invxr.", b, ".p"), l[2, "Pr(>Chisq)"])
+}
 
 # Ordinal indicators by WLSMV (lavaan's defaults for ordered variables): each score cut at its quartiles.
 ho <- data.frame(id = hs$id)

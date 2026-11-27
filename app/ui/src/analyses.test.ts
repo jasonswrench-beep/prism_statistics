@@ -29,7 +29,7 @@ const SAMPLES: Record<string, Record<string, unknown>> = {
   spc: { chart: 'xbar_s', measures: ['diameter'], subgroup: 'sample', nsigmas: 3, run_length: 8, lsl: 73.95, usl: 74.05, target: null },
   tree: { dependent: 'species', predictors: ['petal_length', 'petal_width'], fold_variable: null, kind: 'classification', prune: 'min', minsplit: 10, cp: 0.005, maxsurrogate: 3, maxdepth: 5, folds: 5, seed: 3 },
   penalized: { dependent: 'type', covariates: ['glu', 'bmi'], factors: [], fold_variable: 'fold', outcome: 'binary', penalty: 'elastic', alpha: 0.3, choice: 'min', folds: 5, repeats: 2, seed: 7 },
-  pgmm: { dependent: 'lemp', covariates: ['lwage', 'lcap'], individual: 'firm', time: 'year', model: 'onestep', effect: 'individual', y_lags: 2, x_lags: 1, gmm_min: 2, gmm_max: 4, collapse: true, robust: false, level: 0.9 },
+  pgmm: { dependent: 'lemp', covariates: ['lwage', 'lcap'], individual: 'firm', time: 'year', model: 'onestep', effect: 'individual', transformation: 'system', y_lags: 2, x_lags: 1, gmm_min: 2, gmm_max: 4, collapse: true, robust: false, level: 0.9 },
   panel: { dependent: 'inv', covariates: ['value', 'capital'], factors: [], individual: 'firm', time: 'year', model: 'random', effect: 'individual', robust: true, tests: false, level: 0.95 },
   gee: { dependent: 'resp', covariates: ['age'], factors: [{ name: 'smoke', reference: '1' }], cluster: 'id', wave: 'time', family: 'binomial', corstr: 'ar1', level: 0.9 },
   meta: { measure: 'or', events1: 'tpos', n1: 'n1', events2: 'cpos', n2: 'n2', study: 'label', moderators: ['ablat', 'alloc'], method: 'dl', knha: true, bias: false, leave_one_out: true, forest: true, funnel: false, level: 0.9 },

@@ -122,6 +122,8 @@ pub fn from_history(session: &Session) -> Result<String, String> {
     let mut out = vec![format!("# PrismStatistics script ({} operations recorded)", p.operations.len())];
     for op in &p.operations {
         match op.command.as_str() {
+            // The process record's entries are the people's words, not steps to repeat.
+            "note" | "record_settings" => {}
             "import" => {
                 let name = op.args["file_name"].as_str().unwrap_or("the data file");
                 out.push(format!("# The data came from {name}. To run this script on it, give its full path:"));

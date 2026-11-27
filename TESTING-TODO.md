@@ -148,3 +148,19 @@ Deferred (2026-11-15): Mac builds come later, for every tool together. The two c
 - [ ] **Question details from OpenAssess.** When OpenAssess writes a results file whose questions have a chapter,
   objective or Bloom level, open it: the banner should offer "Item analysis of the points, with subscores by …" for
   each. (The core's sample files leave the details empty, so only the tests have tried this so far.)
+
+## Converting files, the process record and the switching guides (2026-11-26)
+
+- [ ] **Convert a few of your own files.** File › Convert Files, add a handful of your .sav, .dta and .xlsx files and
+  convert them to projects, then convert a project back to .dta and to .xlsx. Open the .dta file in your
+  command-driven package and the .sav file in your menu-driven package, and check the labels, missing codes and
+  dates. R reads the new .dta and workbook files the same as the originals (tested); no other program has opened one.
+- [ ] **Try the Record screen as a student would.** Open an example, write a question, run two analyses, write a reason
+  and an interpretation for each, and export the record as .docx. Then turn on "Hide each template paragraph" in a
+  fresh project and check that a result's paragraph appears only after its interpretation is written. Say whether the
+  entry kinds and their wording suit your courses.
+- [ ] **Review a submitted project.** Save that project, then File › Open for Review on it: add a comment, choose
+  Check the numbers, and try to save over the submitted file (it should be refused).
+- [ ] **Read the switching guides.** Help › Switching from another program and Defaults compared. They name
+  programs by kind (menu-driven, command-driven) and open-source programs by name. Check the steps against what your
+  students already know.

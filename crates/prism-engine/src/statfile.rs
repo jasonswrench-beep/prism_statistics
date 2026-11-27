@@ -111,6 +111,12 @@ fn unreadable<E: std::fmt::Display>(ext: &'static str) -> impl Fn(E) -> Error + 
 
 /// Days between 1960-01-01 (the epoch of the .dta and .sas7bdat formats) and 1970-01-01.
 const DAYS_1960_TO_1970: f64 = 3653.0;
+/// Whether the display part of a .dta %tc format (after "tc") shows a time of day only: hours, minutes, seconds and
+/// their separators, with no year, month or day in it.
+fn time_only(f: &str) -> bool {
+    !f.is_empty() && !f.contains("Mon") && !f.contains("mon") && f.chars().all(|c| "HhMmSs:. 0123456789".contains(c))
+}
+
 /// Days between 1582-10-14 (the epoch of the .sav format) and 1970-01-01.
 pub(crate) const DAYS_1582_TO_1970: f64 = 141_428.0;
 
@@ -292,6 +298,11 @@ pub fn read_dta(bytes: &[u8], name: &str) -> Result<(Dataset, ImportReport)> {
             if fmt.starts_with("td") || fmt.starts_with('d') {
                 notes.dates.push((v.name().to_string(), DateKind::Date));
                 Data::Date(DateKind::Date, nums.map(|x| x.map(|d| d.floor() - DAYS_1960_TO_1970)).collect())
+            } else if (fmt.starts_with("tc") || fmt.starts_with("tC")) && time_only(&fmt[2..]) {
+                // A clock format with no date in it, as PrismStatistics writes a span of time: milliseconds since the
+                // format's epoch, read as a span.
+                notes.dates.push((v.name().to_string(), DateKind::Time));
+                Data::Date(DateKind::Time, nums.map(|x| x.map(|ms| micro(ms / 1000.0))).collect())
             } else if fmt.starts_with("tc") || fmt.starts_with("tC") {
                 notes.dates.push((v.name().to_string(), DateKind::DateTime));
                 Data::Date(DateKind::DateTime, nums.map(|x| x.map(|ms| micro(ms / 1000.0 - DAYS_1960_TO_1970 * DAY))).collect())
