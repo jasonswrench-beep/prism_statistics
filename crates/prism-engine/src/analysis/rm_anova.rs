@@ -246,6 +246,12 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         fail(&mut b, "There is no variation within the cases beyond the effects, so the F tests are undefined.");
         return Ok(b);
     }
+    // The error matrix of the p contrasts has n - g degrees of freedom; with fewer it is singular, and sphericity (and
+    // the corrected tests) can't be estimated.
+    if n - g < p {
+        fail(&mut b, format!("Too few cases: with {k} measures the analysis needs at least {} cases beyond the number of groups, and has {}.", p, n.saturating_sub(g)));
+        return Ok(b);
+    }
 
     // Sphericity.
     let m = &within.error;

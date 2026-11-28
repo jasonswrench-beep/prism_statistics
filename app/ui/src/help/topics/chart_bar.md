@@ -11,12 +11,14 @@ Draws one bar per category of a variable, showing counts, percentages, or the me
 Choose **Graphs › Bar Chart**. Put the grouping variable in **Category axis**. For bars of means, also put a numeric variable in **Mean of**.
 
 ## Options
-- **Bars show**: **Counts (default)**, **Percentages**, or **Means with 95% confidence intervals** of the variable under **Mean of**.
+- **Bars show**: **Counts (default)**, **Percentages**, or **Means** of the variable under **Mean of**.
+- **Error bars** (for means): **Confidence intervals (default)** at the level you set, **±1 standard error**, **±1 standard deviation**, or **None**. The method note, the table and the chart's description all say which, since they look alike and mean different things.
+- **Title**, **Horizontal axis title** and **Vertical axis title**: your own, in place of the ones made from the variable labels.
 
 ## What you get
 - A bar chart drawn as an APA-style figure.
 - For counts or percentages, a **Counts** table with each category's count and percent of the valid cases.
-- For means, a **Means** table with each category's N, mean, SD and the 95% confidence interval of the mean (t-based), which the error bars show.
+- For means, a **Means** table with each category's N, mean, SD and the ends of the error bars.
 
 Intervals that barely overlap don't necessarily mean a significant difference, and overlapping ones don't prove there is none; use a test such as **One-Way ANOVA** to compare means. User-missing codes and empty cells are left out and counted.
 

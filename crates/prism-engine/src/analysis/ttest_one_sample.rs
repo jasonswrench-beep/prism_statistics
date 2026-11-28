@@ -13,7 +13,7 @@ use crate::model::Dataset;
 use crate::result::{ResultBundle, Table};
 
 pub const METHOD_ID: &str = "ttest.one_sample";
-pub const METHOD_VERSION: u32 = 2;
+pub const METHOD_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Spec {
@@ -158,7 +158,7 @@ fn run_one(ds: &Dataset, spec: &Spec, name: &str) -> Result<ResultBundle> {
     if spec.bayes {
         let r = spec.prior_scale.unwrap_or(std::f64::consts::FRAC_1_SQRT_2);
         let n = x.len() as f64;
-        super::bayes::add(&mut b, super::bayes::ttest_log_bf(t.t, n, n - 1.0, r), &format!("Cauchy on the standardized effect, scale {}", apa::num(r, 3)));
+        super::bayes::add_sided(&mut b, super::bayes::ttest_log_bf_sided(t.t, n, n - 1.0, r, spec.alternative), &format!("Cauchy on the standardized effect, scale {}{}", apa::num(r, 3), super::bayes::cut(spec.alternative)), spec.alternative);
     }
     b.diagnostics.push(size_diagnostic(
         x.len(),

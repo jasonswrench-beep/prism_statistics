@@ -120,6 +120,8 @@ export interface OutputItem {
   paragraph: string | null;
   stale: boolean;
   ai?: AiDraft | null;
+  /** The data it was made from, in words ("data version 2, after Recode"); null for a result stored before data versions were kept. */
+  made_from?: string | null;
   /** The command and arguments that made the result (to reopen its dialog with the same settings). */
   command: string;
   args: Record<string, unknown>;

@@ -139,39 +139,86 @@ fn ml_objective(r: &Mat, psi: &[f64], m: usize) -> (f64, Vec<f64>, Mat) {
     (f, grad, load)
 }
 
-/// Maximum likelihood factor analysis: minimizes the `factanal` objective over uniquenesses in [0.005, 1] by projected
-/// gradient descent with backtracking. Returns the loadings, uniquenesses and the objective.
+/// Maximum likelihood factor analysis: minimizes the `factanal` objective over uniquenesses in [0.005, 1], as R does
+/// with L-BFGS-B. Here a projected L-BFGS: quasi-Newton steps on the uniquenesses not held at a bound, with a projected
+/// backtracking line search, to a projected gradient below 1e-11. Plain projected gradient descent reached the same
+/// point but needed thousands of steps (about a second for ten variables). Returns the loadings, uniquenesses and the
+/// objective.
 pub(crate) fn ml(r: &Mat, m: usize, rinv: &Mat) -> (Mat, Vec<f64>, f64) {
     let p = r.len();
     let (lo, hi) = (0.005, 1.0);
     let mut psi: Vec<f64> = (0..p).map(|i| ((1.0 - 0.5 * m as f64 / p as f64) / rinv[i][i]).clamp(lo, hi)).collect();
     let (mut f, mut g, _) = ml_objective(r, &psi, m);
-    let mut step = 0.1;
+    // Held at a bound: a uniqueness there whose gradient pushes it further out.
+    let held = |x: &[f64], g: &[f64]| -> Vec<bool> { x.iter().zip(g).map(|(x, gi)| (*x <= lo && *gi > 0.0) || (*x >= hi && *gi < 0.0)).collect() };
+    const MEMORY: usize = 10;
+    let mut pairs: std::collections::VecDeque<(Vec<f64>, Vec<f64>)> = std::collections::VecDeque::new();
+    let dot = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(x, y)| x * y).sum::<f64>();
     for _ in 0..20000 {
-        // The projected gradient: zero where a bound blocks the move.
-        let pg: Vec<f64> = psi.iter().zip(&g).map(|(x, gi)| if (*x <= lo && *gi > 0.0) || (*x >= hi && *gi < 0.0) { 0.0 } else { *gi }).collect();
-        let norm = pg.iter().map(|v| v * v).sum::<f64>().sqrt();
-        if norm < 1e-11 {
+        let fixed = held(&psi, &g);
+        let pg: Vec<f64> = g.iter().zip(&fixed).map(|(gi, h)| if *h { 0.0 } else { *gi }).collect();
+        if dot(&pg, &pg).sqrt() < 1e-11 {
             break;
         }
+        // The two-loop recursion on the free uniquenesses.
+        let free = |v: &[f64]| -> Vec<f64> { v.iter().zip(&fixed).map(|(x, h)| if *h { 0.0 } else { *x }).collect() };
+        let mut q = pg.clone();
+        let mut alphas = Vec::with_capacity(pairs.len());
+        for (s, y) in pairs.iter().rev() {
+            let (s, y) = (free(s), free(y));
+            let sy = dot(&s, &y);
+            if sy <= 1e-16 {
+                alphas.push(None);
+                continue;
+            }
+            let a = dot(&s, &q) / sy;
+            q.iter_mut().zip(&y).for_each(|(qi, yi)| *qi -= a * yi);
+            alphas.push(Some((a, sy)));
+        }
+        let gamma = pairs.back().map(|(s, y)| (free(s), free(y))).map(|(s, y)| (dot(&s, &y), dot(&y, &y))).filter(|(sy, yy)| *sy > 1e-16 && *yy > 0.0).map_or(0.1, |(sy, yy)| sy / yy);
+        let mut d: Vec<f64> = q.iter().map(|v| gamma * v).collect();
+        for ((s, y), a) in pairs.iter().zip(alphas.iter().rev()) {
+            if let Some((a, sy)) = a {
+                let (s, y) = (free(s), free(y));
+                let b = dot(&y, &d) / sy;
+                d.iter_mut().zip(&s).for_each(|(di, si)| *di += (a - b) * si);
+            }
+        }
+        let mut dir: Vec<f64> = d.iter().map(|v| -v).collect();
+        if dot(&dir, &pg) >= 0.0 {
+            // Not a descent direction: start the memory again from the gradient.
+            pairs.clear();
+            dir = pg.iter().map(|v| -0.1 * v).collect();
+        }
         let mut moved = false;
-        let mut t = step * 2.0;
+        let mut t = 1.0;
         for _ in 0..60 {
-            let cand: Vec<f64> = psi.iter().zip(&pg).map(|(x, gi)| (x - t * gi).clamp(lo, hi)).collect();
+            let cand: Vec<f64> = psi.iter().zip(&dir).map(|(x, di)| (x + t * di).clamp(lo, hi)).collect();
             let (fc, gc, _) = ml_objective(r, &cand, m);
             let decrease: f64 = psi.iter().zip(&cand).zip(&g).map(|((x, c), gi)| gi * (x - c)).sum();
-            if fc <= f - 1e-4 * decrease {
+            if fc <= f - 1e-4 * decrease && cand != psi {
+                let s: Vec<f64> = cand.iter().zip(&psi).map(|(a, b)| a - b).collect();
+                let y: Vec<f64> = gc.iter().zip(&g).map(|(a, b)| a - b).collect();
+                if dot(&s, &y) > 1e-16 {
+                    pairs.push_back((s, y));
+                    if pairs.len() > MEMORY {
+                        pairs.pop_front();
+                    }
+                }
                 psi = cand;
                 f = fc;
                 g = gc;
-                step = t;
                 moved = true;
                 break;
             }
             t /= 2.0;
         }
         if !moved {
-            break;
+            if pairs.is_empty() {
+                break;
+            }
+            // A failed quasi-Newton step: try again from the gradient before giving up.
+            pairs.clear();
         }
     }
     let (f, _, load) = ml_objective(r, &psi, m);
@@ -398,6 +445,10 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     let mut b = common::bundle(METHOD_ID, METHOD_VERSION, format!("{}: {}", if pca { "Principal Components" } else { "Factor Analysis" }, labels.join(", ")), serde_json::to_value(spec).expect("a spec always serializes"), tally.accounting(total, n), note);
     set_text(&mut b, "extraction", ext_name);
     set_text(&mut b, "rotation", rot_name);
+    if let Some(l) = constant(&cols, &labels) {
+        fail(&mut b, constant_reason(l));
+        return Ok(b);
+    }
     set_text(&mut b, "unit", unit);
     set(&mut b, "p", p as f64);
     set(&mut b, "n", n as f64);

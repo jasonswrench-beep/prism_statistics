@@ -199,7 +199,15 @@ impl Session {
         prism_ai::prepare(&o.bundle)
     }
 
+    /// Keeps a draft written for `input`. The window writes the paragraph without holding the session (it takes a
+    /// while), so by now the project may have been replaced, or the result rerun or gone out of date: the draft is kept
+    /// only if the result would still give the model the same input.
     fn ai_store(&mut self, id: u32, input: &Input, raw: &str, seconds: f64) -> Result<Value, String> {
+        const CHANGED: &str = "The result changed while the paragraph was being written, so the draft was not kept. Write it again.";
+        let now = self.outputs().into_iter().find(|o| o.id == id).ok_or("That result is no longer in the output.")?;
+        if now.stale || prism_ai::prepare(&now.bundle).ok().as_ref() != Some(input) {
+            return Err(CHANGED.into());
+        }
         let p = self.project_mut()?;
         let r = p.results.iter_mut().find(|r| r.id == id).ok_or("That result is no longer in the output.")?;
         let draft = prism_ai::finish(&r.bundle, input, raw, seconds);

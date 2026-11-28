@@ -466,6 +466,10 @@ pub fn icc(ds: &Dataset, spec: &IccSpec) -> Result<ResultBundle> {
         fail(&mut b, "The ICC needs at least two cases with every rating.");
         return Ok(b);
     };
+    if !v.is_finite() {
+        fail(&mut b, "The ICC can't be computed: the ratings don't vary (every subject got the same rating from every rater), so there is no variance to divide.");
+        return Ok(b);
+    }
     for (key, val) in [("icc", v), ("F", f), ("df1", d1), ("df2", d2), ("p", pv), ("ci.lower", lo), ("ci.upper", hi)] {
         set(&mut b, key, val);
     }

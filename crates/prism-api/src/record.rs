@@ -170,26 +170,42 @@ impl Session {
         Ok(json!({ "entries": entries, "hide_generated": hide, "interpreted": interpreted, "review": self.review }))
     }
 
-    /// Runs every result's analysis again on the data as they are, and compares the new numbers with the stored ones.
-    /// A result made before the data were changed can't be compared this way, and is listed as such.
+    /// Runs every result's analysis again on the data it was made from, and compares the new numbers with the stored
+    /// ones. A result made before the data were changed is run on that version of the data, rebuilt from the record
+    /// (versions.rs); one stored before PrismStatistics kept data versions, or whose version can't be rebuilt, is
+    /// listed as not compared.
     fn reproduce(&self) -> Result<Value, String> {
+        use prism_engine::versions::{data_for, Unavailable};
         let p = self.project()?;
         let stale: Vec<u32> = self.outputs().into_iter().filter(|o| o.stale).map(|o| o.id).collect();
         let mut rows = Vec::new();
         for r in &p.results {
             let title = r.bundle.title.clone();
-            if stale.contains(&r.id) {
-                rows.push(json!({ "id": r.id, "title": title, "outcome": "not_compared", "detail": "The data changed after this result was made, so it can't be checked against the data as they are now." }));
-                continue;
-            }
+            let changed = stale.contains(&r.id);
+            let data = match data_for(p, r) {
+                Ok(d) => d,
+                // A result from before versions were kept, while the data are as it read them.
+                Err(Unavailable::NotKept) if !changed => p.dataset.clone(),
+                Err(why) => {
+                    let detail = match why {
+                        Unavailable::NotKept => "The data changed after this result was made, and it was stored before PrismStatistics kept versions of the data, so it can't be checked.",
+                        Unavailable::Undone => "It was made from a change to the data that was later undone, so those data are no longer in the project.",
+                        Unavailable::Incomplete => "The data changed after this result was made, and the project no longer holds the version it was made from, so it can't be checked.",
+                    };
+                    rows.push(json!({ "id": r.id, "title": title, "outcome": "not_compared", "detail": detail }));
+                    continue;
+                }
+            };
             let Some(op) = p.operations.iter().find(|o| o.seq == r.operation) else { continue };
-            let made = match crate::run_job(&p.dataset, &op.command, &op.args) {
+            let made = match crate::run_job(&data, &op.command, &op.args) {
                 Ok(m) => m,
                 Err(e) => {
                     rows.push(json!({ "id": r.id, "title": title, "outcome": "failed", "detail": format!("It could not be run again: {e}") }));
                     continue;
                 }
             };
+            // Which data it was checked against, when they aren't the data as they are now.
+            let against = if changed { crate::made_from(p, r).map(|v| format!(" Checked against the data it was made from ({v}), since they changed afterwards.")).unwrap_or_default() } else { String::new() };
             let fresh = made.iter().map(|(b, _)| b).find(|b| b.title == r.bundle.title).or_else(|| made.first().map(|(b, _)| b));
             let (outcome, detail) = match fresh {
                 None => ("differs", "Running it again gave no result.".to_string()),
@@ -199,7 +215,7 @@ impl Session {
                     Some(at) => ("differs", format!("A number differs ({at}).")),
                 },
             };
-            rows.push(json!({ "id": r.id, "title": title, "outcome": outcome, "detail": detail }));
+            rows.push(json!({ "id": r.id, "title": title, "outcome": outcome, "detail": format!("{detail}{against}"), "data": crate::made_from(p, r) }));
         }
         Ok(json!({ "made_with": p.app_version, "checked_with": env!("CARGO_PKG_VERSION"), "results": rows }))
     }
@@ -306,6 +322,60 @@ mod tests {
         t.handle("open_text", json!({ "name": "x.csv", "text": "a\n1\n" })).unwrap();
         assert!(t.handle("project_state", json!({})).unwrap()["review"].is_null());
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Results made before the data were changed are checked against the data they were made from, rebuilt from the
+    /// record, also after saving and opening the project again; one made from an undone change says so.
+    #[test]
+    fn results_are_checked_against_the_data_they_were_made_from() {
+        let mut s = session();
+        let t = json!({ "test_variables": ["y"], "grouping_variable": "g", "groups": [1.0, 2.0] });
+        let first = s.handle("ttest_independent", t.clone()).unwrap()[0]["id"].as_u64().unwrap();
+        s.handle("set_cell", json!({ "row": 0, "name": "y", "value": "30" })).unwrap();
+        let second = s.handle("ttest_independent", t.clone()).unwrap()[0]["id"].as_u64().unwrap();
+        // A script's commands each keep their version, so a result it makes between two of them names its data.
+        let r = s.handle("run_script", json!({ "text": "compute_variable {\"target\": \"y2\", \"formula\": \"y * 2\"}\nttest_independent {\"test_variables\": [\"y2\"], \"grouping_variable\": \"g\", \"groups\": [1, 2]}\nsort_cases {\"keys\": [{\"name\": \"y\", \"descending\": true}]}" })).unwrap();
+        assert!(r["error"].is_null(), "{r}");
+        s.handle("set_cell", json!({ "row": 1, "name": "y", "value": "" })).unwrap();
+        let out = serde_json::to_value(s.outputs()).unwrap();
+        let items = out.as_array().unwrap();
+        assert_eq!(items.len(), 3);
+        // The third doesn't change with the sort or the last edit, which leave y2's groups as they were.
+        assert_eq!(items.iter().map(|i| i["stale"].as_bool().unwrap()).collect::<Vec<_>>(), [true, true, false]);
+        let made: Vec<&str> = items.iter().map(|i| i["made_from"].as_str().unwrap()).collect();
+        assert_eq!(made, ["data version 0, before any recorded change", "data version 1, after Edit cell", "data version 2, after Compute Variable"]);
+        let check = |s: &mut Session| {
+            let c = s.handle("reproduce", json!({})).unwrap();
+            for (k, row) in c["results"].as_array().unwrap().iter().enumerate() {
+                assert_eq!(row["outcome"], "same", "{c}");
+                assert_eq!(row["detail"].as_str().unwrap().contains("Checked against the data it was made from"), k < 2, "{c}");
+            }
+            c
+        };
+        check(&mut s);
+        // Saved and opened again: the patches the results need are kept.
+        let dir = std::env::temp_dir().join(format!("prism-versions-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("versions.pstat");
+        s.handle("save_project", json!({ "path": path.to_string_lossy() })).unwrap();
+        let mut again = Session::new();
+        again.handle("open_project", json!({ "path": path.to_string_lossy() })).unwrap();
+        check(&mut again);
+        // Clearing the output leaves no result needing a version, so a saved file keeps none of the patches.
+        again.handle("clear_results", json!({})).unwrap();
+        again.handle("save_project", json!({ "path": path.to_string_lossy() })).unwrap();
+        let p = prism_engine::project::from_bytes(&std::fs::read(&path).unwrap()).unwrap();
+        assert!(p.operations.iter().all(|o| o.before.is_none()));
+        std::fs::remove_dir_all(&dir).ok();
+        // A result made after a change that was then undone can't be checked, and says why.
+        let mut u = session();
+        u.handle("set_cell", json!({ "row": 0, "name": "y", "value": "30" })).unwrap();
+        u.handle("ttest_independent", t).unwrap();
+        u.handle("undo", json!({})).unwrap();
+        let c = u.handle("reproduce", json!({})).unwrap();
+        assert_eq!(c["results"][0]["outcome"], "not_compared", "{c}");
+        assert!(c["results"][0]["detail"].as_str().unwrap().contains("later undone"), "{c}");
+        let _ = (first, second);
     }
 
     #[test]

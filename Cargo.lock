@@ -2382,6 +2382,7 @@ dependencies = [
  "calamine",
  "csv",
  "dta",
+ "encoding_rs",
  "prismqda-stats",
  "roxmltree 0.21.2",
  "rusqlite",

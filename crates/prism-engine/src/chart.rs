@@ -34,8 +34,10 @@ fn esc(s: &str) -> String {
 
 /// Round tick values covering [lo, hi]: steps of 1, 2 or 5 times a power of ten, about `n` of them.
 pub fn ticks(lo: f64, hi: f64, n: usize) -> Vec<f64> {
-    if !(lo.is_finite() && hi.is_finite()) {
-        return Vec::new();
+    // Every chart indexes the first and last tick, so values that aren't finite (an interval to infinity, an overflow)
+    // still give an axis.
+    if !(lo.is_finite() && hi.is_finite() && (hi - lo).is_finite()) {
+        return vec![0.0, 1.0];
     }
     let (lo, hi) = if hi > lo { (lo, hi) } else { (lo - 1.0, hi + 1.0) };
     let raw = (hi - lo) / n.max(2) as f64;
@@ -189,13 +191,18 @@ fn bounds(values: impl Iterator<Item = f64>) -> Option<(f64, f64)> {
 
 /// A histogram: bars from bin edges and counts, with an optional normal curve (mean, SD, n) scaled to the counts.
 pub fn histogram(bins: &[(f64, f64, usize)], normal: Option<(f64, f64, usize)>, xlabel: &str, alt: &str, kind: Option<DateKind>) -> String {
+    histogram_titled(bins, normal, xlabel, "Frequency", alt, kind)
+}
+
+/// [`histogram`] with its own title for the vertical axis.
+pub fn histogram_titled(bins: &[(f64, f64, usize)], normal: Option<(f64, f64, usize)>, xlabel: &str, ylabel: &str, alt: &str, kind: Option<DateKind>) -> String {
     let (lo, hi) = (bins.first().map_or(0.0, |b| b.0), bins.last().map_or(1.0, |b| b.1));
     let width = bins.first().map_or(1.0, |b| b.1 - b.0);
     let curve = |x: f64| normal.map_or(0.0, |(m, s, n)| n as f64 * width * (-(x - m).powi(2) / (2.0 * s * s)).exp() / (s * (2.0 * std::f64::consts::PI).sqrt()));
     let top = bins.iter().map(|b| b.2 as f64).fold(0.0, f64::max).max(if normal.is_some() { (0..=60).map(|i| curve(lo + (hi - lo) * i as f64 / 60.0)).fold(0.0, f64::max) } else { 0.0 });
     let xt = ticks_of(kind, lo, hi, if kind.is_some() { 5 } else { 7 });
     let yt = ticks(0.0, top.max(1.0), 5);
-    let mut fr = frame_dated(alt, &xt, &yt, xlabel, "Frequency", (kind, None));
+    let mut fr = frame_dated(alt, &xt, &yt, xlabel, ylabel, (kind, None));
     fr.out.push_str(&format!("<g fill=\"{FILL}\" stroke=\"#000\" stroke-width=\"0.75\">"));
     for (a, b, c) in bins {
         let (x0, x1, y0, y1) = (fr.x.at(*a), fr.x.at(*b), fr.y.at(*c as f64), fr.y.at(0.0));
@@ -257,8 +264,8 @@ pub fn boxplot(boxes: &[BoxDraw], xlabel: &str, ylabel: &str, alt: &str, kind: O
 
 /// Vertical bars for categories, with optional error bars (lower, upper) such as a 95% confidence interval.
 pub fn bars(cats: &[(String, f64)], errors: Option<&[(f64, f64)]>, xlabel: &str, ylabel: &str, alt: &str) -> String {
-    let top = cats.iter().map(|c| c.1).chain(errors.into_iter().flatten().map(|e| e.1)).fold(0.0, f64::max);
-    let bottom = cats.iter().map(|c| c.1).chain(errors.into_iter().flatten().map(|e| e.0)).fold(0.0, f64::min);
+    let top = cats.iter().map(|c| c.1).chain(errors.into_iter().flatten().map(|e| e.1)).filter(|v| v.is_finite()).fold(0.0, f64::max);
+    let bottom = cats.iter().map(|c| c.1).chain(errors.into_iter().flatten().map(|e| e.0)).filter(|v| v.is_finite()).fold(0.0, f64::min);
     let yt = ticks(bottom, top.max(bottom + 1e-9), 5);
     let ys = Scale { d0: yt[0], d1: yt[yt.len() - 1], p0: HEIGHT - BOTTOM, p1: TOP };
     let mut out = open(alt);
@@ -859,4 +866,142 @@ mod slanted_label_tests {
         assert!(s.contains("…") && !s.contains(&format!("height=\"{HEIGHT}\"")), "{s}");
         assert!(s.contains(">Predictor</text>") && !s.contains(&format!("y=\"{}\" text-anchor=\"middle\">Predictor", HEIGHT - 16.0)), "the axis title moved down: {s}");
     }
+}
+
+/// A density curve (x, density) from zero up, with a rug of the values along the axis when there are few enough to
+/// tell apart.
+pub fn density(points: &[(f64, f64)], rug: &[f64], xlabel: &str, ylabel: &str, alt: &str, kind: Option<DateKind>) -> String {
+    let (x0, x1) = bounds(points.iter().map(|p| p.0)).unwrap_or((0.0, 1.0));
+    let top = points.iter().map(|p| p.1).fold(0.0, f64::max);
+    let xt = ticks_of(kind, x0, x1, if kind.is_some() { 5 } else { 7 });
+    let yt = ticks(0.0, if top > 0.0 { top } else { 1.0 }, 5);
+    let mut fr = frame_dated(alt, &xt, &yt, xlabel, ylabel, (kind, None));
+    let pts = line_points(points.iter().map(|(x, y)| (fr.x.at(*x), fr.y.at(*y))));
+    let _ = write!(fr.out, "<polyline fill=\"none\" stroke=\"#000\" stroke-width=\"1.75\" points=\"{pts}\"/>");
+    if !rug.is_empty() && rug.len() <= 2000 {
+        let base = HEIGHT - BOTTOM;
+        fr.out.push_str("<g stroke=\"#000\" stroke-width=\"0.75\">");
+        let mut drawn = Drawn::default();
+        for v in rug {
+            let p = fr.x.at(*v);
+            if drawn.first(p, 0.0) {
+                let _ = write!(fr.out, "<line x1=\"{p:.2}\" y1=\"{base}\" x2=\"{p:.2}\" y2=\"{:.2}\"/>", base - 7.0);
+            }
+        }
+        fr.out.push_str("</g>");
+    }
+    close(fr.out)
+}
+
+/// A dot plot: each value as a point above its category, values that fall on the same spot set side by side (as R's
+/// stripchart with method "stack" does), so every case is seen.
+pub fn strip(groups: &[(String, Vec<f64>)], xlabel: &str, ylabel: &str, alt: &str, kind: Option<DateKind>) -> String {
+    let (lo, hi) = bounds(groups.iter().flat_map(|g| g.1.iter().copied())).unwrap_or((0.0, 1.0));
+    let yt = ticks_of(kind, lo, hi, 6);
+    let ys = Scale { d0: yt[0], d1: yt[yt.len() - 1], p0: HEIGHT - BOTTOM, p1: TOP };
+    let mut out = open(alt);
+    axes(&mut out, None, (&yt, ys), xlabel, ylabel, (None, kind));
+    let slot = (WIDTH - RIGHT - LEFT) / groups.len().max(1) as f64;
+    let half = slot * 0.42;
+    out.push_str("<g fill=\"#FFFFFF\" stroke=\"#000\" stroke-width=\"1\">");
+    for (i, (_, v)) in groups.iter().enumerate() {
+        let c = LEFT + slot * (i as f64 + 0.5);
+        // Points within 2 pixels of height share a row and are set 6 pixels apart, alternating either side.
+        let mut rows: std::collections::HashMap<i64, usize> = std::collections::HashMap::new();
+        let mut drawn = Drawn::default();
+        for y in v {
+            let py = ys.at(*y);
+            let k = rows.entry((py / 2.0).round() as i64).or_insert(0);
+            let off = if *k == 0 { 0.0 } else { 6.0 * (k.div_ceil(2) as f64) * if *k % 2 == 1 { 1.0 } else { -1.0 } };
+            *k += 1;
+            let px = c + off.clamp(-half, half);
+            if drawn.first(px, py) {
+                let _ = write!(out, "<circle cx=\"{px:.2}\" cy=\"{py:.2}\" r=\"3\"/>");
+            }
+        }
+    }
+    out.push_str("</g><g stroke=\"#000\" stroke-width=\"1\">");
+    for i in 0..groups.len() {
+        let c = LEFT + slot * (i as f64 + 0.5);
+        let _ = write!(out, "<line x1=\"{c:.2}\" y1=\"{}\" x2=\"{c:.2}\" y2=\"{}\"/>", HEIGHT - BOTTOM, HEIGHT - BOTTOM + 5.0);
+    }
+    out.push_str("</g><g fill=\"#000\">");
+    for (i, (name, _)) in groups.iter().enumerate() {
+        let _ = write!(out, "<text x=\"{:.2}\" y=\"{}\" text-anchor=\"middle\">{}</text>", LEFT + slot * (i as f64 + 0.5), HEIGHT - BOTTOM + 21.0, esc(name));
+    }
+    out.push_str("</g>");
+    close(out)
+}
+
+/// A line through the mean at each category, in order, with a marker at each and optional error bars (lower, upper).
+pub fn means_line(cats: &[(String, f64)], errors: Option<&[(f64, f64)]>, xlabel: &str, ylabel: &str, alt: &str) -> String {
+    let (lo, hi) = bounds(cats.iter().map(|c| c.1).chain(errors.into_iter().flatten().flat_map(|e| [e.0, e.1]))).unwrap_or((0.0, 1.0));
+    let yt = ticks(lo, hi, 6);
+    let ys = Scale { d0: yt[0], d1: yt[yt.len() - 1], p0: HEIGHT - BOTTOM, p1: TOP };
+    let mut out = open(alt);
+    axes(&mut out, None, (&yt, ys), xlabel, ylabel, (None, None));
+    let slot = (WIDTH - RIGHT - LEFT) / cats.len().max(1) as f64;
+    let xc = |i: usize| LEFT + slot * (i as f64 + 0.5);
+    let pts: Vec<String> = cats.iter().enumerate().filter(|(_, c)| c.1.is_finite()).map(|(i, c)| format!("{:.2},{:.2}", xc(i), ys.at(c.1))).collect();
+    let _ = write!(out, "<polyline fill=\"none\" stroke=\"#000\" stroke-width=\"1.75\" points=\"{}\"/>", pts.join(" "));
+    out.push_str("<g stroke=\"#000\" stroke-width=\"1.25\">");
+    if let Some(errs) = errors {
+        for (i, (a, b)) in errs.iter().enumerate() {
+            if a.is_finite() && b.is_finite() {
+                let (pa, pb, c) = (ys.at(*a), ys.at(*b), xc(i));
+                let _ = write!(out, "<line x1=\"{c:.2}\" y1=\"{pa:.2}\" x2=\"{c:.2}\" y2=\"{pb:.2}\"/><line x1=\"{:.2}\" y1=\"{pa:.2}\" x2=\"{:.2}\" y2=\"{pa:.2}\"/><line x1=\"{:.2}\" y1=\"{pb:.2}\" x2=\"{:.2}\" y2=\"{pb:.2}\"/>", c - 6.0, c + 6.0, c - 6.0, c + 6.0);
+            }
+        }
+    }
+    for i in 0..cats.len() {
+        let _ = write!(out, "<line x1=\"{:.2}\" y1=\"{}\" x2=\"{:.2}\" y2=\"{}\" stroke-width=\"1\"/>", xc(i), HEIGHT - BOTTOM, xc(i), HEIGHT - BOTTOM + 5.0);
+    }
+    out.push_str("</g><g fill=\"#000\">");
+    for (i, (_, v)) in cats.iter().enumerate().filter(|(_, c)| c.1.is_finite()) {
+        let _ = write!(out, "<circle cx=\"{:.2}\" cy=\"{:.2}\" r=\"4\"/>", xc(i), ys.at(*v));
+    }
+    // Every category's name when they fit, otherwise every second, third, ... one.
+    let widest = cats.iter().map(|c| c.0.chars().count()).max().unwrap_or(1) as f64 * 7.2 + 8.0;
+    let every = (widest / slot).ceil().max(1.0) as usize;
+    for (i, (name, _)) in cats.iter().enumerate().filter(|(i, _)| i % every == 0) {
+        let _ = write!(out, "<text x=\"{:.2}\" y=\"{}\" text-anchor=\"middle\">{}</text>", xc(i), HEIGHT - BOTTOM + 21.0, esc(name));
+    }
+    out.push_str("</g>");
+    close(out)
+}
+
+/// A correlation heatmap: one cell per pair, shaded by the size of r (white at 0 to dark grey at 1), with r written in
+/// each cell, so neither the shade nor the sign is shown by shading alone. A NaN leaves the cell blank.
+pub fn heatmap(names: &[String], r: &[Vec<f64>], alt: &str) -> String {
+    let k = names.len().max(1);
+    let label_w = (names.iter().map(|n| n.chars().count()).max().unwrap_or(1) as f64 * 7.2).clamp(40.0, 180.0) + 12.0;
+    let below = label_w.min(110.0);
+    let cell = ((WIDTH - label_w - RIGHT) / k as f64).min((HEIGHT - TOP - below) / k as f64).max(12.0);
+    let (w, h) = ((label_w + cell * k as f64 + RIGHT).max(WIDTH).ceil(), (TOP + cell * k as f64 + below + 10.0).ceil());
+    let mut out = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {w} {h}\" width=\"{w}\" height=\"{h}\" role=\"img\" aria-label=\"{a}\" font-family=\"{FONT}\" font-size=\"13\"><title>{a}</title><rect width=\"{w}\" height=\"{h}\" fill=\"#FFFFFF\"/>",
+        a = esc(alt)
+    );
+    let x0 = label_w;
+    let font = (cell * 0.32).clamp(8.0, 13.0);
+    for i in 0..k {
+        for j in 0..k {
+            let v = r.get(i).and_then(|row| row.get(j)).copied().unwrap_or(f64::NAN);
+            let (x, y) = (x0 + cell * j as f64, TOP + cell * i as f64);
+            // Grey from white (r = 0) to #4D4D4D (|r| = 1); the text turns white on the darker cells.
+            let shade = if v.is_finite() { (255.0 - v.abs().min(1.0) * (255.0 - 77.0)).round() as u8 } else { 255 };
+            let _ = write!(out, "<rect x=\"{x:.2}\" y=\"{y:.2}\" width=\"{cell:.2}\" height=\"{cell:.2}\" fill=\"#{shade:02X}{shade:02X}{shade:02X}\" stroke=\"#000\" stroke-width=\"0.5\"/>");
+            if v.is_finite() {
+                let t = if i == j { "1".to_string() } else { crate::apa::no_leading_zero(v, 2) };
+                let _ = write!(out, "<text x=\"{:.2}\" y=\"{:.2}\" text-anchor=\"middle\" dominant-baseline=\"middle\" dy=\"0.35em\" font-size=\"{font:.1}\" fill=\"{}\">{}</text>", x + cell / 2.0, y + cell / 2.0, if shade < 150 { "#FFFFFF" } else { "#000" }, esc(&t));
+            }
+        }
+    }
+    out.push_str("<g fill=\"#000\">");
+    for (i, n) in names.iter().enumerate() {
+        let _ = write!(out, "<text x=\"{:.2}\" y=\"{:.2}\" text-anchor=\"end\" dominant-baseline=\"middle\" dy=\"0.35em\">{}</text>", x0 - 8.0, TOP + cell * (i as f64 + 0.5), esc(n));
+        let _ = write!(out, "<text transform=\"translate({:.2} {:.2}) rotate(-40)\" text-anchor=\"end\">{}</text>", x0 + cell * (i as f64 + 0.5) + 4.0, TOP + cell * k as f64 + 16.0, esc(n));
+    }
+    out.push_str("</g>");
+    close(out)
 }

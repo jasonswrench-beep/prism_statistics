@@ -295,7 +295,7 @@ export function OptionList({ def, options, setOptions, skip = [] }: { def: Analy
   const id = (s: string) => `${def.id}-${s}`;
   return (
     <>
-    {def.options.filter((o) => !skip.includes(o.key) && optionShown(o, options)).map((o) => {
+    {def.options.filter((o) => !skip.includes(o.key) && optionShown(o, options, def.options)).map((o) => {
       const v = options[o.key];
       const set = (x: OptionValue) => setOptions({ ...options, [o.key]: x });
       let current = '';

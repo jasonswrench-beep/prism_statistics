@@ -20,6 +20,8 @@ Last updated: 2026-11-13.
 - [x] Partial and canonical correlation (PR #19)
 - [x] Power analysis (PR #20)
 - [x] Charts: histogram, box plot, bar, scatter, normal Q-Q (PR #23)
+- [x] Custom tables: nested and stacked rows, column variables side by side, counts and percentages or summaries of numeric variables, totals (as R table, prop.table, tapply)
+- [x] Chart Builder: charts suggested from the variables; density (as R density), dot plot, line chart of means, correlation heatmap (as R cor); labelled error bars; own titles; plotted-data tables
 - [x] Chi-square goodness of fit (PR #26)
 - [x] Binomial, runs, sign, median and two-sample Kolmogorov-Smirnov tests (PR #26)
 - [x] R packages for validation installed (lavaan, seminr, psych, car, emmeans, afex, lme4 and others)

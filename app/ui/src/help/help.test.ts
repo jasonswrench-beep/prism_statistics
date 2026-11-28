@@ -76,3 +76,8 @@ test('the renderer draws the parts the pages use', () => {
     assert.ok(html.includes(part), `${part} in ${html}`);
   }
 });
+
+test('the published compatibility page is the help chapter, word for word', () => {
+  const published = readFileSync(new URL('../../../../docs/compatibility.md', here), 'utf8').replace(/\r\n/g, '\n');
+  assert.equal(published, read('guide/12-compatibility.md').replace(/\r\n/g, '\n'), 'copy app/ui/src/help/guide/12-compatibility.md to docs/compatibility.md');
+});

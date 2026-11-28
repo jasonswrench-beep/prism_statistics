@@ -13,7 +13,7 @@ use crate::model::Dataset;
 use crate::result::{Cell, ResultBundle, Table};
 
 pub const METHOD_ID: &str = "corr.bivariate";
-pub const METHOD_VERSION: u32 = 2;
+pub const METHOD_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -249,7 +249,7 @@ fn run_one(
             let key = format!("pair.{}.{}", i + 1, j + 1);
             if let (true, Kind::Pearson, Some(cc)) = (spec.bayes, kind, c.as_ref()) {
                 let kappa = spec.prior_scale.unwrap_or(1.0 / 3.0);
-                let bf = super::bayes::correlation_log_bf(cc.n as f64, cc.r, kappa).exp();
+                let bf = super::bayes::correlation_log_bf_sided(cc.n as f64, cc.r, kappa, spec.alternative).exp();
                 set(&mut b, format!("{key}.bf10"), bf);
                 bf_rows.push(vec![text(format!("{} & {}", labels[i], labels[j])), num(cc.r, 3), num(bf, 3), num(1.0 / bf, 3), text(super::bayes::describe(bf))]);
             }
@@ -402,13 +402,23 @@ fn run_one(
 
     if !bf_rows.is_empty() {
         let kappa = spec.prior_scale.unwrap_or(1.0 / 3.0);
-        set_text(&mut b, "bf.prior", format!("stretched beta, width {}", crate::apa::num(kappa, 3)));
+        set_text(&mut b, "bf.prior", format!("stretched beta, width {}{}", crate::apa::num(kappa, 3), super::bayes::cut(spec.alternative)));
+        if !spec.alternative.is_two_sided() {
+            set_text(&mut b, "bf.sided", spec.alternative.key());
+        }
+        let (name, inverse) = super::bayes::names(spec.alternative);
         b.tables.push(Table {
             id: "bayes".into(),
             title: "Bayes factors".into(),
-            columns: vec!["Pair".into(), "r".into(), "BF₁₀".into(), "BF₀₁".into(), "Evidence".into()],
+            columns: vec!["Pair".into(), "r".into(), name.into(), inverse.into(), "Evidence".into()],
             rows: bf_rows,
-            footnotes: vec![format!("Prior on the correlation: a beta distribution stretched over −1 to 1 with width {} (R's BayesFactor default).", crate::apa::num(kappa, 3))],
+            footnotes: {
+                let mut f = vec![format!("Prior on the correlation: a beta distribution stretched over −1 to 1 with width {} (R's BayesFactor default).", crate::apa::num(kappa, 3))];
+                if !spec.alternative.is_two_sided() {
+                    f.push(format!("One-sided: {name} compares a correlation {} zero (the prior cut to that side) with none. As BayesFactor does, it uses Jeffreys's close approximation to the likelihood, so BF₊₀ and BF₋₀ average to within about 0.1% of the exact BF₁₀.", if spec.alternative == super::sided::Alternative::Greater { "above" } else { "below" }));
+                }
+                f
+            },
         });
     }
     let smallest = results

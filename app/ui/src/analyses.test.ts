@@ -1,10 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ANALYSES, parseKey, restore } from './analyses';
+import { ANALYSES, dialogFor, optionShown, parseKey, restore } from './analyses';
 
 // The arguments each dialog would send, as recorded in a project. Reopening a result (Settings…) must give a dialog that
 // sends exactly these again.
 const SAMPLES: Record<string, Record<string, unknown>> = {
+  joint_display: { themes: ['code_12_present', 'code_20_present'], outcome: 'score', group: 'role', names: false, level: 0.9 },
+  custom_tables: { rows: ['sex', 'region'], nest: true, columns: ['smoker'], counts: ['count', 'column_percent'], scale: [], stats: ['n', 'mean', 'sd'], totals: true },
   crosstabs: { row: 'sex', column: 'smoker', percentages: ['row', 'total'], chi_square: true, continuity: false, expected: true, residuals: false, fisher: true, risk: true, ordinal: false, layer: 'region', bayes: true, sampling: 'rows' },
   ttest_one_sample: { test_variables: ['score', 'hours'], test_value: 60, alternative: 'greater', bayes: true, level: 0.9 },
   ttest_paired: { pairs: [['pre', 'post']], alternative: 'less', bayes: false, level: 0.95 },
@@ -81,11 +83,12 @@ const SAMPLES: Record<string, Record<string, unknown>> = {
   fleiss: { raters: ['i1', 'i2', 'i3'] },
   kripp: { raters: ['i1', 'i2', 'i3'], metric: 'ordinal' },
   icc: { raters: ['i1', 'i2', 'i3'], model: 'two_way', kind: 'consistency', unit: 'average', level: 0.95 },
-  chart_histogram: { kind: 'histogram', variables: ['score'], normal: true },
-  chart_boxplot: { kind: 'boxplot', variables: ['score'], group: 'cond' },
-  chart_bar: { kind: 'bar', variables: ['cond'], bar_stat: 'mean', mean_of: 'score' },
-  chart_scatter: { kind: 'scatter', x: 'hours', y: 'score', line: true },
-  chart_qq: { kind: 'qq', variables: ['score', 'hours'] },
+  chart_builder: { builder: true, kind: 'auto', variables: ['hours', 'score'], group: null, bar_stat: 'count', error: 'ci', level: 0.95, normal: false, line: false, title: null, x_label: null, y_label: null },
+  chart_histogram: { kind: 'histogram', variables: ['score'], normal: true, title: null, x_label: null, y_label: null },
+  chart_boxplot: { kind: 'boxplot', variables: ['score'], group: 'cond', title: null, x_label: null, y_label: null },
+  chart_bar: { kind: 'bar', variables: ['cond'], bar_stat: 'mean', mean_of: 'score', error: 'se', level: 0.95, title: 'Scores by condition', x_label: null, y_label: 'Mean score' },
+  chart_scatter: { kind: 'scatter', x: 'hours', y: 'score', line: true, title: null, x_label: null, y_label: null },
+  chart_qq: { kind: 'qq', variables: ['score', 'hours'], title: null, x_label: null, y_label: null },
 };
 
 test('every analysis has a sample here', () => {
@@ -128,4 +131,14 @@ test('a regression without later blocks or interactions sends empty lists', () =
   const def = ANALYSES.regression;
   const args = { dependent: 'score', covariates: ['hours'], factors: [], level: 0.95, blocks: [], interactions: [], center: false, plots: false, robust: null, bayes: false };
   assert.deepEqual(def.build(restore(def, args)), args);
+});
+
+test('the Chart Builder shows only the options of the chart chosen, and its results reopen in it', () => {
+  const def = ANALYSES.chart_builder;
+  const shown = (kind: string, error = 'ci') => def.options.filter((o) => optionShown(o, { kind, error }, def.options)).map((o) => o.key);
+  assert.deepEqual(shown('histogram'), ['kind', 'normal', 'title', 'x_label', 'y_label']);
+  assert.deepEqual(shown('bar'), ['kind', 'bar_stat', 'error', 'level', 'title', 'x_label', 'y_label']);
+  assert.ok(!shown('line', 'se').includes('level'), 'no confidence level for standard-error bars');
+  assert.equal(dialogFor('chart', { builder: true, kind: 'density' }), 'chart_builder');
+  assert.equal(dialogFor('chart', { kind: 'histogram' }), 'chart_histogram');
 });

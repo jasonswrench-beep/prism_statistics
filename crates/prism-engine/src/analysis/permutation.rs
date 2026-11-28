@@ -328,6 +328,9 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
                 let o = paired(&d, spec.resamples, spec.exact_limit, spec.seed);
                 (format!("Paired Permutation Test: {la} and {lc}"), "Mean difference", mean(&d), o, d.len(), total, tally, Vec::new())
             } else {
+                if let Some(l) = constant(&[x.clone(), y.clone()], &[la.clone(), lc.clone()]) {
+                    return Err(Error::Invalid(constant_reason(l)));
+                }
                 let o = correlation(&x, &y, spec.resamples, spec.exact_limit, spec.seed);
                 (format!("Permutation Test of Correlation: {la} and {lc}"), "Pearson r", pearson(&x, &y), o, x.len(), total, tally, Vec::new())
             }

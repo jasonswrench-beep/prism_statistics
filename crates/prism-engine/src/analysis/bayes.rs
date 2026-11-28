@@ -8,6 +8,9 @@
 //! * One-way ANOVA: the fixed-effects g prior of Rouder et al. (2012), scale 1/2, integrated over g.
 //! * Linear regression: the Zellner-Siow prior on the coefficients, scale √2/4 (`linearReg.R2stat`).
 //!
+//! Beside a one-sided t test or correlation the Bayes factor is one-sided too (BF₊₀ or BF₋₀): the prior cut to that side
+//! of zero, as BayesFactor's `nullInterval`.
+//!
 //! BF₁₀ above 1 favors the alternative (an effect); below 1, the null. One-dimensional integrals are done on log g by
 //! composite Simpson's rule over the whole range where the integrand matters.
 
@@ -15,21 +18,96 @@ use prismqda_stats::dist::ln_gamma;
 
 use super::common::{num, set, set_text, text};
 use super::linalg::{det, invert, Mat};
+use super::sided::Alternative;
 use crate::result::{ResultBundle, Table};
 
 /// Adds BF₁₀ (and BF₀₁) to a result: the fields `bf10` and `bf.prior`, and a table.
 pub fn add(b: &mut ResultBundle, log_bf10: f64, prior: &str) {
-    let bf = log_bf10.exp();
+    add_sided(b, log_bf10, prior, Alternative::TwoSided);
+}
+
+/// What a prior description adds for a one-sided alternative: ", cut to positive effects" or ", cut to negative effects".
+pub fn cut(alt: Alternative) -> &'static str {
+    match alt {
+        Alternative::TwoSided => "",
+        Alternative::Greater => ", cut to positive effects",
+        Alternative::Less => ", cut to negative effects",
+    }
+}
+
+/// The Bayes factor's name for an alternative: BF₁₀ for an effect in either direction, BF₊₀ for one above zero and
+/// BF₋₀ for one below; and the name of its inverse.
+pub fn names(alt: Alternative) -> (&'static str, &'static str) {
+    match alt {
+        Alternative::TwoSided => ("BF₁₀", "BF₀₁"),
+        Alternative::Greater => ("BF₊₀", "BF₀₊"),
+        Alternative::Less => ("BF₋₀", "BF₀₋"),
+    }
+}
+
+/// Adds a Bayes factor for the alternative the test asks about. A one-sided one keeps the field `bf10` (it is the
+/// Bayes factor of that alternative against no effect) and adds `bf.sided` ("greater" or "less").
+pub fn add_sided(b: &mut ResultBundle, log_bf: f64, prior: &str, alt: Alternative) {
+    let bf = log_bf.exp();
+    let (name, inverse) = names(alt);
     set(b, "bf10", bf);
-    set(b, "bf.log", log_bf10);
+    set(b, "bf.log", log_bf);
     set_text(b, "bf.prior", prior);
+    if !alt.is_two_sided() {
+        set_text(b, "bf.sided", alt.key());
+    }
+    let meaning = match alt {
+        Alternative::TwoSided => "if there is an effect".to_string(),
+        Alternative::Greater => "if the effect is above zero (the prior cut to positive effects)".to_string(),
+        Alternative::Less => "if the effect is below zero (the prior cut to negative effects)".to_string(),
+    };
     b.tables.push(Table {
         id: "bayes".into(),
         title: "Bayes factor".into(),
-        columns: vec!["BF₁₀".into(), "BF₀₁".into(), "Evidence".into(), "Prior".into()],
+        columns: vec![name.into(), inverse.into(), "Evidence".into(), "Prior".into()],
         rows: vec![vec![num(bf, 3), num(1.0 / bf, 3), text(describe(bf)), text(prior)]],
-        footnotes: vec!["BF₁₀ is how many times more likely the data are if there is an effect than if there is none (BF₀₁ = 1 / BF₁₀). Computed as R's BayesFactor package does with these priors.".into()],
+        footnotes: vec![format!("{name} is how many times more likely the data are {meaning} than if there is none ({inverse} = 1 / {name}). Computed as R's BayesFactor package does with these priors.")],
     });
+}
+
+/// ∫ exp(h(x)) dx over [lo, hi], for a log-integrand with one peak that may be very narrow; returns the log of the
+/// integral. The window is narrowed to where the integrand is within e⁻⁵⁰ of its peak before Simpson's rule is used.
+fn log_integral_between(h: &dyn Fn(f64) -> f64, lo: f64, hi: f64) -> f64 {
+    let (mut a, mut b) = (lo, hi);
+    let m = 2000usize;
+    for _ in 0..10 {
+        let w = (b - a) / m as f64;
+        let vals: Vec<f64> = (0..=m).map(|k| h(a + w * k as f64)).collect();
+        let hmax = vals.iter().copied().filter(|v| !v.is_nan()).fold(f64::NEG_INFINITY, f64::max);
+        if hmax == f64::NEG_INFINITY {
+            return f64::NEG_INFINITY;
+        }
+        let first = vals.iter().position(|v| *v > hmax - 50.0).unwrap_or(0);
+        let last = vals.iter().rposition(|v| *v > hmax - 50.0).unwrap_or(m);
+        let (na, nb) = ((a + w * (first as f64 - 1.0)).max(a), (a + w * (last as f64 + 1.0)).min(b));
+        let wide = last - first > 200;
+        a = na;
+        b = nb;
+        if wide {
+            break;
+        }
+    }
+    let steps = 20000usize;
+    let w = (b - a) / steps as f64;
+    let vals: Vec<f64> = (0..=steps).map(|k| h(a + w * k as f64)).collect();
+    let hmax = vals.iter().copied().filter(|v| !v.is_nan()).fold(f64::NEG_INFINITY, f64::max);
+    if hmax == f64::NEG_INFINITY {
+        return f64::NEG_INFINITY;
+    }
+    let sum: f64 = vals
+        .iter()
+        .enumerate()
+        .map(|(k, v)| {
+            let c = if k == 0 || k == steps { 1.0 } else if k % 2 == 1 { 4.0 } else { 2.0 };
+            if v.is_finite() { c * (v - hmax).exp() } else { 0.0 }
+        })
+        .sum();
+    hmax + (sum * w / 3.0).ln()
 }
 
 /// ∫ exp(h(u)) du over the real line, for a smooth unimodal log-integrand; returns the log of the integral.
@@ -66,12 +144,58 @@ fn log_ig_half(u: f64, scale: f64) -> f64 {
 /// `nu` the degrees of freedom.
 pub fn ttest_log_bf(t: f64, n: f64, nu: f64, r: f64) -> f64 {
     let null = -(nu + 1.0) / 2.0 * (1.0 + t * t / nu).ln();
-    let h = |u: f64| {
+    log_integral(&|u| ttest_weight(u, t, n, nu, r)) - null
+}
+
+/// The log of the t test's marginal likelihood given g = eᵘ (times the prior on g), up to a constant.
+fn ttest_weight(u: f64, t: f64, n: f64, nu: f64, r: f64) -> f64 {
+    let g = u.exp();
+    let a = 1.0 + n * g * r * r;
+    -0.5 * a.ln() - (nu + 1.0) / 2.0 * (1.0 + t * t / (a * nu)).ln() + log_ig_half(u, 0.5)
+}
+
+/// log of the t test's Bayes factor for an alternative: BF₁₀, or for a one-sided one BF₊₀ or BF₋₀ (the Cauchy prior
+/// cut to one side of zero, as BayesFactor's `nullInterval = c(0, Inf)` or `c(-Inf, 0)`).
+///
+/// A one-sided Bayes factor is BF₁₀ times the posterior probability of that side over its prior probability, ½. Given
+/// g, with σ integrated out under its Jeffreys prior, the posterior probability that the effect is above zero is a
+/// central t probability: P(δ > 0 | t, g) = F_{ν+1}(t·r·√(ng)·√((ν+1)/(t² + (1 + ngr²)ν))).
+pub fn ttest_log_bf_sided(t: f64, n: f64, nu: f64, r: f64, alt: Alternative) -> f64 {
+    let two = ttest_log_bf(t, n, nu, r);
+    let side = match alt {
+        Alternative::TwoSided => return two,
+        Alternative::Greater => 1.0,
+        Alternative::Less => -1.0,
+    };
+    let w = |u: f64| ttest_weight(u, t, n, nu, r);
+    let wp = |u: f64| {
         let g = u.exp();
         let a = 1.0 + n * g * r * r;
-        -0.5 * a.ln() - (nu + 1.0) / 2.0 * (1.0 + t * t / (a * nu)).ln() + log_ig_half(u, 0.5)
+        let x = t * r * (n * g).sqrt() * ((nu + 1.0) / (t * t + a * nu)).sqrt();
+        w(u) + prismqda_stats::dist::t_cdf(side * x, nu + 1.0).ln()
     };
-    log_integral(&h) - null
+    two + std::f64::consts::LN_2 + log_integral(&wp) - log_integral(&w)
+}
+
+/// log of the correlation's Bayes factor for an alternative: BF₁₀ (exact), or for a one-sided one BF₊₀ or BF₋₀ (the
+/// stretched beta prior cut to one side of zero). The one-sided ones are computed as BayesFactor's `correlationBF`
+/// does with a `nullInterval`: Jeffreys's approximation to the likelihood, (1 − ρ²)^((n−1)/2) (1 − ρr)^(3/2−n),
+/// integrated over that side and divided by its prior probability, ½.
+pub fn correlation_log_bf_sided(n: f64, r: f64, kappa: f64, alt: Alternative) -> f64 {
+    let (lo, hi) = match alt {
+        Alternative::TwoSided => return correlation_log_bf(n, r, kappa),
+        Alternative::Greater => (0.0, 1.0),
+        Alternative::Less => (-1.0, 0.0),
+    };
+    if n <= 2.0 {
+        return 0.0;
+    }
+    let a = 1.0 / kappa;
+    let lb = prismqda_stats::dist::ln_beta(a, a);
+    let h = |rho: f64| {
+        (n - 1.0) / 2.0 * (-rho * rho).ln_1p() - (n - 1.5) * (-rho * r).ln_1p() + (a - 1.0) * (((1.0 + rho) / 2.0).ln() + ((1.0 - rho) / 2.0).ln()) - lb - std::f64::consts::LN_2
+    };
+    log_integral_between(&h, lo, hi) + std::f64::consts::LN_2
 }
 
 /// log BF₁₀ of Pearson's r with n pairs (stretched beta prior of width κ; BayesFactor's .bf10Exact).

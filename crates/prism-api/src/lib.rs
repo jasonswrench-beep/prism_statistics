@@ -33,7 +33,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 /// The commands that run an analysis; each is recorded and can be run again.
-const ANALYSES: [&str; 79] = [
+const ANALYSES: [&str; 81] = [
     "ttest_independent",
     "frequencies",
     "descriptives",
@@ -41,6 +41,8 @@ const ANALYSES: [&str; 79] = [
     "ttest_paired",
     "anova_oneway",
     "crosstabs",
+    "custom_tables",
+    "joint_display",
     "correlation",
     "mann_whitney",
     "wilcoxon",
@@ -142,6 +144,20 @@ pub struct Session {
     pub(crate) review: Option<PathBuf>,
 }
 
+/// The data a result was made from, in words: "data version 2, after Recode". Versions count the recorded changes to
+/// the data; version 0 is the data before any of them.
+pub(crate) fn made_from(p: &Project, r: &StoredResult) -> Option<String> {
+    let v = r.data.as_ref()?;
+    if v.after == 0 {
+        return Some("data version 0, before any recorded change".into());
+    }
+    let n = p.operations.iter().filter(|o| o.before.is_some() && o.seq <= v.after).count();
+    Some(match p.operations.iter().find(|o| o.seq == v.after) {
+        Some(o) => format!("data version {n}, after {}", undo::label(&o.command).unwrap_or(o.command.as_str())),
+        None => "a version of the data whose change was later undone".into(),
+    })
+}
+
 /// A result as the Output tab shows it.
 #[derive(Debug, Clone, Serialize)]
 pub struct OutputItem {
@@ -153,6 +169,9 @@ pub struct OutputItem {
     pub stale: bool,
     /// The AI draft, when one was written.
     pub ai: Option<Value>,
+    /// The data the result was made from, in words ("data version 2, after Recode"); None for a result stored before
+    /// data versions were kept.
+    pub made_from: Option<String>,
     /// The command and arguments that made the result, so its dialog can be opened again with the same settings.
     pub command: String,
     pub args: Value,
@@ -675,15 +694,26 @@ impl Session {
                         o.insert("data".into(), serde_json::to_value(&settings).map_err(|e| e.to_string())?);
                     }
                 }
+                // A joint display names the PrismQDA project its themes came from, when this project is a case table
+                // that carries its part; recorded with the settings, so a rerun names the same project.
+                if c == "joint_display" && args.get("source").is_none_or(Value::is_null) {
+                    if let (Some(part), Some(o)) = (self.project()?.part_json().filter(|_| self.project().is_ok_and(|p| p.profile.as_deref() == Some(project::PROFILE_CASE_TABLE))), args.as_object_mut()) {
+                        let pr = &part["project"];
+                        if let (Some(name), Some(id)) = (pr["name"].as_str(), pr["id"].as_str()) {
+                            o.insert("source".into(), json!({ "name": name, "id": id, "exported": part["exported"], "codebook_version": part["codebook_version"], "sub_codes_counted": part["sub_codes_counted"] }));
+                        }
+                    }
+                }
                 let started = std::time::Instant::now();
                 let made = run_job(&self.project()?.dataset, c, &args)?;
                 let took = started.elapsed().as_secs_f64();
                 let seq = self.record(c, args)?;
                 let p = self.project_mut()?;
+                let version = prism_engine::versions::current(p);
                 let mut ids = Vec::new();
                 for (bundle, paragraph) in made {
                     let id = p.results.iter().map(|r| r.id).max().unwrap_or(0) + 1;
-                    p.results.push(StoredResult { id, operation: seq, bundle, paragraph, ai: None, checked: None });
+                    p.results.push(StoredResult { id, operation: seq, bundle, paragraph, ai: None, checked: None, data: Some(version.clone()) });
                     ids.push(id);
                 }
                 self.just_made(&ids, took);
@@ -1045,7 +1075,7 @@ impl Session {
         let stem = Path::new(file_name).file_stem().and_then(|s| s.to_str()).unwrap_or("Dataset").to_string();
         let (ds, report) = import::read_bytes(file_name, &stem, bytes, sheet).map_err(|e| e.to_string())?;
         let mut p = Project::new(ds, Some(Source { file_name: file_name.to_string(), report: report.clone() }));
-        p.operations.push(Operation { seq: 1, command: "import".into(), args: json!({ "file_name": file_name, "sheet": report.sheet }) });
+        p.operations.push(Operation { before: None, seq: 1, command: "import".into(), args: json!({ "file_name": file_name, "sheet": report.sheet }) });
         // Power analyses run before any data was open move into the new project.
         if let Some(old) = self.project.take().filter(|o| o.dataset.variables.is_empty()) {
             for op in old.operations.into_iter().filter(|o| o.command == "power") {
@@ -1056,7 +1086,7 @@ impl Session {
                     r.id = p.results.len() as u32 + 1;
                     p.results.push(r);
                 }
-                p.operations.push(Operation { seq, command: op.command, args: op.args });
+                p.operations.push(Operation { before: None, seq, command: op.command, args: op.args });
             }
         }
         self.project = Some(p);
@@ -1083,7 +1113,7 @@ impl Session {
     pub(crate) fn record(&mut self, command: &str, args: Value) -> Result<u32, String> {
         let p = self.project_mut()?;
         let seq = p.operations.iter().map(|o| o.seq).max().unwrap_or(0) + 1;
-        p.operations.push(Operation { seq, command: command.to_string(), args });
+        p.operations.push(Operation { before: None, seq, command: command.to_string(), args });
         self.changed();
         Ok(seq)
     }
@@ -1167,7 +1197,7 @@ impl Session {
                     }
                 };
                 let op = p.operations.iter().find(|o| o.seq == r.operation);
-                OutputItem { id: r.id, operation: r.operation, bundle: r.bundle.clone(), paragraph: r.paragraph.clone(), stale, ai: r.ai.clone(), command: op.map(|o| o.command.clone()).unwrap_or_default(), args: op.map(|o| o.args.clone()).unwrap_or(Value::Null) }
+                OutputItem { id: r.id, operation: r.operation, bundle: r.bundle.clone(), paragraph: r.paragraph.clone(), stale, ai: r.ai.clone(), made_from: made_from(p, r), command: op.map(|o| o.command.clone()).unwrap_or_default(), args: op.map(|o| o.args.clone()).unwrap_or(Value::Null) }
             })
             .collect()
     }
@@ -1215,6 +1245,7 @@ impl Session {
         let took = started.elapsed().as_secs_f64();
         let seq = self.record(&op.command, op.args.clone())?;
         let p = self.project_mut()?;
+        let version = prism_engine::versions::current(p);
         let at = p.results.iter().position(|r| r.operation == op.seq).unwrap_or(p.results.len());
         let old_ids: Vec<u32> = p.results.iter().filter(|r| r.operation == op.seq).map(|r| r.id).collect();
         p.results.retain(|r| r.operation != op.seq);
@@ -1223,7 +1254,7 @@ impl Session {
             .into_iter()
             .map(|(bundle, paragraph)| {
                 next += 1;
-                StoredResult { id: next, operation: seq, bundle, paragraph, ai: None, checked: None }
+                StoredResult { id: next, operation: seq, bundle, paragraph, ai: None, checked: None, data: Some(version.clone()) }
             })
             .collect();
         let new_ids: Vec<u32> = fresh.iter().map(|r| r.id).collect();
@@ -1606,6 +1637,13 @@ fn parallel<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> Option<R> + Sync) -
     answers
 }
 
+/// Runs one analysis command on a dataset and returns its results, without a session: for tests that run an analysis
+/// many times (the calibration suite), where opening a project for each run would be most of the time.
+#[doc(hidden)]
+pub fn run_command(ds: &Dataset, command: &str, args: &Value) -> Result<Vec<ResultBundle>, String> {
+    run_analysis(ds, command, args).map(|v| v.into_iter().map(|(b, _)| b).collect())
+}
+
 /// Runs one analysis command on a dataset. The same function serves a first run, a rerun and the out-of-date check.
 fn run_analysis(ds: &Dataset, command: &str, args: &Value) -> Result<Vec<(ResultBundle, Option<String>)>, String> {
     let settings: prism_engine::subset::DataSettings = args.get("data").map(|d| parse(d.clone())).transpose()?.unwrap_or_default();
@@ -1645,6 +1683,8 @@ fn run_on(ds: &Dataset, command: &str, args: &Value) -> Result<Vec<(ResultBundle
         "ttest_paired" => ttest_paired::run(ds, &spec(args)?).map_err(e)?,
         "anova_oneway" => anova_oneway::run(ds, &spec(args)?).map_err(e)?,
         "crosstabs" => vec![crosstabs::run(ds, &spec(args)?).map_err(e)?],
+        "custom_tables" => vec![prism_engine::analysis::custom_tables::run(ds, &spec(args)?).map_err(e)?],
+        "joint_display" => vec![prism_engine::analysis::joint_display::run(ds, &spec(args)?).map_err(e)?],
         "correlation" => correlation::run(ds, &spec(args)?).map_err(e)?,
         "mann_whitney" => rank_tests::mann_whitney(ds, &spec(args)?).map_err(e)?,
         "wilcoxon" => rank_tests::wilcoxon(ds, &spec(args)?).map_err(e)?,
@@ -2547,11 +2587,18 @@ mod tests {
         // A PrismQDA case table: how often each code appears, and where to match it with survey data.
         let table = dir.join("case-table.pstat");
         std::fs::copy(reference.join("pstat-examples/case-table.pstat"), &table).unwrap();
-        let r = Session::new().handle("open_project", json!({ "path": table.to_string_lossy() })).unwrap();
+        let mut qda = Session::new();
+        let r = qda.handle("open_project", json!({ "path": table.to_string_lossy() })).unwrap();
         let offer = &r["profile"];
         assert!(offer["about"].as_str().unwrap().contains("case_id"), "{offer}");
         assert_eq!(offer["suggestions"][0]["dialog"], "frequencies");
         assert_eq!(offer["suggestions"][0]["args"]["variables"], json!(["code_12_present", "code_13_present", "code_20_present"]));
+        // The joint display names the PrismQDA project from the case table's part, and records it with the settings.
+        let joint = offer["suggestions"].as_array().unwrap().iter().find(|o| o["dialog"] == "joint_display").unwrap().clone();
+        let out = qda.handle("joint_display", joint["args"].clone()).unwrap();
+        assert!(out[0]["bundle"]["method_note"].as_str().unwrap().contains("\"Caregiver interviews\" (id 9f2c4e7a0b1d4c3e8a6f5b2d1c0e9a8b"), "{out}");
+        assert_eq!(out[0]["args"]["source"]["codebook_version"], 3);
+        assert!(!out.to_string().contains("P01"), "no case names unless asked for");
         std::fs::remove_dir_all(&dir).ok();
     }
 

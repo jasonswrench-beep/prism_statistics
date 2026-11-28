@@ -685,7 +685,10 @@ fn analysis(cmd: &str, a: &Value) -> Option<Vec<String>> {
                 names.push(*st);
             }
             o.push(format!("print(lavaan::lavTestLRT({}))", names.join(", ")));
-            o.push(format!("print(sapply(list({}), lavaan::fitMeasures, fit.measures = c(\"chisq\", \"df\", \"cfi\", \"rmsea\", \"srmr\")))", names.iter().map(|n| format!("{n} = {n}")).collect::<Vec<_>>().join(", ")));
+            // With MLM or MLR, PrismStatistics reports the scaled χ² and the robust CFI and RMSEA (FIML-corrected with
+            // missing data, as lavaan's cfi.robust and rmsea.robust are).
+            let measures = if matches!(a["estimator"].as_str(), Some("mlm" | "mlr")) { r#"c("chisq", "df", "chisq.scaled", "cfi.robust", "rmsea.robust", "srmr")"# } else { r#"c("chisq", "df", "cfi", "rmsea", "srmr")"# };
+            o.push(format!("print(sapply(list({}), lavaan::fitMeasures, fit.measures = {measures}))", names.iter().map(|n| format!("{n} = {n}")).collect::<Vec<_>>().join(", ")));
         }
         "survey_estimates" | "survey_regression" => {
             let ids = a["cluster"].as_str().map_or("~1".to_string(), |c| format!("~{}", f(c)));
@@ -1295,6 +1298,46 @@ fn analysis(cmd: &str, a: &Value) -> Option<Vec<String>> {
             let model = if a["model"].as_str() == Some("one_way") { "oneway" } else { "twoway" };
             o.push(format!("print(irr::icc(na.omit(x[{}]), model = \"{model}\", type = {}, unit = {}, conf.level = {lv}))", vec_r(&strs(&a["raters"])), q(a["kind"].as_str().unwrap_or("agreement")), q(a["unit"].as_str().unwrap_or("single"))));
         }
+        "joint_display" => {
+            let themes = strs(&a["themes"]);
+            if themes.is_empty() {
+                o.push("themes <- grep(\"^code_[0-9]+_present$\", names(x), value = TRUE)".into());
+            } else {
+                o.push(format!("themes <- {}", vec_r(&themes)));
+            }
+            o.push("for (t in themes) { docs <- x[!is.na(x[[t]]), ]; cat(t, \": \", sum(docs[[t]] == 1), \" of \", nrow(docs), \" cases; evidence: \", paste(docs$case_id[docs[[t]] == 1], collapse = \", \"), \"\\n\", sep = \"\")".into());
+            if let Some(out) = a["outcome"].as_str() {
+                o.push(format!("  print(t.test({} ~ factor(docs[[t]], levels = c(1, 0)), data = docs, var.equal = FALSE, conf.level = {lv}))", f(out)));
+            }
+            if let Some(g) = a["group"].as_str() {
+                o.push(format!("  print(round(100 * prop.table(table(docs[[{}]], docs[[t]]), 1), 1))", q(g)));
+            }
+            o.push("}".into());
+        }
+        "custom_tables" => {
+            let rows = strs(&a["rows"]);
+            let cols = strs(&a["columns"]);
+            let scale = strs(&a["scale"]);
+            let by = |r: &[String]| r.iter().map(|v| col(v)).collect::<Vec<_>>().join(", ");
+            // The row variables, nested or one at a time, against each column variable (and all cases).
+            let row_sets: Vec<Vec<String>> = if rows.is_empty() { vec![Vec::new()] } else if a["nest"].as_bool() == Some(true) { vec![rows.clone()] } else { rows.iter().map(|r| vec![r.clone()]).collect() };
+            for set in &row_sets {
+                if scale.is_empty() {
+                    for c in &cols {
+                        o.push(format!("t <- table({}, {}); print(addmargins(t)); print(round(100 * prop.table(t, 1), 1)); print(round(100 * prop.table(t, 2), 1)); print(round(100 * prop.table(t), 1))", by(set), col(c)));
+                    }
+                    o.push(format!("print(addmargins(table({})))", by(set)));
+                } else {
+                    for s in &scale {
+                        let groups = if set.is_empty() { "rep(\"All cases\", nrow(x))".to_string() } else { format!("list({})", by(set)) };
+                        o.push(format!("print(aggregate({}, by = {groups}, FUN = function(v) c(n = sum(!is.na(v)), mean = mean(v, na.rm = TRUE), sd = sd(v, na.rm = TRUE), median = median(v, na.rm = TRUE), min = min(v, na.rm = TRUE), max = max(v, na.rm = TRUE), sum = sum(v, na.rm = TRUE))))", col(s)));
+                        for c in &cols {
+                            o.push(format!("print(tapply({}, list({}, {}), mean, na.rm = TRUE))  # the mean in each cell; the other statistics likewise", col(s), by(set), col(c)));
+                        }
+                    }
+                }
+            }
+        }
         "chart" => {
             let vars = strs(&a["variables"]);
             match a["kind"].as_str()? {
@@ -1334,6 +1377,27 @@ fn analysis(cmd: &str, a: &Value) -> Option<Vec<String>> {
                         o.push(format!("qqnorm({c}, main = \"\", ylab = {}); qqline({c})", q(v), c = col(v)));
                     }
                 }
+                "density" => {
+                    for v in &vars {
+                        o.push(format!("v <- na.omit({}); plot(density(v), main = \"\", xlab = {}); rug(v)", col(v), q(v)));
+                    }
+                }
+                "strip" => {
+                    for v in &vars {
+                        match a["group"].as_str() {
+                            Some(g) => o.push(format!("stripchart({} ~ factor({}), data = x, method = \"stack\", vertical = TRUE, pch = 1, xlab = {}, ylab = {})", f(v), f(g), q(g), q(v))),
+                            None => o.push(format!("stripchart({}, method = \"stack\", vertical = TRUE, pch = 1, ylab = {})", col(v), q(v))),
+                        }
+                    }
+                }
+                "line" => {
+                    let (xv, yv) = (a["x"].as_str()?, a["y"].as_str()?);
+                    o.push(format!("means <- tapply({}, {}, mean, na.rm = TRUE); plot(means, type = \"b\", pch = 19, xaxt = \"n\", xlab = {}, ylab = {}); axis(1, at = seq_along(means), labels = names(means))  # error bars: see the means table", col(yv), col(xv), q(xv), q(&format!("Mean {yv}"))));
+                }
+                "heatmap" => {
+                    o.push(format!("r <- cor(x[{}], use = \"pairwise.complete.obs\"); print(round(r, 2))", vec_r(&vars)));
+                    o.push("image(seq_len(ncol(r)), seq_len(nrow(r)), abs(r)[, nrow(r):1], col = grey.colors(20, 1, 0.3), axes = FALSE, xlab = \"\", ylab = \"\"); axis(1, seq_len(ncol(r)), colnames(r)); axis(2, seq_len(nrow(r)), rev(rownames(r)))".into());
+                }
                 _ => return None,
             }
         }
@@ -1370,31 +1434,44 @@ fn analysis(cmd: &str, a: &Value) -> Option<Vec<String>> {
     }
     if a["bayes"].as_bool() == Some(true) {
         let rs = a["prior_scale"].as_f64().map(|v| format!(", rscale = {v}")).unwrap_or_default();
+        // A one-sided test gets a one-sided Bayes factor: the first one printed is for that side.
+        let side = a["alternative"].as_str().unwrap_or("two_sided");
+        let ni = match side {
+            "greater" => ", nullInterval = c(0, Inf)",
+            "less" => ", nullInterval = c(-Inf, 0)",
+            _ => "",
+        };
+        let rs_t = format!("{rs}{ni}");
+        let rs_c = format!("{rs}{}", match side {
+            "greater" => ", nullInterval = c(0, 1)",
+            "less" => ", nullInterval = c(-1, 0)",
+            _ => "",
+        });
         o.push("# Bayes factor (install.packages(\"BayesFactor\") once):".into());
         match cmd {
             "ttest_one_sample" => {
                 for v in strs(&a["test_variables"]) {
-                    o.push(format!("print(BayesFactor::ttestBF(na.omit({}), mu = {}{rs}))", col(&v), r_num(num(&a["test_value"], 0.0))));
+                    o.push(format!("print(BayesFactor::ttestBF(na.omit({}), mu = {}{rs_t}))", col(&v), r_num(num(&a["test_value"], 0.0))));
                 }
             }
             "ttest_paired" => {
                 for pr in a["pairs"].as_array().into_iter().flatten() {
                     let pr = strs(pr);
-                    o.push(format!("dd <- na.omit(x[c({}, {})]); print(BayesFactor::ttestBF(dd[[1]], dd[[2]], paired = TRUE{rs}))", q(&pr[0]), q(&pr[1])));
+                    o.push(format!("dd <- na.omit(x[c({}, {})]); print(BayesFactor::ttestBF(dd[[1]], dd[[2]], paired = TRUE{rs_t}))", q(&pr[0]), q(&pr[1])));
                 }
             }
             "ttest_independent" => {
                 let g = a["grouping_variable"].as_str().unwrap_or("");
                 let groups = a["groups"].as_array().cloned().unwrap_or_default();
                 for v in strs(&a["test_variables"]) {
-                    o.push(format!("print(BayesFactor::ttestBF(na.omit({c}[{gc} %in% {}]), na.omit({c}[{gc} %in% {}]){rs}))", r_num(groups.first().map_or(1.0, |v| num(v, 1.0))), r_num(groups.get(1).map_or(2.0, |v| num(v, 2.0))), c = col(&v), gc = col(g)));
+                    o.push(format!("print(BayesFactor::ttestBF(na.omit({c}[{gc} %in% {}]), na.omit({c}[{gc} %in% {}]){rs_t}))", r_num(groups.first().map_or(1.0, |v| num(v, 1.0))), r_num(groups.get(1).map_or(2.0, |v| num(v, 2.0))), c = col(&v), gc = col(g)));
                 }
             }
             "correlation" => {
                 let vars = strs(&a["variables"]);
                 for i in 0..vars.len() {
                     for j in (i + 1)..vars.len() {
-                        o.push(format!("dd <- na.omit(x[c({}, {})]); print(BayesFactor::correlationBF(dd[[1]], dd[[2]]{rs}))", q(&vars[i]), q(&vars[j])));
+                        o.push(format!("dd <- na.omit(x[c({}, {})]); print(BayesFactor::correlationBF(dd[[1]], dd[[2]]{rs_c}))", q(&vars[i]), q(&vars[j])));
                     }
                 }
             }
@@ -1747,7 +1824,10 @@ pub fn script(p: &Project) -> String {
                 out.push(format!("d <- reshape({keep}, direction = \"wide\", idvar = {}, timevar = {}, sep = \"_\"); rownames(d) <- NULL", vec_r(&ids), q(index)));
             }
             cmd => {
-                if let Some(code) = analysis(cmd, &op.args) {
+                // A chart is written as it was drawn: its result's settings hold the kind the Chart Builder suggested
+                // and the roles it took from the variables.
+                let drawn = (cmd == "chart").then(|| p.results.iter().find(|r| r.operation == op.seq).map(|r| r.bundle.settings.clone())).flatten().filter(|s| s["kind"].is_string());
+                if let Some(code) = analysis(cmd, drawn.as_ref().unwrap_or(&op.args)) {
                     n += 1;
                     out.push(String::new());
                     let title = p.results.iter().find(|r| r.operation == op.seq).map(|r| r.bundle.title.clone()).unwrap_or_else(|| cmd.to_string());
@@ -1823,6 +1903,67 @@ mod tests {
         assert!(r.contains("d[1, \"y\"] <- 10"), "{r}");
         assert!(r.contains("power.t.test(delta = 0.5, sd = 1, sig.level = 0.05, power = 0.8, type = \"two.sample\")"), "{r}");
         assert!(r.contains("# 1. Independent-Samples T Test"), "{r}");
+    }
+
+    /// The Chart Builder's charts are written as they were drawn: a suggested chart as the kind suggested.
+    #[test]
+    fn the_chart_builders_charts_become_r() {
+        let mut s = Session::new();
+        s.handle("open_text", json!({ "name": "charts.csv", "text": "g,y,z,w\na,3,2,1\na,4,5,2\na,6,3,2\nb,5,6,4\nb,7,7,3\nb,9,8,5\n" })).unwrap();
+        for args in [
+            json!({ "builder": true, "kind": "auto", "variables": ["y", "z"] }),
+            json!({ "builder": true, "kind": "density", "variables": ["y"] }),
+            json!({ "builder": true, "kind": "strip", "variables": ["y"], "group": "g" }),
+            json!({ "builder": true, "kind": "line", "variables": ["z", "y"], "error": "se" }),
+            json!({ "builder": true, "kind": "heatmap", "variables": ["y", "z", "w"] }),
+        ] {
+            s.handle("chart", args).unwrap();
+        }
+        let r = super::script(s.project.as_ref().unwrap());
+        for line in [
+            "plot(x[[\"y\"]], x[[\"z\"]], xlab = \"y\", ylab = \"z\")",
+            "plot(density(v), main = \"\", xlab = \"y\"); rug(v)",
+            "stripchart(`y` ~ factor(`g`), data = x, method = \"stack\"",
+            "means <- tapply(x[[\"y\"]], x[[\"z\"]], mean, na.rm = TRUE)",
+            "r <- cor(x[c(\"y\", \"z\", \"w\")], use = \"pairwise.complete.obs\")",
+        ] {
+            assert!(r.contains(line), "{line}\n{r}");
+        }
+        if let Ok(dir) = std::env::var("PRISM_R_OUT") {
+            std::fs::write(std::path::Path::new(&dir).join("charts.R"), &r).unwrap();
+            std::fs::write(std::path::Path::new(&dir).join("charts.csv"), "g,y,z,w\na,3,2,1\na,4,5,2\na,6,3,2\nb,5,6,4\nb,7,7,3\nb,9,8,5\n").unwrap();
+        }
+    }
+
+    #[test]
+    fn a_joint_display_becomes_r() {
+        let csv = std::fs::read_to_string(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../prism-engine/tests/reference/joint_cases.csv")).unwrap();
+        let mut s = Session::new();
+        s.handle("open_text", json!({ "name": "joint_cases.csv", "text": csv })).unwrap();
+        s.handle("joint_display", json!({ "outcome": "score", "group": "role" })).unwrap();
+        let r = super::script(s.project.as_ref().unwrap());
+        assert!(r.contains("themes <- grep(\"^code_[0-9]+_present$\", names(x), value = TRUE)"), "{r}");
+        assert!(r.contains("print(t.test(`score` ~ factor(docs[[t]], levels = c(1, 0)), data = docs, var.equal = FALSE, conf.level = 0.95))"), "{r}");
+        if let Ok(dir) = std::env::var("PRISM_R_OUT") {
+            std::fs::write(std::path::Path::new(&dir).join("joint.R"), &r).unwrap();
+            std::fs::write(std::path::Path::new(&dir).join("joint_cases.csv"), &csv).unwrap();
+        }
+    }
+
+    #[test]
+    fn custom_tables_become_r() {
+        let csv = "g,h,y,z\na,1,3,2\na,2,4,\na,1,6,3\nb,2,5,6\nb,1,7,7\nb,2,,8\n";
+        let mut s = Session::new();
+        s.handle("open_text", json!({ "name": "tables.csv", "text": csv })).unwrap();
+        s.handle("custom_tables", json!({ "rows": ["g", "h"], "nest": true, "columns": ["h"], "counts": ["count", "row_percent"] })).unwrap();
+        s.handle("custom_tables", json!({ "rows": ["g"], "columns": ["h"], "scale": ["y", "z"] })).unwrap();
+        let r = super::script(s.project.as_ref().unwrap());
+        assert!(r.contains("t <- table(x[[\"g\"]], x[[\"h\"]], x[[\"h\"]]); print(addmargins(t))"), "{r}");
+        assert!(r.contains("print(aggregate(x[[\"y\"]], by = list(x[[\"g\"]]), FUN = function(v) c(n = sum(!is.na(v))"), "{r}");
+        if let Ok(dir) = std::env::var("PRISM_R_OUT") {
+            std::fs::write(std::path::Path::new(&dir).join("tables.R"), &r).unwrap();
+            std::fs::write(std::path::Path::new(&dir).join("tables.csv"), csv).unwrap();
+        }
     }
 
     #[test]
@@ -2016,17 +2157,17 @@ abc", "apply": true })).unwrap();
                     _ => {}
                 }
             }
-            p.operations.push(prism_engine::project::Operation { seq: 90, command: "compute_variable".into(), args: json!({ "target": evil, "formula": "y + 1" }) });
-            p.operations.push(prism_engine::project::Operation { seq: 91, command: "append_cases".into(), args: json!({ "file_name": evil, "path": evil }) });
-            p.operations.push(prism_engine::project::Operation { seq: 92, command: "descriptives".into(), args: json!({ "variables": ["y"], "data": { "filter": "y > 1 & system('calc')" } }) });
-            p.operations.push(prism_engine::project::Operation { seq: 93, command: "ttest_one_sample".into(), args: json!({ "test_variables": [evil], "test_value": 0 }) });
-            p.operations.push(prism_engine::project::Operation { seq: 94, command: "sem".into(), args: json!({ "model": evil }) });
+            p.operations.push(prism_engine::project::Operation { before: None, seq: 90, command: "compute_variable".into(), args: json!({ "target": evil, "formula": "y + 1" }) });
+            p.operations.push(prism_engine::project::Operation { before: None, seq: 91, command: "append_cases".into(), args: json!({ "file_name": evil, "path": evil }) });
+            p.operations.push(prism_engine::project::Operation { before: None, seq: 92, command: "descriptives".into(), args: json!({ "variables": ["y"], "data": { "filter": "y > 1 & system('calc')" } }) });
+            p.operations.push(prism_engine::project::Operation { before: None, seq: 93, command: "ttest_one_sample".into(), args: json!({ "test_variables": [evil], "test_value": 0 }) });
+            p.operations.push(prism_engine::project::Operation { before: None, seq: 94, command: "sem".into(), args: json!({ "model": evil }) });
             let models = ["y ~ a*g\nx := system('calc')", "y ~ a*g\nx := system(a)", "y ~ a*g\na == system(a)", "y ~ a*g\na < system(a)", "y ~ a*g\nx := unlink", "# \"\ny ~ a*g # \" ; x := system(a)", "y ~ calc*g\nf =~ a*g + efa*system\n(calc)*a == a"];
             for m in models {
-                p.operations.push(prism_engine::project::Operation { seq: 100, command: "sem".into(), args: json!({ "model": m }) });
-                p.operations.push(prism_engine::project::Operation { seq: 101, command: "sem_invariance".into(), args: json!({ "model": m, "group": "g" }) });
+                p.operations.push(prism_engine::project::Operation { before: None, seq: 100, command: "sem".into(), args: json!({ "model": m }) });
+                p.operations.push(prism_engine::project::Operation { before: None, seq: 101, command: "sem_invariance".into(), args: json!({ "model": m, "group": "g" }) });
             }
-            p.operations.push(prism_engine::project::Operation { seq: 103, command: "sem_invariance".into(), args: json!({ "model": "y ~ a*g", "group": "g", "steps": ["configural", "system"] }) });
+            p.operations.push(prism_engine::project::Operation { before: None, seq: 103, command: "sem_invariance".into(), args: json!({ "model": "y ~ a*g", "group": "g", "steps": ["configural", "system"] }) });
             // One setting at a time holds an R command that needs no line break, or a word that is no option.
             for v in ["within\"); system('calc'); c(\"", "system", "x; system(1)"] {
                 for (cmd, key) in [("panel", "model"), ("panel", "effect"), ("pgmm", "model"), ("pgmm", "effect"), ("pgmm", "transformation")] {
@@ -2034,7 +2175,7 @@ abc", "apply": true })).unwrap();
                     let v = if key == "transformation" && v == "system" { "levels" } else { v };
                     let mut args = json!({ "dependent": "y", "covariates": ["y2"], "individual": "g", "time": "y2" });
                     args[key] = json!(v);
-                    p.operations.push(prism_engine::project::Operation { seq: 102, command: cmd.into(), args });
+                    p.operations.push(prism_engine::project::Operation { before: None, seq: 102, command: cmd.into(), args });
                 }
             }
             for r in &mut p.results {

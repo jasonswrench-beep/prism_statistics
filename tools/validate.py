@@ -204,7 +204,9 @@ def main():
     signoff(suites)
     os.makedirs(os.path.dirname(a.out), exist_ok=True)
     open(a.out, "w", encoding="utf-8", newline="\n").write("\n".join(L))
-    print(f"{passed}/{total} passed; report written to {os.path.relpath(a.out, ROOT)}")
+    # A report on another drive has no path relative to the repository.
+    shown = os.path.relpath(a.out, ROOT) if os.path.splitdrive(os.path.abspath(a.out))[0].lower() == os.path.splitdrive(ROOT)[0].lower() else a.out
+    print(f"{passed}/{total} passed; report written to {shown}")
     changed = bool(regen and regen[1])
     sys.exit(1 if failed or changed else 0)
 

@@ -14,7 +14,7 @@ Choose **Analyze › Compare Means › Independent-Samples T Test** (or the tool
 - **Test**: **Welch, unequal variances** (default) or **Student, pooled variance**, which assumes equal spread.
 - **Hypothesis**: **Two-sided** (default), **One-sided, first group higher**, or **One-sided, first group lower**.
 - **Confidence interval**: **Level (%)**, default 95. A one-sided test gives a one-sided interval.
-- **Bayes factor**: adds BF₁₀ with R's BayesFactor default prior; off by default.
+- **Bayes factor**: adds BF₁₀ with R's BayesFactor default prior; off by default. With a one-sided hypothesis it is one-sided too: BF₊₀ (an effect above zero) or BF₋₀ (below), the prior cut to that side.
 
 ## What you get
 - **Group statistics**: N, mean, SD and standard error for each group.
@@ -25,4 +25,4 @@ Choose **Analyze › Compare Means › Independent-Samples T Test** (or the tool
 Groups are chosen by code, never by label or position, so relabeling a group can't change which cases are compared.
 
 ## Checked against
-R's `t.test()` (both the Welch and pooled versions) and BayesFactor's `ttestBF()`.
+R's `t.test()` (both the Welch and pooled versions) and BayesFactor's `ttestBF()`, with `nullInterval` for one-sided Bayes factors.

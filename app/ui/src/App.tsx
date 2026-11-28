@@ -480,7 +480,7 @@ export function App() {
       items: [
         { label: 'Help me choose…', shortcut: 'Ctrl+Shift+H', onSelect: () => setChoosing(true) },
         '-',
-        { label: 'Descriptive Statistics', submenu: [{ label: 'Frequencies…', onSelect: () => setDialog('frequencies'), disabled: needData }, { label: 'Descriptives…', onSelect: () => setDialog('descriptives'), disabled: needData }, open('explore', 'Explore…'), open('bootstrap', 'Bootstrap…'), open('crosstabs', 'Crosstabs…')] },
+        { label: 'Descriptive Statistics', submenu: [{ label: 'Frequencies…', onSelect: () => setDialog('frequencies'), disabled: needData }, { label: 'Descriptives…', onSelect: () => setDialog('descriptives'), disabled: needData }, open('explore', 'Explore…'), open('bootstrap', 'Bootstrap…'), open('crosstabs', 'Crosstabs…'), open('custom_tables', 'Custom Tables…')] },
         {
           label: 'Compare Means',
           submenu: [open('ttest_one_sample', 'One-Sample T Test…'), { label: 'Independent-Samples T Test…', onSelect: () => setDialog('ttest'), disabled: needData }, open('ttest_paired', 'Paired-Samples T Test…'), open('anova_oneway', 'One-Way ANOVA…'), open('yuen', 'Yuen’s Test (Trimmed Means)…'), open('yuen_paired', 'Paired Yuen Test…'), open('trimmed_anova', 'Robust ANOVA (Trimmed Means)…'), open('anova_factorial', 'Factorial ANOVA (Type III)…'), open('rm_anova', 'Repeated-Measures ANOVA…'), open('manova', 'MANOVA…')],
@@ -499,6 +499,7 @@ export function App() {
         { label: 'Missing Values', submenu: [open('missing_patterns', 'Missing Data Patterns…'), open('mi_regression', 'Regression with Multiple Imputation…')] },
         { label: 'Mixed Models', submenu: [open('mixed_model', 'Linear Mixed Model…'), open('gee', 'Generalized Estimating Equations…')] },
         { label: 'Dimension Reduction', submenu: [open('factor', 'Factor Analysis…')] },
+        { label: 'Mixed Methods', submenu: [open('joint_display', 'Joint Display…')] },
         { label: 'Scale', submenu: [open('reliability', 'Reliability Analysis…'), open('item_analysis', 'Test Scoring and Item Analysis…'), open('kappa', 'Cohen’s Kappa…'), open('fleiss', 'Fleiss’ Kappa…'), open('kripp', 'Krippendorff’s Alpha…'), open('icc', 'Intraclass Correlation…'), open('irt', 'Item Response Theory…')] },
         open('kirkpatrick', 'Training Evaluation (Kirkpatrick Levels)…'),
         {
@@ -509,7 +510,7 @@ export function App() {
         { label: 'Power Analysis…', onSelect: () => setDialog('power') },
       ],
     },
-    { label: 'Graphs', items: [open('chart_histogram', 'Histogram…'), open('chart_boxplot', 'Box Plot…'), open('chart_bar', 'Bar Chart…'), open('chart_scatter', 'Scatterplot…'), open('chart_qq', 'Normal Q-Q Plot…')] },
+    { label: 'Graphs', items: [open('chart_builder', 'Chart Builder…'), open('chart_histogram', 'Histogram…'), open('chart_boxplot', 'Box Plot…'), open('chart_bar', 'Bar Chart…'), open('chart_scatter', 'Scatterplot…'), open('chart_qq', 'Normal Q-Q Plot…')] },
     { label: 'Results', items: [{ label: 'Clear output', disabled: needData, onSelect: async () => (setOutput(await call<OutputItem[]>('clear_results')), refresh()) }] },
     { label: 'Tools', items: [{ label: 'AI writing…', onSelect: () => setDialog('ai') }, { label: 'Connect an AI assistant…', onSelect: () => setDialog('mcp') }, '-', { label: 'Settings…', onSelect: () => setDialog('settings') }] },
     {

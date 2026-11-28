@@ -13,7 +13,7 @@ Choose **Analyze › Compare Means › One-Sample T Test**. Move one or more num
 ## Options
 - **Test value**: the mean is compared with this value; default 0.
 - **Hypothesis**: **Two-sided (default)**, **One-sided: the mean is above the test value**, or **One-sided: the mean is below the test value**.
-- **Bayes factor**: BF₁₀ with R's BayesFactor default prior; off by default.
+- **Bayes factor**: BF₁₀ with R's BayesFactor default prior; off by default. With a one-sided hypothesis it is one-sided too: BF₊₀ (an effect above zero) or BF₋₀ (below), the prior cut to that side.
 - **Confidence interval (%)**: default 95.
 
 ## What you get
@@ -24,4 +24,4 @@ Choose **Analyze › Compare Means › One-Sample T Test**. Move one or more num
 Each test variable uses its own valid values, so N can differ between variables.
 
 ## Checked against
-R's `t.test(x, mu = ...)` and BayesFactor's `ttestBF()`.
+R's `t.test(x, mu = ...)` and BayesFactor's `ttestBF()`, with `nullInterval` for one-sided Bayes factors.

@@ -24,9 +24,14 @@ impl<T: Copy> Slot<T> {
     }
 }
 
-/// The cells of a numeric variable. Text variables are refused with a plain message.
+/// The largest size of value an analysis takes: squares and cross-products of larger ones overflow (10^308), which
+/// would turn a standard deviation or a sum of squares into infinity.
+pub const MAX_MAGNITUDE: f64 = 1e100;
+
+/// The cells of a numeric variable. Text variables are refused with a plain message, and so are values too large to
+/// compute with ([`MAX_MAGNITUDE`]).
 pub fn numeric(ds: &Dataset, name: &str) -> Result<Vec<Slot<f64>>> {
-    Ok(ds
+    let cells: Vec<Slot<f64>> = ds
         .numeric_cells(name)?
         .into_iter()
         .map(|c| match c {
@@ -34,7 +39,23 @@ pub fn numeric(ds: &Dataset, name: &str) -> Result<Vec<Slot<f64>>> {
             NumericCell::SystemMissing => Slot::Empty,
             NumericCell::UserMissing(_) => Slot::UserMissing,
         })
-        .collect())
+        .collect();
+    if let Some(big) = cells.iter().filter_map(Slot::value).find(|v| v.abs() > MAX_MAGNITUDE) {
+        let shown = ds.variable(name).map(|v| v.display_name().to_string()).unwrap_or_else(|_| name.to_string());
+        return Err(Error::Invalid(format!("{shown} holds values as large as {big:.3e}, too large to compute with accurately (the limit is 1e100). Rescale it, for example by dividing it by a power of ten with Transform › Compute Variable, and run the analysis again.")));
+    }
+    Ok(cells)
+}
+
+/// The first of these columns whose values are all the same (or that has none), by its label: such a variable has no
+/// variance, so no correlation, standardized coefficient or R² can be computed with it.
+pub fn constant<'a>(cols: &[Vec<f64>], labels: &'a [String]) -> Option<&'a str> {
+    cols.iter().zip(labels).find(|(c, _)| c.first().is_none_or(|f| c.iter().all(|v| v == f))).map(|(_, l)| l.as_str())
+}
+
+/// The plain reason for [`constant`].
+pub fn constant_reason(label: &str) -> String {
+    format!("{label} has the same value for every case used, so it has no variance and the analysis can't be computed with it. Leave it out, or check that the right variable and cases were chosen.")
 }
 
 /// One category of a grouping variable: its code (numeric variables) or its text, and the label output shows.

@@ -53,6 +53,10 @@ pub struct Operation {
     pub seq: u32,
     pub command: String,
     pub args: Value,
+    /// For a change to the data: what turns the data after it back into the data before (versions.rs), so the data a
+    /// result was made from can be rebuilt after later changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<crate::versions::DataPatch>,
 }
 
 /// A result kept in the project, linked to the operation that made it.
@@ -70,6 +74,9 @@ pub struct StoredResult {
     /// out of date. Only a hint: a fingerprint that doesn't match the data means the result is checked again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checked: Option<(u64, bool)>,
+    /// The data the result was made from (versions.rs). None for a result stored before versions were kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<crate::versions::DataVersion>,
 }
 
 /// One block of the Report Builder's layout.
@@ -225,6 +232,9 @@ pub fn profile_suggestions(p: &Project) -> Option<(String, Vec<Suggestion>)> {
             if !counts.is_empty() {
                 out.push(Suggestion { dialog: "descriptives".into(), label: "Excerpts per case for each code".into(), args: serde_json::json!({ "variables": counts }) });
             }
+            if !present.is_empty() {
+                out.push(Suggestion { dialog: "joint_display".into(), label: "Themes case by case, with the cases as evidence (joint display)".into(), args: serde_json::json!({ "themes": present, "names": false, "level": 0.95 }) });
+            }
             let about = format!(
                 "This file is {}'s case table: {} cases, with {} code{} applied in each. To set it beside survey data, open the survey file and use Data › Add Variables with this file, matching on case_id.",
                 by("PrismQDA"),
@@ -240,7 +250,10 @@ pub fn profile_suggestions(p: &Project) -> Option<(String, Vec<Suggestion>)> {
 
 /// Writes the project to bytes (a zip archive holding `project.json`).
 pub fn to_bytes(project: &Project) -> Result<Vec<u8>> {
-    let json = serde_json::to_vec(project).map_err(|e| Error::Invalid(format!("The project could not be written: {e}")))?;
+    // Only the data versions some result still needs are written (versions.rs).
+    let mut kept = project.clone();
+    crate::versions::prune(&mut kept);
+    let json = serde_json::to_vec(&kept).map_err(|e| Error::Invalid(format!("The project could not be written: {e}")))?;
     let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
     let options = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
     zip.start_file(ENTRY, options).map_err(zip_error)?;
@@ -327,7 +340,8 @@ pub fn backup_path(path: &Path) -> PathBuf {
     path.with_file_name(format!("{stem}.backup.{EXTENSION}"))
 }
 
-/// Writes bytes to a temporary file beside `path`, flushes them to disk, reads them back, then renames the file into place.
+/// Writes bytes to a temporary file beside `path` (a name of its own, see [`temp_path`]), flushes them to disk, reads them
+/// back, then renames the file into place, so a reader sees the old file or the new one and never part of either.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     let tmp = temp_path(path);
     let written = (|| -> std::io::Result<()> {
@@ -361,9 +375,13 @@ pub fn load(path: &Path) -> Result<Project> {
     from_bytes(&std::fs::read(path)?)
 }
 
+/// A temporary name beside `path` that no other save uses: two windows (or a window's save and its recovery copy)
+/// writing the same file at once each write their own, so neither renames the other's half-written bytes into place.
 fn temp_path(path: &Path) -> PathBuf {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut name = path.file_name().map(|n| n.to_os_string()).unwrap_or_default();
-    name.push(".saving");
+    name.push(format!(".{}-{n}.saving", std::process::id()));
     path.with_file_name(name)
 }
 
@@ -384,7 +402,7 @@ mod tests {
         g.value_labels = vec![ValueLabel { value: 1.0, label: "One".into() }];
         g.missing_values = vec![9.0];
         let mut p = Project::new(ds, Some(Source { file_name: "study.csv".into(), report: ImportReport::default() }));
-        p.operations.push(Operation { seq: 1, command: "frequencies".into(), args: serde_json::json!({ "variables": ["g"] }) });
+        p.operations.push(Operation { before: None, seq: 1, command: "frequencies".into(), args: serde_json::json!({ "variables": ["g"] }) });
         p
     }
 
@@ -398,7 +416,7 @@ mod tests {
         assert_eq!(load(&path).unwrap(), p);
         // Saving again replaces the file and leaves no temporary file behind.
         save(&path, &p).unwrap();
-        assert!(!temp_path(&path).exists());
+        assert!(std::fs::read_dir(&dir).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().ends_with(".saving")));
         // The second save kept the first as the backup.
         assert_eq!(backup_path(&path), dir.join("study.backup.pstat"));
         assert_eq!(load(&backup_path(&path)).unwrap(), p);

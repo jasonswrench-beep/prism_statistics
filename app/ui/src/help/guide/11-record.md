@@ -24,7 +24,7 @@ Export the record with the buttons at the bottom of the screen, as .docx, HTML o
 
 - Your comments are marked as the instructor's. The student's entries can't be changed in the copy.
 - Saving asks for a new name, and saving over the submitted file is refused, so it stays exactly as it was submitted.
-- **Check the numbers** runs every analysis again on the project's data and says, result by result, whether it gives the same numbers. A result made before the data were changed can't be checked this way, and a result made by an earlier version of a method says so.
+- **Check the numbers** runs every analysis again on the data it was made from and says, result by result, whether it gives the same numbers. The project keeps a version of the data at each change (a cell edit, Recode, Sort Cases, each command of a script), so a result made before the data were changed is checked against the version it read, and the Output names that version ("data version 2, after Recode"). A result made from a change that was later undone, or stored before PrismStatistics kept versions, can't be checked and says so; so does a result made by an earlier version of a method. The original data file is never changed.
 
 ## What the record is and isn't
 

@@ -238,7 +238,7 @@ export function OutputView({ items, onCopied, onChanged, onExport, onEdit, aiRea
                   </span>
                 )}
               </div>
-              {it.stale && <div className="rmeta" style={{ color: 'var(--warn-ink)' }}>Running this analysis again now gives different numbers: the data changed after it was run (for example a new missing-value code), or a newer version of PrismStatistics computes it differently (the changelog says which). Run it again to update.</div>}
+              {it.stale && <div className="rmeta" style={{ color: 'var(--warn-ink)' }}>Running this analysis again now gives different numbers: the data changed after it was run (for example a new missing-value code), or a newer version of PrismStatistics computes it differently (the changelog says which). Run it again to update.{it.made_from ? ` It was made from ${it.made_from}; Check the numbers on the Record screen checks it against those data.` : ''}</div>}
               <div className="rmeta">
                 {b.method_id === 'power' ? 'Planning: no data used.' : `${b.cases.analyzed} of ${b.cases.total} cases analyzed`}
                 {excluded > 0 && <> · excluded: {b.cases.excluded.map((e) => `${e.reason} (${e.count})`).join(', ')}</>}

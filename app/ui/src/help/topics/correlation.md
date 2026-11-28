@@ -14,7 +14,7 @@ Choose **Analyze › Correlate › Bivariate**. Move at least two numeric variab
 - **Missing values**: **Exclude cases listwise (default)**, so every coefficient uses the same cases, or **Exclude cases pairwise**, so each pair uses every case it can (N is shown for each).
 - **Hypothesis**: **Two-sided (default)**, **One-sided: a positive correlation**, or **One-sided: a negative correlation**.
 - **Adjust p values for the number of pairs**: **No (default)**, **Bonferroni** or **Holm**.
-- **Bayes factor**: off by default.
+- **Bayes factor**: BF₁₀ for each pair (Pearson's r), off by default. With a one-sided hypothesis it is BF₊₀ (a correlation above zero) or BF₋₀ (below), the prior cut to that side.
 - **Confidence interval (%)**: default 95.
 
 ## What you get
@@ -25,4 +25,4 @@ Choose **Analyze › Correlate › Bivariate**. Move at least two numeric variab
 A constant variable gives an undefined correlation with the reason, never a number. A correlation shows association, not cause, and Pearson's r can miss curved relationships, so a **Scatterplot** is worth a look.
 
 ## Checked against
-R's `cor.test()` (Pearson, Spearman and Kendall) and BayesFactor's default prior.
+R's `cor.test()` (Pearson, Spearman and Kendall) and BayesFactor's `correlationBF()` with its default prior, and with `nullInterval` for one-sided Bayes factors.

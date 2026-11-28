@@ -49,9 +49,14 @@ export type OptionDef = (
   showWhen?: { option: string; values: string[] };
 };
 
-/** Whether an option is shown for the current options. */
-export function optionShown(o: OptionDef, options: Record<string, OptionValue>): boolean {
-  return !o.showWhen || o.showWhen.values.includes(String(options[o.showWhen.option]));
+/** Whether an option is shown for the current options: also, when `all` is given, only while the option it depends on is
+ * shown itself (a chart's confidence level only while its error bars are). */
+export function optionShown(o: OptionDef, options: Record<string, OptionValue>, all?: OptionDef[]): boolean {
+  if (!o.showWhen) return true;
+  const on = o.showWhen;
+  if (!on.values.includes(String(options[on.option]))) return false;
+  const parent = all?.find((p) => p.key === on.option);
+  return !parent || parent === o || optionShown(parent, options, all);
 }
 
 export type OptionValue = string | string[] | boolean;
@@ -83,6 +88,32 @@ export interface AnalysisDef {
 const LEVEL: OptionDef = { key: 'level', label: 'Confidence interval (%)', type: 'number', default: '95', hint: 'Tests are two-sided unless a one-sided hypothesis is chosen.' };
 const level = (c: Collected) => Number(c.options.level) / 100;
 
+/** A chart's error bars, for means. */
+const ERROR_BARS: OptionDef = {
+  key: 'error',
+  label: 'Error bars',
+  type: 'radio',
+  choices: [
+    { value: 'ci', label: 'Confidence intervals (default)' },
+    { value: 'se', label: '±1 standard error' },
+    { value: 'sd', label: '±1 standard deviation' },
+    { value: 'none', label: 'None' },
+  ],
+  default: 'ci',
+  showWhen: { option: 'kind', values: ['auto', 'bar', 'line'] },
+};
+
+/** A chart's own titles, in place of the ones made from the variable labels. */
+const TITLES: OptionDef[] = [
+  { key: 'title', label: 'Title', type: 'text', default: '', hint: 'Leave empty for the title made from the variable labels.' },
+  { key: 'x_label', label: 'Horizontal axis title', type: 'text', default: '' },
+  { key: 'y_label', label: 'Vertical axis title', type: 'text', default: '' },
+];
+const titles = (c: Collected) => {
+  const t = (k: string) => (String(c.options[k] ?? '').trim() ? String(c.options[k]).trim() : null);
+  return { title: t('title'), x_label: t('x_label'), y_label: t('y_label') };
+};
+
 /** The alternative hypothesis, in the words of the comparison: `higher` and `lower` finish "one-sided: …". */
 const alternative = (higher: string, lower: string): OptionDef => ({
   key: 'alternative',
@@ -97,6 +128,65 @@ const alternative = (higher: string, lower: string): OptionDef => ({
 });
 
 export const ANALYSES: Record<string, AnalysisDef> = {
+  joint_display: {
+    id: 'joint_display',
+    command: 'joint_display',
+    title: 'Joint Display',
+    roles: [
+      { key: 'themes', label: 'Themes', hint: "optional: PrismQDA's code_<id>_present variables; none for every code", kind: 'many', accepts: 'numeric', optional: true },
+      { key: 'outcome', label: 'Outcome', hint: 'optional: a numeric variable compared between the cases with and without each theme', kind: 'one', accepts: 'numeric', optional: true },
+      { key: 'group', label: 'Group', hint: "optional: the share of each category's cases with each theme", kind: 'one', accepts: 'any', optional: true },
+    ],
+    options: [
+      { key: 'names', label: 'List case names in the evidence', type: 'toggle', default: false, hint: 'Off: cases are listed by case ID only. Names can identify people, so add them only when the report may show them.' },
+      LEVEL,
+    ],
+    build: (c) => ({ themes: c.roles.themes, outcome: c.roles.outcome[0] ?? null, group: c.roles.group[0] ?? null, names: c.options.names, level: level(c) }),
+  },
+  custom_tables: {
+    id: 'custom_tables',
+    command: 'custom_tables',
+    title: 'Custom Tables',
+    roles: [
+      { key: 'rows', label: 'Rows', hint: 'categories; a table each, or nested', kind: 'many', accepts: 'any', optional: true },
+      { key: 'columns', label: 'Columns', hint: 'optional: categories, side by side', kind: 'many', accepts: 'any', optional: true },
+      { key: 'scale', label: 'Summarize', hint: 'optional: numeric variables whose statistics fill the cells', kind: 'many', accepts: 'numeric', optional: true },
+    ],
+    options: [
+      { key: 'nest', label: 'Nest the second row variable in the first', type: 'toggle', default: false, hint: 'With two row variables: one table with the second shown within each category of the first.' },
+      {
+        key: 'counts',
+        label: 'Cells show (tables of counts)',
+        type: 'checks',
+        choices: [
+          { value: 'count', label: 'Counts' },
+          { value: 'row_percent', label: 'Row percentages' },
+          { value: 'column_percent', label: 'Column percentages' },
+          { value: 'table_percent', label: 'Table percentages' },
+        ],
+        default: ['count'],
+        min: 1,
+      },
+      {
+        key: 'stats',
+        label: 'Statistics (variables under Summarize)',
+        type: 'checks',
+        choices: [
+          { value: 'n', label: 'N' },
+          { value: 'mean', label: 'Mean' },
+          { value: 'sd', label: 'Standard deviation' },
+          { value: 'median', label: 'Median' },
+          { value: 'min', label: 'Minimum' },
+          { value: 'max', label: 'Maximum' },
+          { value: 'sum', label: 'Sum' },
+        ],
+        default: ['n', 'mean', 'sd'],
+        min: 1,
+      },
+      { key: 'totals', label: 'Totals', type: 'toggle', default: true, hint: 'A total row and a total column.' },
+    ],
+    build: (c) => ({ rows: c.roles.rows, nest: c.options.nest, columns: c.roles.columns, counts: c.options.counts, scale: c.roles.scale, stats: c.options.stats, totals: c.options.totals }),
+  },
   crosstabs: {
     id: 'crosstabs',
     command: 'crosstabs',
@@ -146,7 +236,7 @@ export const ANALYSES: Record<string, AnalysisDef> = {
     command: 'ttest_one_sample',
     title: 'One-Sample T Test',
     roles: [{ key: 'test', label: 'Test Variables', hint: 'one result each', kind: 'many', accepts: 'numeric' }],
-    options: [{ key: 'test_value', label: 'Test value', type: 'number', default: '0', hint: 'The mean is compared with this value.' }, alternative('the mean is above the test value', 'the mean is below the test value'), { key: 'bayes', label: 'Bayes factor', type: 'toggle', default: false, hint: 'BF₁₀ with R’s BayesFactor default prior.' }, LEVEL],
+    options: [{ key: 'test_value', label: 'Test value', type: 'number', default: '0', hint: 'The mean is compared with this value.' }, alternative('the mean is above the test value', 'the mean is below the test value'), { key: 'bayes', label: 'Bayes factor', type: 'toggle', default: false, hint: 'BF₁₀ with R’s BayesFactor default prior; with a one-sided hypothesis, BF₊₀ or BF₋₀.' }, LEVEL],
     build: (c) => ({ test_variables: c.roles.test, test_value: Number(c.options.test_value), alternative: c.options.alternative, bayes: c.options.bayes, level: level(c) }),
   },
   ttest_paired: {
@@ -154,7 +244,7 @@ export const ANALYSES: Record<string, AnalysisDef> = {
     command: 'ttest_paired',
     title: 'Paired-Samples T Test',
     roles: [{ key: 'pairs', label: 'Paired Variables', hint: 'difference = first − second', kind: 'pairs', accepts: 'numeric' }],
-    options: [alternative('the first is higher', 'the first is lower'), { key: 'bayes', label: 'Bayes factor', type: 'toggle', default: false, hint: 'BF₁₀ with R’s BayesFactor default prior.' }, LEVEL],
+    options: [alternative('the first is higher', 'the first is lower'), { key: 'bayes', label: 'Bayes factor', type: 'toggle', default: false, hint: 'BF₁₀ with R’s BayesFactor default prior; with a one-sided hypothesis, BF₊₀ or BF₋₀.' }, LEVEL],
     build: (c) => ({ pairs: c.pairs.pairs, alternative: c.options.alternative, bayes: c.options.bayes, level: level(c) }),
   },
   anova_oneway: {
@@ -248,7 +338,7 @@ export const ANALYSES: Record<string, AnalysisDef> = {
         ],
         default: 'none',
       },
-      { key: 'bayes', label: 'Bayes factor', type: 'toggle', default: false, hint: 'BF₁₀ with R’s BayesFactor default prior.' }, LEVEL,
+      { key: 'bayes', label: 'Bayes factor', type: 'toggle', default: false, hint: 'BF₁₀ with R’s BayesFactor default prior; with a one-sided hypothesis, BF₊₀ or BF₋₀.' }, LEVEL,
     ],
     build: (c) => ({ variables: c.roles.variables, coefficients: c.options.coefficients, missing: c.options.missing, alternative: c.options.alternative, adjust: c.options.adjust, bayes: c.options.bayes, level: level(c) }),
   },
@@ -1660,13 +1750,60 @@ export const ANALYSES: Record<string, AnalysisDef> = {
     options: [],
     build: (c) => ({ set1: c.roles.set1, set2: c.roles.set2 }),
   },
+  chart_builder: {
+    id: 'chart_builder',
+    command: 'chart',
+    title: 'Chart Builder',
+    roles: [
+      { key: 'variables', label: 'Variables', hint: 'in order: across, then up, for a scatterplot or line chart', kind: 'many', accepts: 'any' },
+      { key: 'group', label: 'Group', hint: 'optional: a box or column of dots per category', kind: 'one', accepts: 'any', optional: true, showWhen: { option: 'kind', values: ['auto', 'boxplot', 'strip'] } },
+    ],
+    options: [
+      {
+        key: 'kind',
+        label: 'Chart',
+        type: 'radio',
+        choices: [
+          { value: 'auto', label: 'Suggest from the variables (default)', hint: 'The note under the chart says why it was chosen.' },
+          { value: 'histogram', label: 'Histogram' },
+          { value: 'density', label: 'Density curve' },
+          { value: 'boxplot', label: 'Box plot' },
+          { value: 'strip', label: 'Dot plot', hint: 'every case as a point' },
+          { value: 'bar', label: 'Bar chart', hint: 'counts of the first variable; with a second, its means' },
+          { value: 'line', label: 'Line chart of means', hint: 'the mean of the second variable at each value of the first' },
+          { value: 'scatter', label: 'Scatterplot' },
+          { value: 'heatmap', label: 'Correlation heatmap' },
+          { value: 'qq', label: 'Normal Q-Q plot' },
+        ],
+        default: 'auto',
+      },
+      { key: 'bar_stat', label: 'Bars show', type: 'radio', choices: [{ value: 'count', label: 'Counts (default)' }, { value: 'percent', label: 'Percentages' }], default: 'count', showWhen: { option: 'kind', values: ['bar'] } },
+      ERROR_BARS,
+      { ...LEVEL, showWhen: { option: 'error', values: ['ci'] } },
+      { key: 'normal', label: 'Normal curve', type: 'toggle', default: false, hint: 'The normal distribution with the same mean and SD.', showWhen: { option: 'kind', values: ['histogram'] } },
+      { key: 'line', label: 'Fit line', type: 'toggle', default: false, hint: 'The least-squares line of the second variable on the first.', showWhen: { option: 'kind', values: ['scatter'] } },
+      ...TITLES,
+    ],
+    build: (c) => ({
+      builder: true,
+      kind: c.options.kind,
+      variables: c.roles.variables,
+      group: c.roles.group[0] ?? null,
+      bar_stat: c.options.kind === 'bar' && c.roles.variables.length === 2 ? 'mean' : c.options.bar_stat,
+      error: c.options.error,
+      level: level(c),
+      normal: c.options.normal,
+      line: c.options.line,
+      ...titles(c),
+    }),
+  },
   chart_histogram: {
     id: 'chart_histogram',
     command: 'chart',
     title: 'Histogram',
     roles: [{ key: 'variables', label: 'Variables', hint: 'one chart each', kind: 'many', accepts: 'numeric' }],
-    options: [{ key: 'normal', label: 'Normal curve', type: 'toggle', default: false, hint: 'The normal distribution with the same mean and SD.' }],
-    build: (c) => ({ kind: 'histogram', variables: c.roles.variables, normal: c.options.normal }),
+    options: [{ key: 'normal', label: 'Normal curve', type: 'toggle', default: false, hint: 'The normal distribution with the same mean and SD.' }, ...TITLES],
+    build: (c) => ({ kind: 'histogram', variables: c.roles.variables, normal: c.options.normal, ...titles(c) }),
   },
   chart_boxplot: {
     id: 'chart_boxplot',
@@ -1676,8 +1813,8 @@ export const ANALYSES: Record<string, AnalysisDef> = {
       { key: 'variables', label: 'Variables', hint: 'a box each, or a chart each when grouped', kind: 'many', accepts: 'numeric' },
       { key: 'group', label: 'Category axis', hint: 'optional: a box per category', kind: 'one', accepts: 'any', optional: true },
     ],
-    options: [],
-    build: (c) => ({ kind: 'boxplot', variables: c.roles.variables, group: c.roles.group[0] ?? null }),
+    options: [...TITLES],
+    build: (c) => ({ kind: 'boxplot', variables: c.roles.variables, group: c.roles.group[0] ?? null, ...titles(c) }),
   },
   chart_bar: {
     id: 'chart_bar',
@@ -1695,12 +1832,15 @@ export const ANALYSES: Record<string, AnalysisDef> = {
         choices: [
           { value: 'count', label: 'Counts (default)' },
           { value: 'percent', label: 'Percentages' },
-          { value: 'mean', label: 'Means with 95% confidence intervals', hint: 'of the variable under Mean of' },
+          { value: 'mean', label: 'Means', hint: 'of the variable under Mean of' },
         ],
         default: 'count',
       },
+      { ...ERROR_BARS, showWhen: { option: 'bar_stat', values: ['mean'] } },
+      { ...LEVEL, showWhen: { option: 'error', values: ['ci'] } },
+      ...TITLES,
     ],
-    build: (c) => ({ kind: 'bar', variables: c.roles.variable, bar_stat: c.options.bar_stat, mean_of: c.roles.mean_of[0] ?? null }),
+    build: (c) => ({ kind: 'bar', variables: c.roles.variable, bar_stat: c.options.bar_stat, mean_of: c.roles.mean_of[0] ?? null, error: c.options.error, level: level(c), ...titles(c) }),
   },
   chart_scatter: {
     id: 'chart_scatter',
@@ -1710,16 +1850,16 @@ export const ANALYSES: Record<string, AnalysisDef> = {
       { key: 'y', label: 'Vertical axis (Y)', kind: 'one', accepts: 'numeric' },
       { key: 'x', label: 'Horizontal axis (X)', kind: 'one', accepts: 'numeric' },
     ],
-    options: [{ key: 'line', label: 'Fit line', type: 'toggle', default: false, hint: 'The least-squares line of Y on X.' }],
-    build: (c) => ({ kind: 'scatter', x: c.roles.x[0], y: c.roles.y[0], line: c.options.line }),
+    options: [{ key: 'line', label: 'Fit line', type: 'toggle', default: false, hint: 'The least-squares line of Y on X.' }, ...TITLES],
+    build: (c) => ({ kind: 'scatter', x: c.roles.x[0], y: c.roles.y[0], line: c.options.line, ...titles(c) }),
   },
   chart_qq: {
     id: 'chart_qq',
     command: 'chart',
     title: 'Normal Q-Q Plot',
     roles: [{ key: 'variables', label: 'Variables', hint: 'one chart each', kind: 'many', accepts: 'numeric' }],
-    options: [],
-    build: (c) => ({ kind: 'qq', variables: c.roles.variables }),
+    options: [...TITLES],
+    build: (c) => ({ kind: 'qq', variables: c.roles.variables, ...titles(c) }),
   },
   chisq_gof: {
     id: 'chisq_gof',
@@ -2193,7 +2333,7 @@ export function numberList(v: unknown): number[] | null {
 
 /** The dialog for a recorded command: the command itself, or for a chart the dialog of its kind. */
 export function dialogFor(command: string, args: Record<string, unknown>): string {
-  if (command === 'chart') return `chart_${String(args.kind ?? '')}`;
+  if (command === 'chart') return args.builder ? 'chart_builder' : `chart_${String(args.kind ?? '')}`;
   if (command === 'permutation') return `perm_${String(args.test ?? 'two_groups')}`;
   return command === 'ttest_independent' ? 'ttest' : command;
 }
@@ -2262,6 +2402,8 @@ export function problem(def: AnalysisDef, c: Collected): string | null {
   if (def.id === 'runs' && c.options.cut === 'value' && !Number.isFinite(Number(c.options.value as string)) ) return 'Give the cut value as a number.';
   if (def.id === 'runs' && c.options.cut === 'value' && !(c.options.value as string).trim()) return 'Give the cut value.';
   if (def.id === 'binomial' && !(Number(c.options.test_proportion) > 0 && Number(c.options.test_proportion) < 1)) return 'The test proportion must be between 0 and 1.';
+  if (def.id === 'custom_tables' && !c.roles.rows?.length && !c.roles.scale?.length) return 'Move a variable into Rows, or a numeric variable into Summarize.';
+  if (def.id === 'custom_tables' && c.options.nest && c.roles.rows?.length !== 2) return 'Nesting needs exactly two row variables.';
   if (def.id === 'chart_bar' && c.options.bar_stat === 'mean' && !(c.roles.mean_of?.length)) return 'Move a numeric variable into Mean of, or choose counts or percentages.';
   if (def.id === 'canonical' && (c.roles.set1?.length ?? 0) + (c.roles.set2?.length ?? 0) < 3) return 'Put at least three variables in the two sets together (with one in each, use Bivariate Correlations).';
   for (const o of def.options) {
@@ -2290,6 +2432,8 @@ const factorRefs = (v: unknown): Record<string, string> =>
 /** Which roles each command's arguments fill. Options are restored generically by key. */
 const ROLE_ARGS: Record<string, (a: Args) => Partial<Collected>> = {
   crosstabs: (a) => ({ roles: { row: strs(a.row), column: strs(a.column), layer: a.layer ? strs(a.layer) : [] } }),
+  custom_tables: (a) => ({ roles: { rows: strs(a.rows), columns: strs(a.columns), scale: strs(a.scale) } }),
+  joint_display: (a) => ({ roles: { themes: strs(a.themes), outcome: a.outcome ? strs(a.outcome) : [], group: a.group ? strs(a.group) : [] } }),
   ttest_one_sample: (a) => ({ roles: { test: strs(a.test_variables) } }),
   ttest_paired: (a) => ({ pairs: { pairs: pairList(a.pairs) } }),
   anova_oneway: (a) => ({ roles: { dependent: strs(a.dependent), factor: strs(a.factor) } }),
@@ -2428,6 +2572,7 @@ const ROLE_ARGS: Record<string, (a: Args) => Partial<Collected>> = {
   fleiss: (a) => ({ roles: { raters: strs(a.raters) } }),
   kripp: (a) => ({ roles: { raters: strs(a.raters) } }),
   icc: (a) => ({ roles: { raters: strs(a.raters) } }),
+  chart_builder: (a) => ({ roles: { variables: strs(a.variables), group: a.group ? strs(a.group) : [] } }),
   chart_histogram: (a) => ({ roles: { variables: strs(a.variables) } }),
   chart_boxplot: (a) => ({ roles: { variables: strs(a.variables), group: a.group ? strs(a.group) : [] } }),
   chart_bar: (a) => ({ roles: { variable: strs(a.variables), mean_of: a.mean_of ? strs(a.mean_of) : [] } }),

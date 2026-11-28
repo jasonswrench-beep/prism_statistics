@@ -101,16 +101,44 @@ pub fn paragraph(r: &ResultBundle) -> Option<String> {
     })
 }
 
-/// " A Bayes factor gave BF₁₀ = 4.21, moderate evidence for an effect (prior: ...)." when the result has one.
+/// " A Bayes factor gave BF₁₀ = 4.21, moderate evidence for an effect (prior: ...)." when the result has one. Beside
+/// a one-sided test the Bayes factor is one-sided too (BF₊₀ or BF₋₀); a result made before it was says its Bayes
+/// factor is two-sided.
 fn bayes_sentence(r: &ResultBundle) -> String {
+    let sided = match r.text("bf.sided") {
+        Some("greater") => Some(crate::analysis::sided::Alternative::Greater),
+        Some("less") => Some(crate::analysis::sided::Alternative::Less),
+        _ => None,
+    };
+    let (which, name) = match sided {
+        Some(alt) => ("one-sided ", crate::analysis::bayes::names(alt).0),
+        None if r.text("alternative").is_some_and(|a| a != "two_sided") => ("two-sided ", "BF₁₀"),
+        None => ("", "BF₁₀"),
+    };
     match (r.number("bf10"), r.text("bf.prior")) {
         (Some(bf), Some(prior)) => format!(
-            " A Bayes factor gave BF₁₀ = {}, {} (prior: {}).",
-            if bf >= 1000.0 || bf < 0.001 { format!("{:.2e}", bf) } else { num(bf, 2) },
+            " A {which}Bayes factor gave {name} = {}, {} (prior: {}).",
+            bf_text(bf, r.number("bf.log")),
             crate::analysis::bayes::describe(bf),
             prior.to_lowercase()
         ),
         _ => String::new(),
+    }
+}
+
+/// A Bayes factor as text: two decimals, or powers of ten when very large or small, taken from its logarithm when the
+/// number itself overflows (BF₁₀ = 3.1e512).
+fn bf_text(bf: f64, log_bf: Option<f64>) -> String {
+    if bf.is_finite() && bf > 0.0 {
+        return if (0.001..1000.0).contains(&bf) { num(bf, 2) } else { format!("{bf:.2e}") };
+    }
+    match log_bf.filter(|l| l.is_finite()) {
+        Some(l) => {
+            let l10 = l / std::f64::consts::LN_10;
+            let e = l10.floor();
+            format!("{:.2}e{}", 10f64.powf(l10 - e), e as i64)
+        }
+        None => "not computed".into(),
     }
 }
 
@@ -1972,13 +2000,15 @@ fn roc_paragraph(r: &ResultBundle) -> Option<String> {
     while let Some(label) = r.text(&format!("var.{k}.label")) {
         let key = format!("var.{k}");
         if let Some(auc) = r.number(&format!("{key}.auc")) {
+            // A variable that doesn't vary has no standard error for its AUC, so no test: the p value is left out.
+            let pv = r.number(&format!("{key}.p")).unwrap_or(f64::NAN);
             items.push(format!(
-                "{label}, AUC = {}, {}% CI [{}, {}], *p* {} (best cutoff {}: sensitivity {}, specificity {})",
+                "{label}, AUC = {}, {}% CI [{}, {}]{} (best cutoff {}: sensitivity {}, specificity {})",
                 no_leading_zero(auc, 2),
                 num(level * 100.0, 0),
                 no_leading_zero(r.number(&format!("{key}.lower"))?, 2),
                 no_leading_zero(r.number(&format!("{key}.upper"))?, 2),
-                p_clause(r.number(&format!("{key}.p"))?),
+                if pv.is_finite() { format!(", *p* {}", p_clause(pv)) } else { String::new() },
                 num(r.number(&format!("{key}.cutoff"))?, 2),
                 no_leading_zero(r.number(&format!("{key}.sens"))?, 2),
                 no_leading_zero(r.number(&format!("{key}.spec"))?, 2)

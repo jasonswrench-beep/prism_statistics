@@ -30,6 +30,7 @@ pub mod subset;
 pub mod svg_clean;
 pub mod templates;
 pub mod transform;
+pub mod versions;
 pub mod xapi;
 pub mod xlsx;
 

@@ -14,36 +14,46 @@ What follows is for the releases after 0.3.0, in the order I'd take it.
 
 ## 1. Building work, next
 
-1. **FIML-corrected robust indices in the invariance step.** With MLR and missing data, single-group SEM now reports
-   lavaan's FIML-corrected CFI, TLI and RMSEA (`sem/robust.rs`, `fiml_corrected`). The measurement-invariance steps
-   still report the scaled indices. Extend the correction to the multigroup models and add references made with lavaan
-   0.7.3, as for the single-group case. This raises the invariance method version.
-2. **Dates in text files.** A .csv or tab-separated file's ISO dates open as text, so a date converted to text and
-   opened again is no longer a date. Recognise an ISO date column on open and name it in the opening message, as
-   workbooks already do (`import.rs`, `date_column`). Run the R reference tests: opening behaviour changes results if a
-   column's type changes.
-3. **Dataset versions for edits** (checklist: "Implement source protection and data versions"). The original file is
-   never written to. What's missing is a recorded version of the data at each change, so a result can name the version
-   it was made from. The process record's **Check the numbers** would then be able to check results made before a data
-   change, which it can't today.
-4. **A compatibility limits page** (checklist: "Publish compatibility limits and accessibility findings"; decision
-   D06). Collect what each format keeps and doesn't, from the conversion notes and `help/topics/convert.md`, together
-   with the .sav and .dta versions read, into a published page.
-5. **The chart builder** (checklist: in progress). Histogram, box plot, bar, scatter, normal Q-Q and the diagnostic
-   plots are built. The builder itself still needs finishing.
-6. **Custom tables** (checklist: "Add advanced data access and custom tables"). Shared online spreadsheets, xAPI and
-   Convert Files are built; custom tables are not.
-7. **Case-linked joint displays with PrismQDA** (checklist: in progress). Case tables open with code frequencies and
-   excerpts. The joint display isn't built yet. It goes through the case-table exchange (D10), and anything in
-   `.pstat` goes through `CORE-REQUESTS.md`.
+1. ~~**FIML-corrected robust indices in the invariance step.**~~ Done 2026-11-27 (invariance method version 3,
+   references `mgmr*` and `invmr.*` in `sem_reference.json`).
+2. ~~**Dates in text files.**~~ Done 2026-11-27 (`import.rs`, `iso_column`; ISO text only, so 5/1/2026 stays text).
+3. ~~**Dataset versions for edits**~~ Done 2026-11-27 (`prism-engine/src/versions.rs`: a reverse patch in each changing
+   operation's `before`, a `data` version on each result, inside PSTAT-1's PrismStatistics-owned members; no core request).
+4. ~~**A compatibility limits page**~~ Done 2026-11-27: `help/guide/12-compatibility.md`, copied word for word to
+   `docs/compatibility.md` (a help test checks they match). Writing it found and fixed three text-file limits (other
+   encodings, UTF-16, semicolon .csv files).
+5. ~~**The chart builder**~~ Done 2026-11-27 (Graphs › Chart Builder; `graphs.rs` `suggest`, `density`; references in
+   `graphs_reference.json`). Not built: linked selection and dashboards (CHART-04, T7-10), category order and colors.
+6. ~~**Custom tables**~~ Done 2026-11-27 (`analysis/custom_tables.rs`; references in `custom_tables_reference.json`). Not
+   built: more than two nesting levels, and layers.
+7. ~~**Case-linked joint displays with PrismQDA**~~ Done 2026-11-27, ahead of the owner's D10 decision, on PSTAT-1
+   profile 7.3 as it stands (`analysis/joint_display.rs`; no core request). Evidence is case IDs, since a case table never
+   holds excerpt text; if D10 adds excerpts or deep links to PrismQDA, the evidence column is where they go.
 
 ## 2. Test suites still to write
 
-- **Numerical stress and edge cases for the analyses**, as `tests/convert_edges.rs` now does for file conversion:
-  constant columns, a single case per group, near-singular designs, extreme scales.
-- **Calibration and property checks:** interval coverage and test sizes by simulation.
-- **A concurrency suite:** recovery is tested, but two saves at once and a save during a running job aren't.
-- **Performance on baseline hardware** (checklist: measured only informally since 0.2.0).
+- ~~**Numerical stress and edge cases for the analyses**~~ Done 2026-11-27: `prism-api/tests/analysis_edges.rs` (about
+  sixty analyses, eleven versions of the data). Not covered yet: SEM, mixed models, meta-analysis, trees and the other
+  analyses that need data of their own shape. Follow-up it found, done the same day: Bayes factors beside a one-sided
+  test are now one-sided (BF₊₀, BF₋₀), checked against BayesFactor's nullInterval in `more_reference.rs`
+  (`one_sided_bayes_factors`, `make_bayes_sided_reference.R`).
+- ~~**Calibration and property checks**~~ Done 2026-11-27: `prism-api/tests/calibration.rs` (49 cases, 92 checks;
+  1000 simulated datasets each by default, about a minute in debug; `PRISM_CALIBRATION_REPS=20000` with `--release`
+  for the tight run, about six minutes). Nothing needed a fix. Rates worth knowing, all properties of the methods at
+  these sizes: Brown-Forsythe Levene 0.032 (conservative, 4 groups of 10); HC3 interval 0.943 under strong
+  heteroskedasticity (n = 60); GEE robust Wald 0.067 with 40 clusters; percentile and BCa bootstrap 0.934 for a
+  mean with n = 30; Ljung-Box 0.062 (n = 100, 10 lags). Not covered yet: SEM, IRT, latent class and profile models,
+  trees and forests, survey designs, panel and dynamic panel models, ARIMA, Bayesian meta-analysis.
+- ~~**A concurrency suite**~~ Done 2026-11-27: `prism-api/tests/concurrency.rs` (five tests, under a second). Found
+  and fixed: two saves of one file shared the temporary `<file>.saving` (now `<file>.<pid>-<n>.saving`); an AI draft
+  arriving after its result changed was attached to the wrong result. Not covered: two processes (the tests are
+  threads in one), a network drive or synced folder, and a window killed in the middle of a write (a temporary
+  file is then left beside the project; nothing removes old ones yet).
+- ~~**Performance on baseline hardware**~~ Done 2026-11-28: `prism-api/tests/performance.rs` (ignored by default;
+  run with `--release -- --ignored`, about 30 s) and `docs/performance.md`. Every PERF-01 target met on four cores of
+  the owner's PC. Found and fixed: ML factor analysis and omega took about a second (projected gradient descent, now
+  L-BFGS); opening a 5,000,000-row CSV peaked at 3.3 GB (now 1.9 GB). Not measured: cold start of the installed
+  program, scrolling in the window's grid, a real low-end laptop or an 8 GB machine.
 - **Update, rollback, uninstall and project migration** on the installed program. This needs the owner's machine.
 
 ## 3. Later modules (checklist, not started)

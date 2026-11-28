@@ -179,6 +179,16 @@ impl Columns {
         self.0.push(Arc::new(c));
     }
 
+    /// Whether column `i` here and column `j` of `other` are one shared copy (so certainly the same values).
+    pub fn shares(&self, i: usize, other: &Columns, j: usize) -> bool {
+        Arc::ptr_eq(&self.0[i], &other.0[j])
+    }
+
+    /// Column `i` of `other`, shared rather than copied.
+    pub(crate) fn push_from(&mut self, other: &Columns, i: usize) {
+        self.0.push(Arc::clone(&other.0[i]));
+    }
+
     /// Replaces a column (without copying the old one, as `columns[i] = c` would when it is shared).
     pub fn set(&mut self, i: usize, c: Column) {
         self.0[i] = Arc::new(c);
@@ -318,6 +328,16 @@ impl From<DatasetFile> for Dataset {
 impl Dataset {
     pub fn new(name: impl Into<String>) -> Self {
         Dataset { name: name.into(), variables: Vec::new(), columns: Columns::default(), next_id: 1 }
+    }
+
+    /// The ID the next new variable will get.
+    pub fn next_id(&self) -> u32 {
+        self.next_id
+    }
+
+    /// A dataset from its parts, as a data version rebuilds one (versions.rs); check it before use.
+    pub(crate) fn from_parts(name: String, variables: Vec<Variable>, columns: Columns, next_id: u32) -> Self {
+        Dataset { name, variables, columns, next_id }
     }
 
     pub fn n_rows(&self) -> usize {

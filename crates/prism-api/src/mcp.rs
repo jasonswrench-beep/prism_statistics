@@ -637,6 +637,22 @@ fn tools() -> Vec<Value> {
         }), &["target", "items"], false),
         tool("read_rows", "Read data rows", "Reads individual rows of data. Only works when the user has allowed it in PrismStatistics; otherwise use describe_data and the analyses.", json!({ "start": { "type": "integer", "minimum": 0, "default": 0, "description": "First row, counting from 0." }, "count": { "type": "integer", "minimum": 1, "maximum": 200, "default": 50 } }), &[], true),
         tool("frequencies", "Frequencies", "Frequency tables (counts and percentages) for categorical variables.", json!({ "variables": vars("Variables to tabulate") }), &["variables"], true),
+        tool("joint_display", "Joint display (mixed methods)", "Sets a PrismQDA case table's themes (code_<id>_present variables) beside a quantitative outcome, case by case: the cases with each theme, its excerpts, the outcome's mean with and without it and Welch's interval for the difference, and the cases as evidence (by case ID; names only when asked for).", json!({
+            "themes": vars("Themes: code_<id>_present variables; none for every code"),
+            "outcome": var("A numeric outcome compared between the cases with and without each theme"),
+            "group": var("A variable whose categories each get the share of their cases with each theme"),
+            "names": { "type": "boolean", "default": false, "description": "List case names beside the case IDs (names can identify people)." },
+            "level": level(),
+        }), &[], true),
+        tool("custom_tables", "Custom tables", "Tables of counts and percentages, or of summaries of numeric variables, with row variables (stacked, or the second nested in the first) against column variables side by side, and totals.", json!({
+            "rows": vars("Row variables (categories)"),
+            "nest": { "type": "boolean", "default": false, "description": "Show the second row variable within each category of the first (exactly two row variables)." },
+            "columns": vars("Column variables (categories), side by side; none for one column of all cases"),
+            "counts": choices(&["count", "row_percent", "column_percent", "table_percent"], &["count"], "What each cell shows in a table of counts."),
+            "scale": vars("Numeric variables to summarize in the cells instead of counts"),
+            "stats": choices(&["n", "mean", "sd", "median", "min", "max", "sum"], &["n", "mean", "sd"], "Statistics of each numeric variable."),
+            "totals": { "type": "boolean", "default": true, "description": "A total row and a total column." },
+        }), &[], true),
         tool("descriptives", "Descriptive statistics", "Means, standard deviations and other descriptive statistics for numeric variables.", json!({
             "variables": vars("Numeric variables"),
             "statistics": choices(&["mean", "sd", "min", "max", "median", "range", "se", "variance", "ci_mean"], &["mean", "sd", "min", "max"], "Statistics to show."),

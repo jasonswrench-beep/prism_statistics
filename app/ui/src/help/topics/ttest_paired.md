@@ -12,7 +12,7 @@ Choose **Analyze › Compare Means › Paired-Samples T Test**. Add one or more 
 
 ## Options
 - **Hypothesis**: **Two-sided (default)**, **One-sided: the first is higher**, or **One-sided: the first is lower**.
-- **Bayes factor**: BF₁₀ with R's BayesFactor default prior; off by default.
+- **Bayes factor**: BF₁₀ with R's BayesFactor default prior; off by default. With a one-sided hypothesis it is one-sided too: BF₊₀ (an effect above zero) or BF₋₀ (below), the prior cut to that side.
 - **Confidence interval (%)**: default 95.
 
 ## What you get
@@ -24,4 +24,4 @@ Choose **Analyze › Compare Means › Paired-Samples T Test**. Add one or more 
 A case is used only when both measures of the pair are valid; the others are counted and reported.
 
 ## Checked against
-R's `t.test(x, y, paired = TRUE)` and BayesFactor's `ttestBF()`.
+R's `t.test(x, y, paired = TRUE)` and BayesFactor's `ttestBF()`, with `nullInterval` for one-sided Bayes factors.

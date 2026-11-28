@@ -81,11 +81,17 @@ impl Robust {
 }
 
 /// The sandwich covariance (XᵀX)⁻¹ Xᵀ diag(ωᵢ) X (XᵀX)⁻¹ of OLS coefficients, intercept first.
+///
+/// Each column is first divided by its root mean square (Z = X D⁻¹), the sandwich is formed from Z, and the result is
+/// scaled back (V = D⁻¹ V_Z D⁻¹). That is the same covariance, but XᵀX of variables in the billions (or billionths) is
+/// too badly conditioned to invert, and ZᵀZ isn't.
 pub fn sandwich(columns: &[Vec<f64>], residuals: &[f64], leverage: &[f64], kind: Robust) -> Option<Vec<Vec<f64>>> {
     use super::linalg::{invert, mul, transpose};
     let n = residuals.len();
-    let x: Vec<Vec<f64>> = (0..n).map(|i| std::iter::once(1.0).chain(columns.iter().map(|c| c[i])).collect()).collect();
-    let k = x[0].len();
+    let raw: Vec<Vec<f64>> = (0..n).map(|i| std::iter::once(1.0).chain(columns.iter().map(|c| c[i])).collect()).collect();
+    let k = raw[0].len();
+    let scale: Vec<f64> = (0..k).map(|j| (raw.iter().map(|r| r[j] * r[j]).sum::<f64>() / n as f64).sqrt()).map(|s| if s > 0.0 && s.is_finite() { s } else { 1.0 }).collect();
+    let x: Vec<Vec<f64>> = raw.iter().map(|r| r.iter().zip(&scale).map(|(v, s)| v / s).collect()).collect();
     let xt = transpose(&x);
     let bread = invert(&mul(&xt, &x))?;
     let omega: Vec<f64> = residuals
@@ -99,7 +105,8 @@ pub fn sandwich(columns: &[Vec<f64>], residuals: &[f64], leverage: &[f64], kind:
         })
         .collect();
     let meat: Vec<Vec<f64>> = (0..k).map(|a| (0..k).map(|c| (0..n).map(|i| x[i][a] * omega[i] * x[i][c]).sum()).collect()).collect();
-    Some(mul(&bread, &mul(&meat, &bread)))
+    let v = mul(&bread, &mul(&meat, &bread));
+    Some((0..k).map(|a| (0..k).map(|c| v[a][c] / (scale[a] * scale[c])).collect()).collect())
 }
 
 /// A later block of predictors.
@@ -374,6 +381,9 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     });
     // Heteroskedasticity-consistent standard errors, when chosen: t tests on the residual df (as lmtest::coeftest).
     let robust_v = spec.robust.and_then(|kind| sandwich(&columns, &fit.residuals, &fit.leverage, kind));
+    if let (Some(kind), None) = (spec.robust, &robust_v) {
+        b.method_note = format!("{} {} standard errors were asked for but could not be computed for this model (its predictors are too nearly collinear), so the standard errors shown are the ordinary ones.", b.method_note, kind.name());
+    }
     if let (Some(kind), Some(v)) = (spec.robust, &robust_v) {
         set_text(&mut b, "robust", kind.name());
         // The robust Wald test that every slope is zero.

@@ -230,7 +230,7 @@ export function TTestDialog({ dataset, initial, onClose, onDone, onPaste }: { da
               </label>
               <span className="fieldhint">A one-sided test gives a one-sided interval. Effect size: Hedges' g with the pooled SD.</span>
               <label className="check" style={{ display: 'block', marginTop: 6 }}>
-                <input type="checkbox" checked={bayes} onChange={(e) => setBayes(e.target.checked)} /> Bayes factor (BF₁₀, R’s BayesFactor default prior)
+                <input type="checkbox" checked={bayes} onChange={(e) => setBayes(e.target.checked)} /> Bayes factor (BF₁₀, R’s BayesFactor default prior; BF₊₀ or BF₋₀ with a one-sided hypothesis)
               </label>
             </div>
           </details>

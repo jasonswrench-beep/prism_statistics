@@ -1,7 +1,8 @@
 //! Measurement invariance (checklist C1l): the same model fitted across groups with more and more parameters held
 //! equal (configural, metric, scalar, strict), each compared with the one before by a likelihood-ratio (χ² difference)
 //! test, as lavaan's lavTestLRT does, and by the change in CFI and RMSEA. With MLM or MLR the difference test is the
-//! Satorra-Bentler (2001) scaled one, and CFI and RMSEA are the robust ones.
+//! Satorra-Bentler (2001) scaled one, and CFI and RMSEA are the robust ones (with missing data, the FIML-corrected ones of
+//! Zhang and Savalei, 2020, as lavaan reports them).
 
 use prismqda_stats::dist::chisq_sf;
 use serde::{Deserialize, Serialize};
@@ -14,7 +15,9 @@ use crate::result::{ResultBundle, Table};
 
 pub const INVARIANCE: &str = "sem.invariance";
 /// 2: with fixed observed predictors, the scaled (MLM, MLR) tests leave the predictors' own moments out, as lavaan.
-pub const METHOD_VERSION: u32 = 2;
+/// 3: with MLR and missing data, CFI and RMSEA are the FIML-corrected robust ones (Zhang and Savalei 2020) rather than
+/// the scaled ones.
+pub const METHOD_VERSION: u32 = 3;
 
 fn yes() -> bool {
     true
@@ -76,6 +79,8 @@ pub fn run(ds: &Dataset, spec: &InvarianceSpec) -> Result<ResultBundle> {
     let mut fits: Vec<StepFit> = Vec::new();
     let mut accounting = None;
     let mut fiml = false;
+    // Whether any step fell back to the scaled CFI and RMSEA because its FIML-corrected ones couldn't be computed.
+    let mut scaled_only = false;
     let mut failure = None;
     let mut labels = Vec::new();
     for (key, label, equal) in &steps {
@@ -99,10 +104,14 @@ pub fn run(ds: &Dataset, spec: &InvarianceSpec) -> Result<ResultBundle> {
         match core(&pr, &s) {
             Ok(c) => {
                 let m = &c.m;
-                let (cfi, rmsea) = match (&m.scaled, fiml) {
-                    (Some(sc), false) => (sc.cfi_robust, sc.rmsea_robust),
-                    (Some(sc), true) => (sc.cfi, sc.rmsea),
-                    (None, _) => (m.cfi, m.rmsea),
+                let (cfi, rmsea) = match &m.scaled {
+                    Some(sc) if sc.cfi_robust.is_finite() && sc.rmsea_robust.is_finite() => (sc.cfi_robust, sc.rmsea_robust),
+                    Some(sc) if fiml => {
+                        scaled_only = true;
+                        (sc.cfi, sc.rmsea)
+                    }
+                    Some(sc) => (sc.cfi_robust, sc.rmsea_robust),
+                    None => (m.cfi, m.rmsea),
                 };
                 fits.push(StepFit { label, chisq: m.chisq, df: m.df, c: m.scaled.as_ref().map(|s| s.c), cfi, rmsea, srmr: m.srmr });
             }
@@ -112,10 +121,11 @@ pub fn run(ds: &Dataset, spec: &InvarianceSpec) -> Result<ResultBundle> {
             }
         }
     }
-    let kind = match (robust, fiml) {
-        (false, _) => "",
-        (true, false) => " CFI and RMSEA are the robust ones",
-        (true, true) => " CFI and RMSEA are the scaled ones",
+    let kind = match (robust, fiml, scaled_only) {
+        (false, _, _) => "",
+        (true, false, _) => " CFI and RMSEA are the robust ones.",
+        (true, true, false) => " CFI and RMSEA are the robust ones; with missing data, the FIML-corrected ones of Zhang and Savalei (2020), as lavaan reports them.",
+        (true, true, true) => " CFI and RMSEA are the scaled ones: the FIML-corrected robust ones of Zhang and Savalei (2020) could not be computed for every step.",
     };
     let note = format!(
         "Measurement invariance across {gname}: the model is fitted to each group with more parameters held equal at each step (lavaan's group.equal), groups in order of first appearance in the data ({}). Each step is compared with the one before it by {}.{kind}{} Computed by PrismStatistics.",

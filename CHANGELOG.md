@@ -10,9 +10,26 @@
 
 ### Statistics
 
+- **One-sided Bayes factors:** with a one-sided hypothesis, the Bayes factor of a t test (one-sample, paired or independent) or of Pearson's correlation is one-sided too: BF₊₀ for an effect above zero or BF₋₀ for one below, the prior cut to that side, as R's BayesFactor does with `nullInterval`. They match BayesFactor, and the R script export writes the matching call. Before, the Bayes factor stayed two-sided and could report evidence for an effect in the direction the test didn't ask about. Saved one-sided results with a Bayes factor show as out of date; run them again to update them.
 - **System GMM:** dynamic panel models can now be estimated by system GMM (Blundell and Bond) as well as difference GMM. System GMM adds the level equation, instrumented by lagged differences of the outcome, and helps when the outcome is very persistent. It gives the same estimates, robust standard errors, Sargan, autocorrelation and Wald tests as R's plm, and the R script export writes the matching call. Settings plm can't fit correctly with the level equation (three or more lags, or instruments from lag 4 on) are refused with a message.
 - **LOOIC for Bayesian SEM:** Bayesian structural equation models report LOOIC (leave-one-out cross-validation by Pareto-smoothed importance sampling) with its standard error and effective number of parameters, computed as R's loo package does for blavaan. A check flags cases whose Pareto k is too high for the leave-one-out estimate to be trusted, and the paragraph reports LOOIC beside DIC and WAIC.
-- **Robust fit indices with missing data:** with missing values and robust maximum likelihood (MLR), the robust CFI, TLI and RMSEA (with its 90% interval and p value) are the FIML-corrected ones of Zhang and Savalei (2020), matching lavaan, reported beside the scaled ones. Robust fits with complete data also report the p value of the robust RMSEA.
+- **Robust fit indices with missing data:** with missing values and robust maximum likelihood (MLR), the robust CFI, TLI and RMSEA (with its 90% interval and p value) are the FIML-corrected ones of Zhang and Savalei (2020), matching lavaan, reported beside the scaled ones. Robust fits with complete data also report the p value of the robust RMSEA. Measurement invariance does the same: with missing values and MLR, each step's CFI and RMSEA (and their changes) are the FIML-corrected robust ones rather than the scaled ones, matching lavaan. Saved invariance results show as out of date; run them again to update them.
+
+### Tables
+
+- **Analyze › Descriptive Statistics › Custom Tables** builds report-ready tables: row variables down the side (each its own table, or the second nested in the first), column variables side by side across, totals, and in each cell counts with row, column or table percentages, or the N, mean, SD, median, minimum, maximum and sum of numeric variables. Cases are left out only where a missing variable is used. Every cell is checked against R's table, prop.table and tapply, and the R script export writes the matching calls.
+
+### Mixed methods
+
+- **Analyze › Mixed Methods › Joint Display** sets the themes of a PrismQDA case table beside a quantitative result, case by case: the cases with each theme and its excerpts, an outcome's mean with and without it with Welch's confidence interval for the difference, the share of each group's cases with each theme, and the cases themselves as the evidence. Cases are listed by case ID; names only when you ask. The method note names the PrismQDA project (its id, when the table was made and the codebook version), and says the excerpts are read there. Opening a case table offers it. Checked against R.
+
+### Charts
+
+- **Graphs › Chart Builder** draws a chart from the variables you choose: it suggests one from what they hold (a histogram for one number, a bar chart for categories, a box plot for a number and a category, a scatterplot for two numbers, a correlation heatmap for three or more, a line chart for a date and a number) and says why in the note, or draws the kind you pick.
+- New charts: **density curves** (as R's density with its defaults, checked point by point), **dot plots** showing every case, **line charts of means**, and **correlation heatmaps** with r written in every cell (as R's cor with pairwise cases).
+- Bars and lines of means can show **confidence intervals, ±1 standard error or ±1 standard deviation**, and the note, table and description say which. Every chart can take its own title and axis titles.
+- A scatterplot lists its points in a table (the first 1,000 of a larger one), and its note says when points on the same pixel were drawn once. Chart method version 2; saved charts show as out of date.
+- The R script export writes the new charts, and a suggested chart as the kind it became.
 
 ### Converting files
 
@@ -20,6 +37,8 @@
 - **File › Export** writes the open data as .dta, as a workbook and as tab-separated text, besides .csv and .sav.
 - A .dta file keeps names (changed where the format needs it), labels, value labels on whole-number codes, dates and long text; missing-value codes become extended missing values (.a, .b, …), so they stay missing. A workbook has the data on one sheet and each variable's label, measure, value labels and missing codes on a second sheet. Both are read back by R (haven and readxl) and compared, variable by variable, with R's reading of the original .sav files.
 - A .sas7bdat file can be read but not written: its layout isn't published.
+- **Compatibility limits**, a new chapter of the user guide and a published page (docs/compatibility.md), lists for every format the versions read, what opening, saving and converting keep and lose, and the accessibility findings so far.
+- **Text files in other encodings and with semicolons:** a text file that isn't UTF-8 is read as Windows-1252 (Western European) with a note, instead of being refused with a parser error; UTF-16 text with a byte-order mark, which used to be refused as not text, opens; and a .csv file whose first line has semicolons and no comma is read as semicolon-separated, with decimal commas (3,25) as numbers, instead of as one column.
 - Awkward data are tested in every format and read back by R: no cases, empty columns, names a format can't take (str10, if), text at and past the .dta limits, extreme numbers and dates at the edges of what each format counts. A label on a missing-value code is kept in a .dta file, on the extended missing value the code became. In a workbook, a date column with a date before 1 March 1900, or a span column with a negative span, is written whole as text, so it doesn't read as a mix of dates and serial numbers. The notes say when the last cases are blank, since workbook readers leave such rows out.
 
 ### Process record
@@ -28,6 +47,7 @@
 - **Hide each template paragraph until its interpretation has been written** lets a student write their own interpretation before seeing the generated one. The numbers are always shown.
 - **File › Open for Review** opens a copy of a submitted project: the instructor's comments are marked as theirs, saving over the submitted file is refused, and **Check the numbers** runs every analysis again and says, result by result, whether it gives the same numbers.
 - Opening an analysis from **Help me choose** adds the questions asked, the answers given and the version of its rules to the record.
+- **Data versions:** the project keeps a version of the data at each change (a cell edit, a Data or Transform command, a Data Health fix, each command of a script), as what it would take to undo that change, and each result names the version it was made from ("data version 2, after Recode"). **Check the numbers** checks a result made before the data were changed against the data it was made from, which it couldn't before. A saved project keeps only the versions its results still need, inside its own operation record, so the file format is unchanged; the original data file is never written to. Results saved by earlier versions can still be checked only while the data are as they read them.
 
 ### Help
 
@@ -41,6 +61,7 @@
 - Compute Variable and Select Cases take dates: `visit >= "2026-01-05"`, `date("2026-01-05")`, `datetime("2026-01-05 14:30")`, `time("14:30")`. A date compared as plain text is refused, since it would give wrong answers.
 - Transform › Date and Time… reads a date variable without asking how it is stored, and can make a date variable from text.
 - File › Export writes dates as ISO text in a .csv file and as real dates in a .sav file.
+- **Dates in text files:** a .csv or tab-separated column of ISO dates (2026-01-05), dates with times (2026-01-05T14:30:00) or clock times (14:30:00) opens as a date variable, and the opening message names it, so a date written to text and opened again is a date again. A column with anything else in it, or a date that doesn't exist (2026-02-30), stays text as before.
 - A span of time over 24 hours keeps its hours (27:46:40); it used to lose its whole days. A .sas7bdat date whose format has its width (DATE9.) is read as a date.
 - A project file holds a date variable as the same text as before, with its kind beside it, so earlier versions and the suite's other tools still open it and see the dates as text. A project saved by an earlier version keeps its dates as text.
 
@@ -55,6 +76,20 @@
 
 ### Fixes
 
+- **Maximum likelihood factor analysis and McDonald's omega** are much faster: each took about a second however few the cases, and now takes a few milliseconds. The fit reaches the same solution by a quasi-Newton method (as R's factanal does) instead of thousands of small steps.
+- **Opening a large text file** takes less memory and time: a 300 MB file of five million rows peaked at 3.3 GB and took 9 seconds to open, and now 1.9 GB and 5.4 seconds.
+- **Two windows saving the same project at once** no longer fail: each save wrote through the same temporary file, so about a third of the saves stopped with "the file read back differs from what was written" or "cannot find the file". The check before replacing the file meant a damaged project was never put in place. Each save now writes a temporary file of its own.
+- **An AI-written paragraph** that finishes after its result changed (another project was opened, or the data were edited so the result went out of date) is no longer kept: it was attached to whichever result now had that number. The draft is kept only if the result would still give the model the same input; otherwise it says to write it again.
+- **Robust standard errors in regression** (HC0 to HC3) were silently dropped, and the ordinary ones shown, when the predictors were in the hundreds of millions or more: the computation is now scaled so it holds at any size, and if robust errors still can't be computed the note says so.
+- **Constant variables** no longer produce NaN: factor analysis, intraclass correlation, mediation, moderation and the permutation test of a correlation now say which variable has the same value for every case. The permutation test used to report "r = NaN, p = .002, a significant result".
+- **Repeated-measures ANOVA** with fewer cases than measures within its groups now says so, instead of showing NaN for Mauchly's test and a negative Huynh-Feldt epsilon.
+- **ROC analysis** leaves out a p value it can't compute (a variable that doesn't vary) instead of writing "p = NaN".
+- **Values beyond 10^100** are refused with a message to rescale them, instead of overflowing to an infinite standard deviation; a bar chart of such values stopped with an internal error.
+- **Bayes factors** too large to write as a number are written from their logarithm (BF₁₀ = 3.10e512), not "inf", and beside a one-sided test the paragraph says the Bayes factor is two-sided.
+- A new test suite runs about sixty analyses on awkward data (a constant outcome, one case per group, two cases, collinear predictors, every outcome missing, values shifted and rescaled, tiny and huge values): none may stop on an internal error or print NaN, and statistics that don't depend on location and scale must not change.
+- A calibration test suite simulates data with a known truth for 49 analyses (t tests, ANOVAs, correlations, linear, logistic, ordinal, multinomial, Poisson, Cox and mixed models, GEE, meta-analysis, nonparametric and exact tests, agreement, reliability, the bootstrap and permutation tests) and checks that each test rejects as often as its α and each interval covers as often as its level. At 20,000 simulated datasets per case every one is within its allowance; none needed a fix.
+- A concurrency test suite saves one project from two windows at once while a third opens it, saves while an analysis runs and after one is cancelled, runs and cancels analyses in two windows at once, writes recovery copies from several windows at once, and stores an AI paragraph after its result changed.
+- A performance benchmark measures the specification's proposed targets (opening 100,000 cases, descriptives, option updates, a five-million-row grouped summary, cancelling) on four cores; every target was met, and `docs/performance.md` records the baseline.
 - A number in a project now always reads back exactly as saved. Before, a few numbers with many digits could read back different in the last digit.
 - A span of time in a .dta file written by PrismStatistics now opens as a span of time, not a date and time in 1960.
 - **Structural equation models with observed predictors and a robust estimator:** with MLM or MLR and observed predictors (fixed at their sample values, the default), the scaled χ² and its scaling factor, the scaled and robust CFI, TLI and RMSEA, and the scaled χ² difference tests of measurement invariance were wrong in every version since 0.1.0, often by a large amount, and MLM standard errors were slightly off. They now match lavaan. Models without observed predictors, and plain maximum likelihood, were not affected. Saved results of the affected models show as out of date; run them again to update them.

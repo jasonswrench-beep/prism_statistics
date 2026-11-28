@@ -185,7 +185,7 @@ mod tests {
     }
 
     fn op(args: Value) -> Operation {
-        Operation { seq: 1, command: "descriptives".into(), args }
+        Operation { before: None, seq: 1, command: "descriptives".into(), args }
     }
 
     #[test]

@@ -13,7 +13,7 @@ use crate::model::{format_code, Dataset, NumericCell};
 use crate::result::{CaseAccounting, Cell, Diagnostic, DiagnosticState, Exclusion, Field, ResultBundle, Status, Table};
 
 pub const METHOD_ID: &str = "ttest.independent";
-pub const METHOD_VERSION: u32 = 1;
+pub const METHOD_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -244,7 +244,7 @@ fn run_one(ds: &Dataset, spec: &Spec, group_var: &crate::model::Variable, groups
         if let Some(st) = prismqda_stats::ttest::independent(&x1, &x2, false, spec.level) {
             let r = spec.prior_scale.unwrap_or(std::f64::consts::FRAC_1_SQRT_2);
             let (n1, n2) = (x1.len() as f64, x2.len() as f64);
-            super::bayes::add(&mut bundle, super::bayes::ttest_log_bf(st.t, n1 * n2 / (n1 + n2), n1 + n2 - 2.0, r), &format!("Cauchy on the standardized effect, scale {} (pooled-variance t)", crate::apa::num(r, 3)));
+            super::bayes::add_sided(&mut bundle, super::bayes::ttest_log_bf_sided(st.t, n1 * n2 / (n1 + n2), n1 + n2 - 2.0, r, spec.alternative), &format!("Cauchy on the standardized effect, scale {}{} (pooled-variance t)", crate::apa::num(r, 3), super::bayes::cut(spec.alternative)), spec.alternative);
         }
     }
 

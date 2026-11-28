@@ -19,7 +19,7 @@ From the command line: `prism convert first.sav second.dta --to pstat --out D:\P
 | .sav, .zsav | Names, labels, measures, value labels, missing codes (up to three codes, or one range and one code), dates | More missing codes than that |
 | .dta | Names (changed where the format needs: letters, digits and _, 32 characters), labels (80 characters), value labels on whole-number codes, dates, text of any length. Missing codes become extended missing values (.a, .b, …) so they stay missing, with their labels | Measures; value labels on text variables; numbers above 8.988e307; a span of time becomes a clock time on 1 January 1960 |
 | Workbook (.xlsx) | Names and values, dates as workbook dates; a second sheet, *Variables*, lists labels, measures, value labels and missing codes | Opening the workbook again reads only the data, so the labels need setting again; a date column with a date before 1 March 1900, or a span column with a negative span, is written as text; blank cases at the end are usually left out by programs reading the workbook |
-| .csv, tab-separated text | Names and values; dates as ISO text (2026-01-05) | Labels, measures, value labels, missing codes (the codes are written as values) |
+| .csv, tab-separated text | Names and values; dates as ISO text (2026-01-05), which open as dates again | Labels, measures, value labels, missing codes (the codes are written as values) |
 
 After each conversion the dialog lists what the new file didn't keep, file by file.
 

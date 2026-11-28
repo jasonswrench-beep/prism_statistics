@@ -1170,6 +1170,60 @@ fn bayes_factor_formulas() {
 }
 
 #[test]
+fn one_sided_bayes_factors() {
+    use prism_engine::analysis::{bayes, sided::Alternative};
+    let r: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(reference_dir().join("bayes_sided_reference.json")).unwrap()).unwrap();
+    // Relative error, since many of these Bayes factors are far below 1.
+    let close = |got: f64, want: &serde_json::Value, tol: f64| {
+        let want = want.as_f64().unwrap_or_else(|| panic!("no reference value {want:?}"));
+        let err = (got / want - 1.0).abs();
+        assert!(err <= tol, "got {got}, R gives {want} (relative error {err:e})");
+    };
+    let ds = preview();
+    let one = |v: serde_json::Value| ttest_one_sample::run(&ds, &serde_json::from_value(v).unwrap()).unwrap().remove(0);
+    for (alt, side) in [("greater", Alternative::Greater), ("less", Alternative::Less)] {
+        let t60 = one(serde_json::json!({ "test_variables": ["score"], "test_value": 60, "bayes": true, "alternative": alt }));
+        close(f(&t60, "bf10"), &r[format!("one.60.{alt}")], 1e-6);
+        assert_eq!(t60.text("bf.sided"), Some(alt));
+        let p = paragraph(&t60).unwrap();
+        assert!(p.contains("one-sided Bayes factor gave BF") && p.contains(bayes::names(side).0), "{p}");
+        let wide = one(serde_json::json!({ "test_variables": ["score"], "test_value": 60, "bayes": true, "alternative": alt, "prior_scale": 1.0 }));
+        close(f(&wide, "bf10"), &r[format!("one.wide.{alt}")], 1e-6);
+        let mean = f(&one(serde_json::json!({ "test_variables": ["score"], "test_value": 0 })), "mean");
+        let near = one(serde_json::json!({ "test_variables": ["score"], "test_value": mean - 1.0, "bayes": true, "alternative": alt }));
+        close(f(&near, "bf10"), &r[format!("one.mean.{alt}")], 1e-6);
+        let tp = ttest_paired::run(&ds, &serde_json::from_value(serde_json::json!({ "pairs": [["pre", "post"]], "bayes": true, "alternative": alt })).unwrap()).unwrap().remove(0);
+        close(f(&tp, "bf10"), &r[format!("paired.{alt}")], 1e-6);
+        let ti = ttest_independent::run(&ds, &serde_json::from_value(serde_json::json!({ "test_variables": ["score"], "grouping_variable": "sex", "groups": [1, 2], "bayes": true, "alternative": alt })).unwrap()).unwrap().remove(0);
+        close(f(&ti, "bf10"), &r[format!("ind.{alt}")], 1e-6);
+        // BayesFactor integrates Jeffreys's approximate likelihood with R's integrate at its default tolerance (about
+        // 1e-4); ".tight" is the same integral to full precision.
+        let c = correlation::run(&ds, &serde_json::from_value(serde_json::json!({ "variables": ["score", "hours"], "bayes": true, "alternative": alt })).unwrap()).unwrap().remove(0);
+        close(f(&c, "pair.1.2.bf10"), &r[format!("cor.{alt}")], 1e-4);
+        close(f(&c, "pair.1.2.bf10"), &r[format!("cor.{alt}.tight")], 1e-9);
+        let cw = correlation::run(&ds, &serde_json::from_value(serde_json::json!({ "variables": ["score", "hours"], "bayes": true, "alternative": alt, "prior_scale": 1.0 })).unwrap()).unwrap().remove(0);
+        close(f(&cw, "pair.1.2.bf10"), &r[format!("cor.wide.{alt}")], 1e-4);
+        close(f(&cw, "pair.1.2.bf10"), &r[format!("cor.wide.{alt}.tight")], 1e-9);
+        // A large sample, where the likelihood is narrow: x = sin(i), y = 0.05x + cos(1.7i).
+        let x: Vec<f64> = (1..=5000).map(|i| (i as f64).sin()).collect();
+        let y: Vec<f64> = (1..=5000).map(|i| 0.05 * (i as f64).sin() + (1.7 * i as f64).cos()).collect();
+        let n = x.len() as f64;
+        let (mx, my) = (x.iter().sum::<f64>() / n, y.iter().sum::<f64>() / n);
+        let sxy: f64 = x.iter().zip(&y).map(|(a, b)| (a - mx) * (b - my)).sum();
+        let (sxx, syy): (f64, f64) = (x.iter().map(|a| (a - mx).powi(2)).sum(), y.iter().map(|b| (b - my).powi(2)).sum());
+        let bf = bayes::correlation_log_bf_sided(n, sxy / (sxx * syy).sqrt(), 1.0 / 3.0, side).exp();
+        close(bf, &r[format!("cor.large.{alt}")], 1e-4);
+        close(bf, &r[format!("cor.large.{alt}.tight")], 1e-9);
+        let t = my / (syy / (n - 1.0)).sqrt() * n.sqrt();
+        close(bayes::ttest_log_bf_sided(t, n, n - 1.0, 2f64.sqrt() / 2.0, side).exp(), &r[format!("one.large.{alt}")], 1e-6);
+    }
+    // The two sides average to the two-sided Bayes factor (exactly for t, as BayesFactor's prior halves are).
+    let (t, n) = (1.7, 25.0);
+    let both = bayes::ttest_log_bf_sided(t, n, n - 1.0, 0.7, Alternative::Greater).exp() + bayes::ttest_log_bf_sided(t, n, n - 1.0, 0.7, Alternative::Less).exp();
+    assert!((both / 2.0 / bayes::ttest_log_bf(t, n, n - 1.0, 0.7).exp() - 1.0).abs() < 1e-9);
+}
+
+#[test]
 fn permutation_tests() {
     let r = r();
     let x8 = [1.2, 3.4, 2.2, 5.1, 4.0, 6.3, 0.7, 2.9];

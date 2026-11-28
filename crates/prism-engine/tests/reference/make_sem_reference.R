@@ -179,6 +179,20 @@ for (k in 2:4) {
   l <- lavTestLRT(fxr[[a]], fxr[[b]])
   put(paste0("invxr.", b, ".dchisq"), l[2, "Chisq diff"]); put(paste0("invxr.", b, ".p"), l[2, "Pr(>Chisq)"])
 }
+# Measurement invariance with values missing, by FIML and MLR: each step's robust CFI, TLI and RMSEA are the
+# FIML-corrected ones of Zhang and Savalei (2020), and the steps are compared by the scaled difference test.
+fm <- list()
+for (st in names(steps)) {
+  fm[[st]] <- cfa(hsm, hm, group = "school", group.equal = steps[[st]], missing = "ml", estimator = "MLR")
+  f <- fitMeasures(fm[[st]], c("chisq", "df", "chisq.scaled", "chisq.scaling.factor", "cfi.scaled", "rmsea.scaled",
+                               "cfi.robust", "tli.robust", "rmsea.robust", "srmr"))
+  for (m in names(f)) put(paste0("mgmr", st, ".fit.", m), f[[m]])
+}
+for (k in 2:4) {
+  a <- names(steps)[k - 1]; b <- names(steps)[k]
+  l <- lavTestLRT(fm[[a]], fm[[b]])
+  put(paste0("invmr.", b, ".dchisq"), l[2, "Chisq diff"]); put(paste0("invmr.", b, ".ddf"), l[2, "Df diff"]); put(paste0("invmr.", b, ".p"), l[2, "Pr(>Chisq)"])
+}
 
 # Ordinal indicators by WLSMV (lavaan's defaults for ordered variables): each score cut at its quartiles.
 ho <- data.frame(id = hs$id)

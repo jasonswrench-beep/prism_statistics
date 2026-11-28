@@ -13,6 +13,7 @@ prismqda-stats.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 csv.workspace = true
+encoding_rs.workspace = true
 thiserror.workspace = true
 calamine.workspace = true
 zip.workspace = true

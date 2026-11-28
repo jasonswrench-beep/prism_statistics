@@ -35,3 +35,8 @@ The product owner signs a suite after reviewing its comparison in `docs/validati
 | `training_reference` | | | |
 | `transform_reference` | | | |
 | `sem_text_lavaan` | | | |
+| `convert_edges` | | | |
+| `convert_reference` | | | |
+| `graphs_reference` | | | |
+| `custom_tables_reference` | | | |
+| `joint_display_reference` | | | |

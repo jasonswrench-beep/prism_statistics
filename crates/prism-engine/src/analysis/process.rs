@@ -148,6 +148,11 @@ pub fn mediation(ds: &Dataset, spec: &MediationSpec) -> Result<ResultBundle> {
         spec.seed
     );
     let mut b = common::bundle(MEDIATION, METHOD_VERSION, format!("Mediation: {xl} → {} → {yl}", mls.join(", ")), serde_json::to_value(spec).expect("a spec always serializes"), tally.accounting(total, n), note);
+    let all: Vec<String> = names.iter().map(|n| label(ds, n)).collect::<Result<_>>()?;
+    if let Some(l) = constant(&cols, &all) {
+        fail(&mut b, constant_reason(l));
+        return Ok(b);
+    }
     set_text(&mut b, "x.label", xl.clone());
     set_text(&mut b, "y.label", yl.clone());
     set(&mut b, "n", n as f64);
@@ -304,6 +309,11 @@ pub fn moderation(ds: &Dataset, spec: &ModerationSpec) -> Result<ResultBundle> {
         if spec.johnson_neyman { ", with Johnson-Neyman values where it turns significant" } else { "" }
     );
     let mut b = common::bundle(MODERATION, METHOD_VERSION, format!("Moderation: {xl} × {wl} → {yl}"), serde_json::to_value(spec).expect("a spec always serializes"), tally.accounting(total, n), note);
+    let all: Vec<String> = names.iter().map(|n| label(ds, n)).collect::<Result<_>>()?;
+    if let Some(l) = constant(&cols, &all) {
+        fail(&mut b, constant_reason(l));
+        return Ok(b);
+    }
     for (k, v) in [("x.label", &xl), ("w.label", &wl), ("y.label", &yl)] {
         set_text(&mut b, k, v.clone());
     }

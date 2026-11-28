@@ -90,9 +90,14 @@ fn apply(current: &mut Project, step: Step) -> Step {
 impl Session {
     /// Runs a command, keeping what's needed to undo it.
     pub(crate) fn with_undo(&mut self, command: &str, run: impl FnOnce(&mut Self) -> Result<serde_json::Value, String>) -> Result<serde_json::Value, String> {
+        // A change to the data keeps, in its operation, what turns it back (versions.rs): each of a script's commands
+        // too, so a result the script made between two of them names the data it read.
+        let data_before = (label(command).is_some() && command != "run_script").then(|| self.project.as_ref().map(|p| (p.dataset.clone(), seqs(p).into_iter().max().unwrap_or(0)))).flatten();
         // A script's own commands are part of the script's one step.
         if self.nesting > 0 {
-            return run(self);
+            let out = run(self);
+            self.keep_version(&out, data_before);
+            return out;
         }
         // Other data or another project: its results are checked afresh, never against answers kept for these.
         if opens(command) {
@@ -104,6 +109,7 @@ impl Session {
         self.nesting += 1;
         let out = run(self);
         self.nesting -= 1;
+        self.keep_version(&out, data_before);
         if out.is_ok() && opens(command) {
             self.undo.clear();
             self.redo.clear();
@@ -120,6 +126,26 @@ impl Session {
             }
         }
         out
+    }
+
+    /// After a command that may have changed the data: the change's patch, on the last operation it recorded.
+    fn keep_version(&mut self, out: &Result<serde_json::Value, String>, before: Option<(prism_engine::Dataset, u32)>) {
+        let (Ok(_), Some((data, last)), Some(p)) = (out, before, self.project.as_mut()) else { return };
+        let Some(patch) = prism_engine::versions::diff(&data, &p.dataset) else { return };
+        let mut added: Vec<&mut prism_engine::project::Operation> = p.operations.iter_mut().filter(|o| o.seq > last).collect();
+        if added.iter().any(|o| o.before.is_some()) {
+            return;
+        }
+        let Some(o) = added.iter_mut().max_by_key(|o| o.seq) else { return };
+        o.before = Some(patch);
+        let seq = o.seq;
+        // Results the command made from the changed data (Save regression values) are of the version it made.
+        let now = prism_engine::versions::fingerprint(&p.dataset);
+        for r in p.results.iter_mut().filter(|r| r.operation > last) {
+            if let Some(v) = r.data.as_mut().filter(|v| v.fingerprint == now) {
+                v.after = seq;
+            }
+        }
     }
 
     /// Edit › Undo (`back`) or Redo.

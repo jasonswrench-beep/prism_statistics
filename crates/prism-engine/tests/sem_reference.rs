@@ -314,6 +314,36 @@ fn measurement_invariance() {
     }
 }
 
+/// Measurement invariance with values missing, by FIML and MLR: each step's CFI and RMSEA are lavaan's FIML-corrected
+/// cfi.robust and rmsea.robust, and the steps are compared by the scaled difference test.
+#[test]
+fn measurement_invariance_with_missing_data() {
+    let hm = data("holzinger_missing.csv");
+    let b = sem::invariance::run(&hm, &serde_json::from_value(serde_json::json!({ "model": HS, "group": "school", "estimator": "mlr", "missing": "fiml" })).unwrap()).unwrap();
+    let r = r();
+    let close = |got: f64, key: &str, tol: f64| {
+        let want = r[key].as_f64().unwrap();
+        let err = (got - want).abs() / want.abs().max(1.0);
+        eprintln!("{key}: {got} vs lavaan {want} (relative error {err:e})");
+        assert!(err <= tol, "{key}: {got} vs {want}");
+    };
+    assert_eq!(b.number("steps"), Some(4.0));
+    assert!(b.method_note.contains("FIML-corrected ones of Zhang and Savalei (2020), as lavaan reports them."), "{}", b.method_note);
+    for (k, step) in ["configural", "metric", "scalar", "strict"].iter().enumerate() {
+        let key = format!("step.{}", k + 1);
+        close(b.number(&format!("{key}.chisq")).unwrap(), &format!("mgmr{step}.fit.chisq"), 1e-7);
+        close(b.number(&format!("{key}.df")).unwrap(), &format!("mgmr{step}.fit.df"), 0.0);
+        close(b.number(&format!("{key}.cfi")).unwrap(), &format!("mgmr{step}.fit.cfi.robust"), 1e-6);
+        close(b.number(&format!("{key}.rmsea")).unwrap(), &format!("mgmr{step}.fit.rmsea.robust"), 1e-6);
+        close(b.number(&format!("{key}.srmr")).unwrap(), &format!("mgmr{step}.fit.srmr"), 1e-6);
+        if k > 0 {
+            close(b.number(&format!("{key}.ddf")).unwrap(), &format!("invmr.{step}.ddf"), 0.0);
+            close(b.number(&format!("{key}.dchisq")).unwrap(), &format!("invmr.{step}.dchisq"), 2e-5);
+            close(b.number(&format!("{key}.p")).unwrap(), &format!("invmr.{step}.p"), 2e-5);
+        }
+    }
+}
+
 /// Measurement invariance of a model with an observed predictor (fixed at its sample moments), by ML and by MLR.
 #[test]
 fn measurement_invariance_with_a_covariate() {

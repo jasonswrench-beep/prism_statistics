@@ -26,6 +26,8 @@ serde = { version = "1", features = ["derive"] }
 # in the last digit).
 serde_json = { version = "1", features = ["float_roundtrip"] }
 csv = "1.4"
+# Text files that aren't UTF-8: UTF-16, and Windows-1252 (already in the tree through calamine).
+encoding_rs = "0.8"
 thiserror = "2"
 tiny_http = "0.12"
 # Watched: calamine 0.38.0 still brings quick-xml 0.38 (RUSTSEC-2026-0194 and -0195, a hostile file can use up memory or
