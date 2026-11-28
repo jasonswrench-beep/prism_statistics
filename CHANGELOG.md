@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 (teaching preview)
+
+Custom tables, joint displays for mixed methods, the Chart Builder, file conversion, one-sided Bayes factors and system GMM, with security fixes to the R script export and the updater.
 
 ### Security
 
