@@ -28,6 +28,9 @@ struct Incoming {
     missing_values: Vec<f64>,
     missing_ranges: Vec<(f64, f64)>,
     measure: Option<Measure>,
+    role: Option<crate::model::Role>,
+    units: String,
+    notes: String,
 }
 
 enum Data {
@@ -38,7 +41,7 @@ enum Data {
 
 impl Incoming {
     fn new(name: impl Into<String>, data: Data) -> Self {
-        Incoming { name: name.into(), label: String::new(), data, value_labels: Vec::new(), missing_values: Vec::new(), missing_ranges: Vec::new(), measure: None }
+        Incoming { name: name.into(), label: String::new(), data, value_labels: Vec::new(), missing_values: Vec::new(), missing_ranges: Vec::new(), measure: None, role: None, units: String::new(), notes: String::new() }
     }
 }
 
@@ -94,6 +97,9 @@ fn assemble(name: &str, cols: Vec<Incoming>, notes: Notes) -> Result<(Dataset, I
             v.missing_values = c.missing_values;
             v.missing_ranges = c.missing_ranges;
         }
+        v.role = c.role;
+        v.units = c.units;
+        v.notes = c.notes;
         if let Some(m) = c.measure {
             v.measure = m;
         }
@@ -218,6 +224,12 @@ pub fn read_sav(bytes: &[u8], name: &str) -> Result<(Dataset, ImportReport)> {
             Some(ambers::Measure::Scale) => Some(Measure::Scale),
             _ => None,
         };
+        // PrismStatistics's own attributes first; otherwise only the format's Target (outcome) says anything, since
+        // every variable is Input unless someone chose otherwise.
+        let attr = |k: &str| meta.variable_attributes.get(&var).and_then(|a| a.get(k)).map(|v| v.join("\n").trim().to_string()).filter(|s| !s.is_empty());
+        c.role = attr("prism_role").and_then(|w| crate::model::Role::from_word(&w)).or_else(|| matches!(meta.variable_roles.get(&var), Some(ambers::constants::Role::Target)).then_some(crate::model::Role::Outcome));
+        c.units = attr("units").unwrap_or_default();
+        c.notes = attr("notes").unwrap_or_default();
         cols.push(c);
     }
     assemble(name, cols, notes)
@@ -318,7 +330,9 @@ pub fn read_dta(bytes: &[u8], name: &str) -> Result<(Dataset, ImportReport)> {
                 if matches!(c.data, Data::Date(..)) {
                     // A label on a date's number names no date here.
                 } else if matches!(c.data, Data::Numeric(_)) {
-                    c.value_labels = set.entries().iter().map(|e| ValueLabel { value: f64::from(e.value()), label: e.label().to_string() }).collect();
+                    // Labels on the extended missing codes (stored above 2,147,483,620) name cells that arrive empty,
+                    // so they are left out, as haven leaves them out of the codes.
+                    c.value_labels = set.entries().iter().filter(|e| e.value() <= 2_147_483_620).map(|e| ValueLabel { value: f64::from(e.value()), label: e.label().to_string() }).collect();
                     c.value_labels.sort_by(|a, b| a.value.total_cmp(&b.value));
                 } else {
                     notes.text_labels.push(v.name().to_string());

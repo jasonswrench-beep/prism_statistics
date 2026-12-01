@@ -792,3 +792,109 @@ table.dg td.found{outline:2px solid #C86B00;outline-offset:-2px;background:#FFF4
 .recadd { border-top: 1px solid var(--line); padding-top: 12px; display: flex; flex-direction: column; gap: 4px; }
 .recadd select { max-width: 100%; }
 .recbuttons { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 6px; }
+/* Find a procedure (toolbar) */
+.procsearch{position:relative;margin-left:auto}
+.procsearch input{width:250px;padding:5px 9px;border:1px solid var(--line);border-radius:8px;background:var(--paper);color:var(--ink);font:inherit}
+.procsearch-list{position:absolute;right:0;top:calc(100% + 4px);z-index:40;width:min(380px,90vw);max-height:60vh;overflow:auto;margin:0;padding:4px;list-style:none;background:var(--paper);border:1px solid var(--line);border-radius:10px;box-shadow:0 8px 24px rgba(0,0,0,.14)}
+.procsearch-list li{display:flex;flex-direction:column;gap:1px;padding:6px 9px;border-radius:7px;cursor:pointer}
+.procsearch-list li small{color:var(--muted);font-size:12px}
+.procsearch-list li[aria-selected=true]{background:var(--hover);outline:2px solid var(--accent);outline-offset:-2px}
+.procsearch-list li[aria-disabled=true]{opacity:.65}
+/* Import preview */
+.importopts{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:flex-end;margin-bottom:10px}
+.importopts .field{margin:0}
+.pastebox{width:100%;font-family:var(--mono);font-size:12px}
+.rawlines pre{max-height:180px;overflow:auto;background:var(--wash);border:1px solid var(--line);border-radius:8px;padding:6px 8px;font-family:var(--mono);font-size:12px;margin:6px 0}
+.rawlines .ln{display:inline-block;width:3.2em;color:var(--muted);user-select:none}
+.rawlines .skipped{text-decoration:line-through;color:var(--muted)}
+.previewhead{font-size:14px;margin:10px 0 4px}
+.previewtable{max-height:260px;overflow:auto}
+.previewtable th small{display:block;font-weight:400;color:var(--muted)}
+.dg tr.entry th.rn{color:var(--accent-ink)}
+.welcome-start{margin-top:16px}
+.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.callout.ok{border-color:var(--ok-line);background:var(--ok-bg);color:var(--ok-ink)}
+.comparetable h3{font-size:14px;margin:14px 0 4px}
+/* Data View: frozen columns and a selected range */
+table.dg td.frozen{position:sticky;background:#fff;z-index:1;box-shadow:1px 0 0 var(--line)}
+table.dg thead th.frozen{position:sticky;z-index:3;box-shadow:1px 0 0 var(--line)}
+table.dg td.sel{background:#ECE8FF}
+table.dg td.frozen.sel{background:#E4DEFF}
+.field.inline{display:inline-flex;align-items:center;gap:6px;margin:0}
+table.dg tbody td{user-select:none}
+table.dg tbody td.editing{user-select:text}
+/* Compute Variable */
+.computegrid{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:16px}
+.computegrid .listbox{width:100%}
+.functions .fnhelp{border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin-top:8px;font-size:13px}
+.functions .fnhelp p{margin:4px 0}
+.designtable tr.changed td{background:var(--info-bg)}
+@media (max-width:760px){.computegrid{grid-template-columns:1fr}}
+/* Report review and export checks */
+.rbinner{border:0;margin:0;padding:0;min-width:0;display:contents}
+.rblock.review-changed,.rblock.review-stale{outline:2px solid var(--warn-line);outline-offset:2px}
+.rblock.review-check_text{outline:2px dashed var(--warn-line);outline-offset:2px}
+.checklist{margin:4px 0 8px;padding-left:20px}
+.checklist li{margin:6px 0}
+.checklist.critical li{color:var(--warn-ink)}
+.checklist .acknote{display:flex;gap:6px;margin-top:4px}
+.checklist .acknote input{flex:1;min-width:0}
+.rbtextwrap{display:grid;gap:6px;justify-items:start}
+.rbtextwrap textarea{width:100%}
+/* High contrast (ACC-04): Windows contrast themes and other forced colours. The system's own colours replace ours;
+   these rules keep what colour alone showed visible as borders, outlines and underlines. */
+@media (forced-colors:active){
+  .btn,.tb,.tile,.iconbtn,.chip,.menubar button,.rail button,.doctabs [role=tab],.textinput,input,select,textarea{border:1px solid ButtonText;forced-color-adjust:auto}
+  .btn.primary,.tile.primary{border-width:2px}
+  .rail button[aria-current=page],.doctabs [role=tab][aria-selected=true]{outline:2px solid Highlight;outline-offset:-2px}
+  :focus-visible,table.dg td:focus,.procsearch-list li[aria-selected=true]{outline:3px solid Highlight!important;outline-offset:1px}
+  .status,.callout,.errbox,.toast,.card,.dialog,.menu,.procsearch-list,.rblock{border:1px solid CanvasText}
+  .status.review,.callout.warn,.errbox{border-width:2px;border-style:dashed}
+  table.dg th,table.dg td,table.apa th,table.apa td,.designtable th,.designtable td{border-color:CanvasText}
+  table.dg td.sel,table.dg td.found{outline:2px solid Highlight;outline-offset:-2px;forced-color-adjust:none;background:Highlight;color:HighlightText}
+  table.dg td.umiss{text-decoration:underline dotted}
+  .rblock.review-changed,.rblock.review-stale,.rblock.review-check_text{outline:3px dashed CanvasText}
+  .chartsvg svg{forced-color-adjust:none;background:#fff}
+  .saved.unsaved{text-decoration:underline}
+  .toggle,.switch input{accent-color:auto}
+}
+/* More contrast when the system asks for it without forcing colours. */
+@media (prefers-contrast:more){
+  :root{--line:#5b5f7a;--muted:#3d4060}
+  .status,.callout{border-width:2px}
+}
+.caseform{display:grid;gap:10px;max-width:760px}
+.casenav{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.casenav form{display:flex;gap:6px;align-items:center}
+.caseform-table th small{display:block;font-weight:400;color:var(--muted)}
+.caseform-table input{width:100%}
+.storagerow{display:flex;gap:10px;align-items:center;justify-content:space-between;margin:6px 0}
+.storagerow span{flex:1}
+.checkcols{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:2px 12px;max-height:220px;overflow:auto}
+/* Guidance across analyses */
+.menuwrap{position:relative;display:inline-block}
+.popmenu{position:absolute;z-index:30;top:calc(100% + 4px);right:0;width:min(360px,80vw);background:var(--paper);border:1px solid var(--line);border-radius:10px;box-shadow:0 8px 24px rgba(0,0,0,.14);padding:4px}
+.popmenu button{display:flex;flex-direction:column;align-items:flex-start;gap:2px;width:100%;text-align:left;background:none;border:0;border-radius:7px;padding:7px 9px;cursor:pointer;color:var(--ink)}
+.popmenu button:hover,.popmenu button:focus-visible{background:var(--hover)}
+.popmenu small{color:var(--muted)}
+.guidenote{color:var(--accent-ink)}
+.planview{border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin:10px 0}
+.plantext{font-family:var(--mono);font-size:12px;white-space:pre-wrap;background:var(--wash);border-radius:8px;padding:6px 8px;margin:4px 0}
+.assigntable{border-collapse:collapse;width:100%;margin:8px 0}
+.assigntable th,.assigntable td{text-align:left;padding:4px 8px;border-bottom:1px solid var(--line);vertical-align:middle}
+.assigntable tbody th{font-weight:normal}
+.assignq{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:flex-end;padding:8px 0;border-bottom:1px solid var(--line)}
+.assignq .grow{flex:1 1 220px}
+.mergepreview{margin-top:10px;border:1px solid var(--line);border-radius:8px;padding:8px 12px}
+.mergepreview h3{margin:0 0 6px;font-size:14px}
+.mergepreview table{border-collapse:collapse;width:100%}
+.mergepreview th,.mergepreview td{text-align:left;padding:3px 6px;vertical-align:top;font-weight:normal}
+.mergepreview th{width:42%;color:var(--muted)}
+.selectionbar{position:fixed;bottom:104px;left:50%;transform:translateX(-50%);z-index:20;width:max-content;max-width:min(920px,92vw);display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;background:#FFF4EC;border:1px solid #F0B48A;border-radius:8px;padding:8px 12px;box-shadow:var(--shadow)}
+.chartsvg.brushable{cursor:crosshair;user-select:none}
+.field.inline{display:inline-flex}
+.pill{display:inline-block;font-size:12px;padding:1px 8px;border-radius:10px;border:1px solid var(--line);vertical-align:middle}
+.pill.ok{background:var(--ok-bg);border-color:var(--ok-line);color:var(--ok-ink)}
+.pill.warn{background:var(--warn-bg);border-color:var(--warn-line);color:var(--warn-ink)}
+table.apa.console td,table.apa.console th[scope=row]{font-family:var(--mono);font-size:13px;white-space:pre;text-align:left}
+.codebox{width:100%;box-sizing:border-box;font-family:var(--mono)}

@@ -8,11 +8,22 @@
 //! project says how each result was made. When the data changes after a result was run (for example a new missing-value
 //! code), the result is marked out of date until it is run again (GUIDE-07, QA07).
 
+mod advisories;
+pub use advisories::download as download_advisories;
 mod ai;
+mod compare;
 mod examples;
+mod extensions;
 pub use ai::write_value as ai_write;
-mod google;
+mod shared_sheet;
+mod guide;
 pub mod mcp;
+mod memory;
+mod linked;
+mod package;
+mod rbridge;
+mod support;
+mod teach;
 mod recheck;
 mod record;
 pub mod recovery;
@@ -33,7 +44,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 /// The commands that run an analysis; each is recorded and can be run again.
-const ANALYSES: [&str; 81] = [
+const ANALYSES: [&str; 89] = [
     "ttest_independent",
     "frequencies",
     "descriptives",
@@ -81,15 +92,23 @@ const ANALYSES: [&str; 81] = [
     "ordinal_regression",
     "multinomial_regression",
     "count_regression",
+    "glm",
     "yuen",
     "yuen_paired",
     "trimmed_anova",
     "mixed_model",
+    "glmm",
     "missing_patterns",
     "mi_regression",
+    "mi_analysis",
+    "simulation",
     "permutation",
     "kaplan_meier",
     "cox_regression",
+    "competing_risks",
+    "firth_logistic",
+    "iv_regression",
+    "propensity",
     "roc",
     "ts_acf",
     "ts_smooth",
@@ -123,7 +142,7 @@ pub struct Session {
     pub path: Option<PathBuf>,
     pub dirty: bool,
     /// An online spreadsheet's download waiting for a tab to be chosen: (link, file name, bytes).
-    google: Option<(String, String, Vec<u8>)>,
+    shared_sheet: Option<(String, String, Vec<u8>)>,
     /// Where unsaved work is copied for crash recovery (the desktop app sets it; see recovery.rs).
     pub recovery: Option<recovery::Recovery>,
     /// Counts changes, so the autosave writes only when there is something new.
@@ -142,6 +161,21 @@ pub struct Session {
     /// The project was opened for review (File › Open for Review): the submitted file, which saving never replaces.
     /// None for ordinary work.
     pub(crate) review: Option<PathBuf>,
+    /// The export in progress is labeled an incomplete diagnostic report (OUT-05).
+    incomplete_export: bool,
+    /// The project was saved in a newer format than this version writes, so it is open read-only (ARCH-04): saving
+    /// would lose what this version can't read. Holds the version that saved it.
+    pub(crate) read_only: Option<String>,
+    /// The last failed commands and their messages, folders masked, for a support bundle (support.rs). In memory only.
+    pub(crate) errors: Vec<(String, String)>,
+    /// The files given for a workflow's inputs, by role (script.rs).
+    pub script_inputs: std::collections::BTreeMap<String, script::InputFile>,
+    /// Numerical-defect advisories loaded this session (advisories.rs).
+    pub(crate) advisories: advisories::Loaded,
+    /// Cases brushed in a scatterplot, shown in the other charts (linked.rs). A view, not saved.
+    pub(crate) selection: Option<linked::Selection>,
+    /// Extensions installed this session when there is no data folder to keep them in (extensions.rs).
+    pub(crate) installed_extensions: Vec<String>,
 }
 
 /// The data a result was made from, in words: "data version 2, after Recode". Versions count the recorded changes to
@@ -175,6 +209,9 @@ pub struct OutputItem {
     /// The command and arguments that made the result, so its dialog can be opened again with the same settings.
     pub command: String,
     pub args: Value,
+    /// Its place in the analysis plan, its testing families, and whether it is a sensitivity analysis (guide.rs).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -182,6 +219,9 @@ struct PathArgs {
     path: String,
     #[serde(default)]
     sheet: Option<String>,
+    /// How to read a text file, from the import preview.
+    #[serde(default)]
+    options: Option<import::TextOptions>,
 }
 
 #[derive(Deserialize)]
@@ -190,21 +230,15 @@ struct BytesArgs {
     base64: String,
     #[serde(default)]
     sheet: Option<String>,
+    #[serde(default)]
+    options: Option<import::TextOptions>,
 }
 
 /// A path given by the user, a script or an assistant, for a file on this computer. Network shares and device paths
 /// (`\\server\share`, `\\?\`, `\\.\`) are refused: reaching one makes Windows contact another computer and offer the
 /// user's sign-in. So are drive-relative paths (`C:file`), which depend on a hidden current folder.
 /// Whether two paths name the same file (compared after resolving them where they exist, and ignoring case on Windows).
-fn same_file(a: &Path, b: &Path) -> bool {
-    let full = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-    let (a, b) = (full(a), full(b));
-    if cfg!(windows) {
-        a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
-    } else {
-        a == b
-    }
-}
+use prism_engine::convert::same_file;
 
 pub(crate) fn local_path(p: &str) -> Result<PathBuf, String> {
     let t = p.trim();
@@ -232,6 +266,62 @@ impl Session {
             }
         }
         Ok(())
+    }
+}
+
+/// A seed for random draws when the user gave none: from the clock, recorded with the operation so the draws repeat.
+fn new_seed() -> u64 {
+    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1);
+    // Kept below 2^53 so it survives JSON and a script unchanged.
+    (t ^ (t >> 29)) % (1u64 << 53)
+}
+
+/// Whether version `a` (0.3.1) is older than `b`, comparing the numbers in order; None when either isn't a version.
+fn older(a: &str, b: &str) -> Option<bool> {
+    let nums = |v: &str| v.trim().split(['.', '-', '+']).take(3).map(|x| x.parse::<u64>().ok()).collect::<Option<Vec<u64>>>();
+    Some(nums(a)? < nums(b)?)
+}
+
+/// What opening a project from another version means (ARCH-04): None when it was saved by this version and nothing in
+/// it is unknown. Otherwise which version saved it, whether it is read-only (a newer format), the members this version
+/// would leave out when saving, the results now out of date, and that saving keeps the file as it was as a backup.
+fn migration_report(opened: &project::Opened, results: &[OutputItem]) -> Option<Value> {
+    let now = env!("CARGO_PKG_VERSION");
+    let by = opened.saved_by.trim();
+    if (by.is_empty() || by == now) && opened.unknown.is_empty() && !opened.newer_format {
+        return None;
+    }
+    let from_older = older(by, now) == Some(true);
+    let from_newer = older(now, by) == Some(true);
+    let stale: Vec<String> = results.iter().filter(|r| r.stale).map(|r| r.bundle.title.clone()).collect();
+    let mut notes = Vec::new();
+    if opened.newer_format {
+        notes.push("It was saved in a newer project format than this version writes, so it is open read-only: you can look, run analyses and export, but not save over it. Update PrismStatistics to change it.".to_string());
+    } else if from_older {
+        notes.push("When you save it, this version writes it in its own way. The file as it was is kept beside it as a backup (name.backup.pstat), so nothing is lost.".to_string());
+    } else if from_newer {
+        notes.push("It was saved by a newer version. This version reads it, but if you save it here, anything only the newer version knows is left out; the file as it was is kept beside it as a backup (name.backup.pstat).".to_string());
+    }
+    if !opened.unknown.is_empty() && !opened.newer_format {
+        notes.push(format!("This version doesn't know {} part{} of the file, which saving here would leave out: {}.", opened.unknown.len(), if opened.unknown.len() == 1 { "" } else { "s" }, opened.unknown.join(", ")));
+    }
+    if !stale.is_empty() {
+        notes.push(format!("{} result{} out of date here, because the method or its defaults changed between versions (the changelog says how); every result is kept, and Run again updates it: {}.", stale.len(), if stale.len() == 1 { " is" } else { "s are" }, stale.join("; ")));
+    }
+    Some(json!({ "saved_by": by, "now": now, "newer_format": opened.newer_format, "read_only": opened.newer_format, "unknown": opened.unknown, "out_of_date": stale, "notes": notes }))
+}
+
+/// Takes back the case a cell edit added past the end, when the value typed couldn't be used.
+fn drop_last_case(ds: &mut Dataset) {
+    for col in ds.columns.iter_mut() {
+        match col {
+            Column::Numeric(v) => {
+                v.pop();
+            }
+            Column::Text(v) => {
+                v.pop();
+            }
+        }
     }
 }
 
@@ -293,7 +383,17 @@ struct VariableArgs {
     value_labels: Option<Vec<ValueLabel>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     missing_values: Option<Vec<f64>>,
+    /// "outcome", "predictor", ... or "" for none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    role: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    units: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    notes: Option<String>,
 }
+
+/// Why a Run again on R code was refused outside the window.
+pub const R_CODE_WINDOW_ONLY: &str = "This result runs R code. R code runs only from the window, after you read it: use Run again there.";
 
 impl Session {
     pub fn new() -> Self {
@@ -303,14 +403,18 @@ impl Session {
     /// Runs one command. Unknown commands and bad arguments come back as errors, never panics: a failure inside the
     /// engine (for example on a damaged project) becomes an error message, and the session keeps working.
     pub fn handle(&mut self, command: &str, args: Value) -> Result<Value, String> {
-        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.handle_command(command, args))) {
+        let out = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.handle_command(command, args))) {
             Ok(r) => r,
             Err(_) => {
                 self.nesting = 0;
                 self.script_replace = None;
                 Err(format!("\"{command}\" stopped on an internal error, so it did nothing more. Your data and output are still open; please report what you were doing."))
             }
+        };
+        if let Err(e) = &out {
+            self.note_error(command, e);
         }
+        out
     }
 
     fn handle_command(&mut self, command: &str, args: Value) -> Result<Value, String> {
@@ -329,7 +433,7 @@ impl Session {
                 let a: PathArgs = parse(args)?;
                 let bytes = std::fs::read(local_path(&a.path)?).map_err(|e| format!("Could not read the file: {e}"))?;
                 let file_name = Path::new(&a.path).file_name().and_then(|n| n.to_str()).unwrap_or("data").to_string();
-                let mut opened = self.open_data(&file_name, &bytes, a.sheet.as_deref())?;
+                let mut opened = self.open_data_with(&file_name, &bytes, a.sheet.as_deref(), a.options.as_ref())?;
                 // A .sas7bdat file keeps its value labels in a catalog beside it: the same name, or formats.sas7bcat.
                 if import::extension(&file_name).as_deref() == Some("sas7bdat") {
                     let path = Path::new(&a.path);
@@ -426,6 +530,17 @@ impl Session {
                 self.record("append_cases", recorded_file_args(&args, &name))?;
                 Ok(json!({ "report": r, "dataset": self.summary()? }))
             }
+            "merge_preview" => {
+                // Data › Merge Files › Add Variables, before merging: matched, unmatched and repeated IDs (INT-01–03).
+                #[derive(Deserialize)]
+                struct A {
+                    keys: Vec<String>,
+                }
+                let a: A = parse(args.clone())?;
+                let (_, other) = other_file(&args)?;
+                let p = prism_engine::reshape::merge_preview(&self.project()?.dataset, &other, &a.keys).map_err(|e| e.to_string())?;
+                serde_json::to_value(p).map_err(|e| e.to_string())
+            }
             "merge_variables" => {
                 #[derive(Deserialize)]
                 struct A {
@@ -464,7 +579,33 @@ impl Session {
             "open_bytes" => {
                 let a: BytesArgs = parse(args)?;
                 let bytes = base64::engine::general_purpose::STANDARD.decode(a.base64.as_bytes()).map_err(|_| "The file could not be read.".to_string())?;
-                self.open_data(&a.file_name, &bytes, a.sheet.as_deref())
+                self.open_data_with(&a.file_name, &bytes, a.sheet.as_deref(), a.options.as_ref())
+            }
+            "preview_text" => {
+                // The import preview (SCR02): a text file's first lines and how they will be read, before it is opened.
+                #[derive(Deserialize)]
+                struct A {
+                    file_name: String,
+                    #[serde(default)]
+                    base64: Option<String>,
+                    #[serde(default)]
+                    path: Option<String>,
+                    #[serde(default)]
+                    text: Option<String>,
+                    #[serde(default)]
+                    options: import::TextOptions,
+                }
+                let a: A = parse(args)?;
+                let bytes = match (&a.text, &a.base64, &a.path) {
+                    (Some(t), _, _) => t.as_bytes().to_vec(),
+                    (None, Some(b), _) => base64::engine::general_purpose::STANDARD.decode(b.as_bytes()).map_err(|_| "The file could not be read.".to_string())?,
+                    (None, None, Some(p)) => std::fs::read(local_path(p)?).map_err(|e| format!("Could not read the file: {e}"))?,
+                    _ => return Err("Choose a file to preview.".into()),
+                };
+                if !import::is_text(&a.file_name) {
+                    return Err("Only text files (.csv, .tsv, .txt) have reading options to preview.".into());
+                }
+                serde_json::to_value(import::preview_text(&a.file_name, &bytes, &a.options).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
             }
             "create_design" => {
                 // Builds an experimental design, opens it as the data (replacing what is open) and records the design.
@@ -491,7 +632,132 @@ impl Session {
                 let a: OpenTextArgs = parse(args)?;
                 self.open_data(&a.name, a.text.as_bytes(), None)
             }
-            "open_google_sheet" => {
+            "impute_missing" => {
+                // Data › Impute Missing Values: the completed datasets kept, one under another as R's
+                // mice::complete(action = "long", include = TRUE), opened as new data (DAT-12).
+                #[derive(Deserialize)]
+                struct A {
+                    variables: Vec<String>,
+                    #[serde(default)]
+                    method: prism_engine::analysis::mi_pool::Method,
+                    #[serde(default = "twenty")]
+                    imputations: usize,
+                    #[serde(default = "ten")]
+                    iterations: usize,
+                    #[serde(default)]
+                    seed: Option<u64>,
+                }
+                fn twenty() -> usize {
+                    20
+                }
+                fn ten() -> usize {
+                    10
+                }
+                let a: A = parse(args)?;
+                if a.variables.len() < 2 {
+                    return Err("Choose at least two variables: each is imputed from the others.".into());
+                }
+                let seed = a.seed.unwrap_or_else(new_seed);
+                let p = self.project()?;
+                let from = p.dataset.name.clone();
+                let done = prism_engine::analysis::mi_pool::completed(&p.dataset, &a.variables, a.imputations, a.iterations, a.method, seed).map_err(|e| e.to_string())?;
+                let mut ds = prism_engine::analysis::mi_pool::stacked(&done, &format!("{from} (imputed)")).map_err(|e| e.to_string())?;
+                // The variables keep their labels, measures and value labels.
+                for v in ds.variables.iter_mut().skip(2) {
+                    if let Ok(old) = p.dataset.variable(&v.name) {
+                        v.label = old.label.clone();
+                        v.measure = old.measure;
+                        v.value_labels = old.value_labels.clone();
+                    }
+                }
+                let n = done.rows.len();
+                let mut project = Project::new(ds, None);
+                project.operations.push(Operation { before: None, seq: 1, command: "impute_missing".into(), args: json!({ "from": from, "variables": a.variables, "method": a.method, "imputations": a.imputations, "iterations": a.iterations, "seed": seed, "random": prism_engine::random::recorded(seed) }) });
+                self.project = Some(project);
+                self.path = None;
+                self.changed();
+                Ok(json!({ "dataset": self.summary()?, "state": self.state(), "cases": n, "imputations": a.imputations, "seed": seed }))
+            }
+            "new_dataset" => {
+                // File › New Dataset: no variables and no cases, for typing data in (FAM-01, DAT-04).
+                #[derive(Deserialize)]
+                struct A {
+                    #[serde(default)]
+                    name: Option<String>,
+                }
+                let a: A = parse(args)?;
+                let name = a.name.map(|n| n.trim().to_string()).filter(|n| !n.is_empty()).unwrap_or_else(|| "Untitled".into());
+                let mut p = Project::new(Dataset::new(name.clone()), None);
+                p.operations.push(Operation { before: None, seq: 1, command: "new_dataset".into(), args: json!({ "name": name }) });
+                self.project = Some(p);
+                self.path = None;
+                self.changed();
+                Ok(json!({ "dataset": self.summary()?, "state": self.state() }))
+            }
+            "paste_dataset" => {
+                // File › New Dataset from Clipboard: text copied from a spreadsheet (tab-separated) or a text file. The
+                // first line holds the names, as in a file.
+                #[derive(Deserialize)]
+                struct A {
+                    text: String,
+                    #[serde(default)]
+                    options: Option<import::TextOptions>,
+                }
+                let a: A = parse(args)?;
+                if a.text.trim().is_empty() {
+                    return Err("There is nothing to paste. Copy the cells, names in the first row, then try again.".into());
+                }
+                let first = a.text.lines().next().unwrap_or_default();
+                let name = if first.contains('\t') { "Pasted data.tsv" } else { "Pasted data.csv" };
+                let mut reply = self.open_data_with(name, a.text.as_bytes(), None, a.options.as_ref())?;
+                let p = self.project_mut()?;
+                p.dataset.name = "Pasted data".into();
+                if let Some(op) = p.operations.first_mut() {
+                    op.args["pasted"] = json!(true);
+                }
+                let note = "Pasted from the clipboard; there is no file to open again. File › Export › Data keeps a copy.".to_string();
+                if let Some(src) = p.source.as_mut() {
+                    src.report.notes.push(note.clone());
+                }
+                if let Some(list) = reply["report"]["notes"].as_array_mut() {
+                    list.push(json!(note));
+                }
+                reply["dataset"] = self.summary()?;
+                reply["state"] = self.state();
+                Ok(reply)
+            }
+            "add_variable" => {
+                // A new, empty variable in Data View or Variable View (manual entry).
+                #[derive(Deserialize)]
+                struct A {
+                    name: String,
+                    #[serde(default)]
+                    text: bool,
+                    #[serde(default)]
+                    label: Option<String>,
+                    #[serde(default)]
+                    measure: Option<Measure>,
+                }
+                let a: A = parse(args.clone())?;
+                let name = a.name.trim().to_string();
+                let ds = &mut self.project_mut()?.dataset;
+                let n = ds.n_rows();
+                let column = if a.text { Column::Text(vec![None; n]) } else { Column::Numeric(vec![None; n]) };
+                ds.add_variable(&name, column).map_err(|e| match e {
+                    prism_engine::Error::InvalidName(_) => format!("\"{name}\" can't be a variable name. Start with a letter, then use letters, digits and _ only (at most 64)."),
+                    prism_engine::Error::DuplicateVariable(_) => format!("There is already a variable named {name}."),
+                    other => other.to_string(),
+                })?;
+                let v = ds.variable_mut(&name).map_err(|e| e.to_string())?;
+                if let Some(l) = &a.label {
+                    v.label = l.trim().to_string();
+                }
+                v.measure = a.measure.unwrap_or(if a.text { Measure::Nominal } else { Measure::Scale });
+                self.record("add_variable", json!({ "name": name, "text": a.text, "label": a.label, "measure": a.measure }))?;
+                self.summary()
+            }
+            // `open_google_sheet` is the name scripts written before 2026-11-30 use.
+            "open_shared_sheet" | "open_google_sheet" => {
                 #[derive(Deserialize)]
                 struct A {
                     url: String,
@@ -500,18 +766,18 @@ impl Session {
                 }
                 let a: A = parse(args)?;
                 // The download is kept until a sheet is chosen, so a workbook with several tabs is fetched once.
-                let (name, bytes) = match self.google.take().filter(|(u, _, _)| *u == a.url) {
+                let (name, bytes) = match self.shared_sheet.take().filter(|(u, _, _)| *u == a.url) {
                     Some((_, n, b)) => (n, b),
-                    None => google::download(&a.url)?,
+                    None => shared_sheet::download(&a.url)?,
                 };
                 let reply = self.open_data(&name, &bytes, a.sheet.as_deref())?;
                 if reply.get("choose_sheet").is_some() {
-                    self.google = Some((a.url, name, bytes));
+                    self.shared_sheet = Some((a.url, name, bytes));
                     return Ok(reply);
                 }
                 let p = self.project_mut()?;
                 if let Some(op) = p.operations.first_mut() {
-                    op.args["google_sheet"] = json!(a.url.trim());
+                    op.args["shared_sheet"] = json!(a.url.trim());
                 }
                 if let Some(src) = p.source.as_mut() {
                     src.report.notes.push("Downloaded from a shared spreadsheet link. Later changes to the sheet don't appear here; open the link again to get them.".into());
@@ -519,6 +785,39 @@ impl Session {
                 Ok(json!({ "report": p.source.as_ref().map(|s| &s.report), "dataset": self.summary()?, "state": self.state() }))
             }
             "project_state" => Ok(self.state()),
+            "support_bundle" => {
+                #[derive(Deserialize)]
+                struct A {
+                    #[serde(default)]
+                    parts: Vec<String>,
+                    #[serde(default)]
+                    settings: Value,
+                    /// Where to write it; without one the text comes back for the window to show or download.
+                    #[serde(default)]
+                    path: Option<String>,
+                }
+                let a: A = parse(args)?;
+                let b = self.support_bundle(&a.parts, &a.settings);
+                if let Some(path) = a.path {
+                    let target = local_path(&path)?;
+                    self.may_write(&target)?;
+                    project::write_atomic(&target, b["text"].as_str().unwrap_or_default().as_bytes()).map_err(|e| format!("Could not save {path}: {e}"))?;
+                    return Ok(json!({ "path": path }));
+                }
+                Ok(b)
+            }
+            "estimate_job" => {
+                // Before a costly analysis (PERF-02): the memory it may need beside what is free.
+                #[derive(Deserialize)]
+                struct A {
+                    command: String,
+                    #[serde(default)]
+                    args: Value,
+                }
+                let a: A = parse(args)?;
+                Ok(memory::check(&self.project()?.dataset, &a.command, &a.args))
+            }
+            "storage" | "clear_storage" => self.storage_command(command, args),
             "autosave" | "clear_recovery" | "recovery_list" | "recover" | "discard_recovery" => self.recovery_command(command, args),
             c if recovery::job_command(c, &args).is_some() => recovery::job_command(c, &args).unwrap_or(Ok(Value::Null)),
             "save_project" => {
@@ -546,6 +845,9 @@ impl Session {
                 if self.review.as_ref().is_some_and(|r| same_file(r, &path)) {
                     return Err("This is the submitted project, opened for review: save the review copy under another name, so the submitted file stays as it was.".into());
                 }
+                if let Some(by) = &self.read_only {
+                    return Err(format!("This project was saved by {} in a newer project format, so it is open read-only: saving it here would lose what this version can't read. Export what you need, or update PrismStatistics to change it.", if by.is_empty() { "a newer version".to_string() } else { format!("PrismStatistics {by}") }));
+                }
                 project::save(&path, &self.to_save()?).map_err(|e| e.to_string())?;
                 self.path = Some(path);
                 self.dirty = false;
@@ -554,13 +856,19 @@ impl Session {
             }
             "open_project" => {
                 let a: PathArgs = parse(args)?;
-                let p = project::load(&local_path(&a.path)?).map_err(|e| e.to_string())?;
+                let (p, opened) = project::load_any(&local_path(&a.path)?).map_err(|e| e.to_string())?;
                 self.project = Some(p);
                 self.path = Some(PathBuf::from(a.path));
                 self.dirty = false;
+                self.read_only = opened.newer_format.then(|| opened.saved_by.clone());
                 self.clear_own_recovery();
                 let offer = self.project.as_ref().and_then(project::profile_suggestions);
-                let mut reply = json!({ "state": self.state(), "dataset": self.summary()?, "results": self.outputs() });
+                let results = self.outputs();
+                let migration = migration_report(&opened, &results);
+                let mut reply = json!({ "state": self.state(), "dataset": self.summary()?, "results": results });
+                if let Some(m) = migration {
+                    reply["migration"] = m;
+                }
                 if let Some((about, suggestions)) = offer {
                     reply["profile"] = json!({ "about": about, "suggestions": suggestions });
                 }
@@ -596,6 +904,49 @@ impl Session {
                 let a: A = parse(args)?;
                 self.find(&a.text, a.variable.as_deref(), a.whole, a.labels)
             }
+            "replace_values" => {
+                // Edit › Replace (SCR03): a preview of every cell Replace All would change, then the change itself,
+                // recorded with the cells so the R script repeats it.
+                #[derive(Deserialize)]
+                struct A {
+                    text: String,
+                    with: String,
+                    #[serde(default)]
+                    variable: Option<String>,
+                    #[serde(default)]
+                    whole: bool,
+                    /// One cell only (Replace, as opposed to Replace All).
+                    #[serde(default)]
+                    only: Option<(usize, String)>,
+                    #[serde(default)]
+                    apply: bool,
+                }
+                let a: A = parse(args)?;
+                let plan = self.replace_plan(&a.text, &a.with, a.variable.as_deref(), a.whole, a.only.as_ref())?;
+                if !a.apply {
+                    return Ok(plan);
+                }
+                let changes = plan["changes"].as_array().cloned().unwrap_or_default();
+                if changes.is_empty() {
+                    return Err(if plan["problems"].as_array().is_some_and(|p| !p.is_empty()) { "No cell can take the new value; see the list.".into() } else { "Nothing matches, so nothing was replaced.".into() });
+                }
+                let ds = &mut self.project_mut()?.dataset;
+                let mut cells = Vec::new();
+                for ch in &changes {
+                    let (row, name) = (ch["row"].as_u64().unwrap_or(0) as usize, ch["name"].as_str().unwrap_or(""));
+                    let i = ds.find(name).ok_or("A variable changed while replacing.")?;
+                    let kind = ds.variables[i].date;
+                    let new = ch["new"].as_str().filter(|s| !s.is_empty());
+                    match &mut ds.columns[i] {
+                        Column::Numeric(v) => v[row] = new.map(|t| kind.map_or_else(|| t.parse::<f64>().map_err(|e| e.to_string()), |k| prism_engine::dates::read(k, t, name))).transpose()?,
+                        Column::Text(v) => v[row] = new.map(str::to_string),
+                    }
+                    cells.push(json!([row, name, new]));
+                }
+                let n = cells.len();
+                self.record("replace_values", json!({ "text": a.text, "with": a.with, "variable": a.variable, "whole": a.whole, "only": a.only, "apply": true, "cells": cells }))?;
+                Ok(json!({ "replaced": n, "dataset": self.summary()? }))
+            }
             "update_variable" => {
                 let a: VariableArgs = parse(args)?;
                 let record = serde_json::to_value(&a).map_err(|e| e.to_string())?;
@@ -612,6 +963,18 @@ impl Session {
                 }
                 if let Some(mv) = a.missing_values {
                     v.missing_values = mv;
+                }
+                if let Some(r) = a.role.as_deref() {
+                    v.role = match r.trim() {
+                        "" => None,
+                        w => Some(prism_engine::model::Role::from_word(w).ok_or_else(|| format!("\"{w}\" isn't a role. Choose outcome, predictor, factor, id, weight, cluster, time or unused."))?),
+                    };
+                }
+                if let Some(u) = a.units {
+                    v.units = u.trim().to_string();
+                }
+                if let Some(n) = a.notes {
+                    v.notes = n.trim().to_string();
                 }
                 self.record("update_variable", record)?;
                 self.summary()
@@ -630,15 +993,33 @@ impl Session {
                 let ds = &mut self.project_mut()?.dataset;
                 let i = ds.find(&a.name).ok_or_else(|| format!("There is no variable named {}.", a.name))?;
                 let n = ds.n_rows();
-                if a.row >= n {
+                // Typing in the row after the last case adds a case (manual entry).
+                if a.row > n || (a.row == n && a.value.as_deref().is_none_or(|t| t.trim().is_empty())) {
                     return Err(format!("There is no case {} (the data have {n}).", a.row + 1));
+                }
+                let added = a.row == n;
+                if added {
+                    for col in ds.columns.iter_mut() {
+                        match col {
+                            Column::Numeric(v) => v.push(None),
+                            Column::Text(v) => v.push(None),
+                        }
+                    }
                 }
                 let text = a.value.as_deref().map(str::trim).filter(|t| !t.is_empty());
                 let kind = ds.variables[i].date;
                 let old = match &mut ds.columns[i] {
                     Column::Numeric(v) if kind.is_some() => {
                         let kind = kind.expect("a date");
-                        let new = text.map(|t| prism_engine::dates::read(kind, t, &a.name)).transpose()?;
+                        let new = match text.map(|t| prism_engine::dates::read(kind, t, &a.name)).transpose() {
+                            Ok(x) => x,
+                            Err(e) => {
+                                if added {
+                                    drop_last_case(ds);
+                                }
+                                return Err(e);
+                            }
+                        };
                         let old = v[a.row].map_or(Value::Null, |x| json!(prism_engine::dates::format(kind, x)));
                         v[a.row] = new;
                         old
@@ -646,7 +1027,15 @@ impl Session {
                     Column::Numeric(v) => {
                         let new = match text {
                             None => None,
-                            Some(t) => Some(t.parse::<f64>().ok().filter(|x| x.is_finite()).ok_or_else(|| format!("\"{t}\" is not a number, and {} is a numeric variable. Leave the cell empty for a missing value.", a.name))?),
+                            Some(t) => match t.parse::<f64>().ok().filter(|x| x.is_finite()) {
+                                Some(x) => Some(x),
+                                None => {
+                                    if added {
+                                        drop_last_case(ds);
+                                    }
+                                    return Err(format!("\"{t}\" is not a number, and {} is a numeric variable. Leave the cell empty for a missing value.", a.name));
+                                }
+                            },
                         };
                         let old = v[a.row].map_or(Value::Null, |x| json!(x));
                         v[a.row] = new;
@@ -658,7 +1047,11 @@ impl Session {
                         old
                     }
                 };
-                self.record("set_cell", json!({ "row": a.row, "name": a.name, "value": text, "old": old }))?;
+                let mut rec = json!({ "row": a.row, "name": a.name, "value": text, "old": old });
+                if added {
+                    rec["new_case"] = json!(true);
+                }
+                self.record("set_cell", rec)?;
                 self.rows(a.row, 1)
             }
             "sem_diagram" => {
@@ -683,13 +1076,14 @@ impl Session {
                 self.group_codes(&a.name)
             }
             c if ANALYSES.contains(&c) => {
-                if (c == "power" || c == "doe_design") && self.project.is_none() {
+                if planning(c) && self.project.is_none() {
                     // Planning needs no data: results go into a project with an empty dataset until data are opened.
                     self.project = Some(Project::new(Dataset::new("Untitled"), None));
                 }
                 let mut args = args;
                 let settings = self.project()?.data_settings.clone();
-                if c != "power" && c != "doe_design" && !settings.is_empty() && args.get("data").is_none() {
+                teach::check_allowed(self.project()?, c)?;
+                if !planning(c) && !settings.is_empty() && args.get("data").is_none() {
                     if let Some(o) = args.as_object_mut() {
                         o.insert("data".into(), serde_json::to_value(&settings).map_err(|e| e.to_string())?);
                     }
@@ -723,10 +1117,43 @@ impl Session {
                 #[derive(Deserialize)]
                 struct A {
                     id: u32,
+                    /// The window sets this after showing the user the R code and their confirming it.
+                    #[serde(default)]
+                    r_code_confirmed: bool,
                 }
                 let a: A = parse(args)?;
-                self.rerun(a.id)?;
+                self.rerun(a.id, a.r_code_confirmed)?;
                 Ok(json!(self.outputs()))
+            }
+            // The R code a result runs, so the window can show it before Run again; null for any other analysis.
+            "rerun_r_code" => {
+                #[derive(Deserialize)]
+                struct A {
+                    id: u32,
+                }
+                let a: A = parse(args)?;
+                let p = self.project()?;
+                let r = p.results.iter().find(|r| r.id == a.id).ok_or("That result is no longer in the output.")?;
+                let op = p.operations.iter().find(|o| o.seq == r.operation).ok_or("The settings for this result are missing.")?;
+                Ok(if op.command == "r_run" { json!({ "code": op.args["code"].as_str().unwrap_or(""), "title": op.args["title"].as_str().unwrap_or("") }) } else { Value::Null })
+            }
+            "duplicate_result" => {
+                #[derive(Deserialize)]
+                struct A {
+                    id: u32,
+                }
+                let a: A = parse(args)?;
+                self.duplicate_result(a.id)
+            }
+            "compare_results" => {
+                #[derive(Deserialize)]
+                struct A {
+                    a: u32,
+                    #[serde(default)]
+                    b: Option<u32>,
+                }
+                let a: A = parse(args)?;
+                self.compare_results(a.a, a.b)
             }
             "participants" => {
                 #[derive(Deserialize)]
@@ -755,14 +1182,58 @@ impl Session {
                     /// The process record, with its results in place.
                     #[serde(default)]
                     record: bool,
+                    /// Export even with critical check failures, labeled an incomplete diagnostic report (OUT-05).
+                    #[serde(default)]
+                    incomplete: bool,
                 }
                 let a: A = parse(args)?;
                 if a.record {
                     return self.export_record(&a.format, a.path.as_deref());
                 }
-                self.export(&a.format, a.path.as_deref(), a.ids.as_deref(), a.report)
+                if a.format != "r" {
+                    let check = self.export_check(a.report, a.ids.as_deref());
+                    let critical = check["critical"].as_array().map(Vec::len).unwrap_or(0);
+                    if critical > 0 && !a.incomplete {
+                        let first: Vec<String> = check["critical"].as_array().into_iter().flatten().take(3).filter_map(|c| c["text"].as_str().map(str::to_string)).collect();
+                        return Err(format!("{critical} check{} must be fixed before a final export: {}{} Fix {}, or export it labeled as an incomplete diagnostic report.", if critical == 1 { "" } else { "s" }, first.join(" "), if critical > 3 { " …" } else { "" }, if critical == 1 { "it" } else { "them" }));
+                    }
+                    if critical > 0 {
+                        self.incomplete_export = true;
+                    }
+                }
+                let out = self.export(&a.format, a.path.as_deref(), a.ids.as_deref(), a.report);
+                self.incomplete_export = false;
+                out
             }
             "record_get" | "record_add" | "record_edit" | "record_delete" | "record_settings" | "reproduce" => self.record_command(command, args),
+            "reproduction_package" => self.reproduction_package(args),
+            "advisories_load" | "advisories_get" => self.advisories_command(command, args),
+            "brush" | "selection_get" | "selection_clear" => self.linked_command(command, args),
+            "r_status" | "r_run" => self.r_command(command, args),
+            "extensions_list" | "extension_install" | "extension_remove" | "extension_run" => self.extension_command(command, args),
+            "disclosure_set" => {
+                // Small-cell suppression and leaving out case-level content, for every export from now on (SEC-02). A
+                // setting of the project's record, not a change to the data.
+                let d: prism_engine::disclosure::Disclosure = parse(args)?;
+                if d.min_count.is_some_and(|k| k > 100) {
+                    return Err("Use a threshold from 2 to 100.".into());
+                }
+                self.record("disclosure", serde_json::to_value(&d).map_err(|e| e.to_string())?)?;
+                Ok(json!({ "disclosure": self.disclosure(), "contents": self.export_contents(false, None)? }))
+            }
+            "export_contents" => {
+                #[derive(Deserialize)]
+                struct A {
+                    #[serde(default)]
+                    report: bool,
+                    #[serde(default)]
+                    ids: Option<Vec<u32>>,
+                }
+                let a: A = parse(args)?;
+                Ok(json!({ "disclosure": self.disclosure(), "contents": self.export_contents(a.report, a.ids.as_deref())? }))
+            }
+            "plan_set" | "plan_get" | "family_save" | "families" | "p_values" | "remedies" | "sensitivity" => self.guide_command(command, args),
+            "assignment_set" | "assignment_get" | "assignment_answer" | "practice_data" => self.teach_command(command, args),
             "open_for_review" => {
                 // An instructor's copy of a submitted project: the same project, but saving asks for a new file, so the
                 // submitted one is never changed.
@@ -940,7 +1411,7 @@ impl Session {
                 self.record("set_data_settings", serde_json::to_value(&a).map_err(|e| e.to_string())?)?;
                 Ok(serde_json::to_value(&a).map_err(|e| e.to_string())?)
             }
-            "compute_variable" => {
+            "compute_variable" | "compute_preview" => {
                 #[derive(Deserialize)]
                 struct A {
                     target: String,
@@ -949,12 +1420,29 @@ impl Session {
                     label: Option<String>,
                     #[serde(default)]
                     replace: bool,
+                    /// The seed of random draws (random.rs); chosen here, and recorded, when the formula draws and none
+                    /// is given.
+                    #[serde(default)]
+                    seed: Option<u64>,
                 }
                 let a: A = parse(args.clone())?;
+                let random = prism_engine::random::uses(&a.formula);
+                let seed = match (random, a.seed) {
+                    (true, None) => Some(new_seed()),
+                    (_, s) => s,
+                };
+                if command == "compute_preview" {
+                    return self.compute_preview(&a.target, &a.formula, a.replace, seed);
+                }
                 let ds = &mut self.project_mut()?.dataset;
-                let r = prism_engine::data_ops::compute(ds, &a.target, &a.formula, a.label.as_deref(), a.replace).map_err(|e| e.to_string())?;
+                let r = prism_engine::data_ops::compute(ds, &a.target, &a.formula, a.label.as_deref(), a.replace, seed).map_err(|e| e.to_string())?;
+                let mut args = args;
+                if let (true, Some(s)) = (random, seed) {
+                    args["seed"] = json!(s);
+                    args["random"] = prism_engine::random::recorded(s);
+                }
                 self.record("compute_variable", args)?;
-                Ok(json!({ "report": r, "dataset": self.summary()? }))
+                Ok(json!({ "report": r, "dataset": self.summary()?, "seed": seed }))
             }
             "recode" => {
                 #[derive(Deserialize)]
@@ -1019,21 +1507,152 @@ impl Session {
                     /// Existing files the user agreed the script may replace.
                     #[serde(default)]
                     replace: Vec<String>,
+                    /// A workflow's input files by role: a path, or a file's name and bytes.
+                    #[serde(default)]
+                    inputs: std::collections::BTreeMap<String, Value>,
                 }
                 let a: A = parse(args)?;
+                let kept = std::mem::take(&mut self.script_inputs);
+                for (role, f) in &a.inputs {
+                    let file = match (f["path"].as_str(), f["base64"].as_str()) {
+                        (Some(p), _) => script::InputFile::Path(p.to_string()),
+                        (None, Some(b)) => script::InputFile::Bytes { file_name: f["file_name"].as_str().unwrap_or("data").to_string(), base64: b.to_string() },
+                        _ => return Err(format!("Give a file for the input \"{role}\".")),
+                    };
+                    self.script_inputs.insert(role.clone(), file);
+                }
                 let mut r = script::run_with(self, &a.text, &a.replace);
+                self.script_inputs = kept;
                 r["results"] = json!(self.outputs());
                 r["state"] = self.state();
                 Ok(r)
             }
             "history_script" => Ok(json!({ "text": script::from_history(self)? })),
-            "report_get" => Ok(json!(self.report_layout())),
+            "workflow_script" => Ok(json!({ "text": script::workflow_from_history(self)? })),
+            "script_inputs" => {
+                // The inputs a workflow declares, so the window can ask for a file for each.
+                #[derive(Deserialize)]
+                struct A {
+                    text: String,
+                }
+                let a: A = parse(args)?;
+                let lines = script::parse(&a.text).map_err(|(n, m)| format!("Line {n}: {m}"))?;
+                Ok(json!(lines.iter().filter(|l| l.command == "input").map(|l| json!({ "role": l.args["role"].as_str().unwrap_or("data"), "line": l.number, "variables": l.args["schema"]["variables"].as_array().map_or(0, Vec::len) })).collect::<Vec<_>>()))
+            }
+            "report_get" => self.report_view(),
             "report_set" => {
-                let rep: Report = parse(args)?;
+                let mut rep: Report = parse(args)?;
                 let p = self.project_mut()?;
+                if p.report.as_ref().is_some_and(|r| r.frozen.is_some()) {
+                    return Err("The report is frozen, so it stays as it was. Unfreeze it to change it.".into());
+                }
+                // What the interface doesn't send stays as it was; a result newly put in the report counts as reviewed
+                // as it is now, while one run again (its new id put in by Run again) waits for review.
+                let old = p.report.clone().unwrap_or_default();
+                let before: Vec<u32> = old.blocks.iter().filter_map(|b| if let ReportBlock::Result { id, .. } = b { Some(*id) } else { None }).collect();
+                rep.frozen = None;
+                rep.acknowledged = old.acknowledged.clone();
+                rep.reviewed = old.reviewed.clone();
+                for b in &rep.blocks {
+                    if let ReportBlock::Result { id, .. } = b {
+                        if !before.contains(id) && !rep.reviewed.iter().any(|(r, _)| r == id) {
+                            if let Some(r) = p.results.iter().find(|r| r.id == *id) {
+                                rep.reviewed.push((*id, project::fingerprint(r)));
+                            }
+                        }
+                    }
+                }
+                if p.report.is_none() {
+                    // The first saved layout counts every result in it as reviewed.
+                    for b in &rep.blocks {
+                        if let ReportBlock::Result { id, .. } = b {
+                            if let Some(r) = p.results.iter().find(|r| r.id == *id) {
+                                if !rep.reviewed.iter().any(|(x, _)| x == id) {
+                                    rep.reviewed.push((*id, project::fingerprint(r)));
+                                }
+                            }
+                        }
+                    }
+                }
                 p.report = Some(rep);
                 self.changed();
-                Ok(json!(self.report_layout()))
+                self.report_view()
+            }
+            "report_review" => {
+                // A changed result reviewed: its numbers as they are now become the ones the report was checked against.
+                #[derive(Deserialize)]
+                struct A {
+                    #[serde(default)]
+                    id: Option<u32>,
+                }
+                let a: A = parse(args)?;
+                let layout = self.report_layout();
+                let p = self.project_mut()?;
+                let mut rep = p.report.clone().unwrap_or(layout);
+                let ids: Vec<u32> = rep.blocks.iter().filter_map(|b| if let ReportBlock::Result { id, .. } = b { Some(*id) } else { None }).filter(|id| a.id.is_none_or(|x| x == *id)).collect();
+                for id in ids {
+                    if let Some(r) = p.results.iter().find(|r| r.id == id) {
+                        let f = project::fingerprint(r);
+                        rep.reviewed.retain(|(x, _)| *x != id);
+                        rep.reviewed.push((id, f));
+                    }
+                }
+                p.report = Some(rep);
+                self.changed();
+                self.report_view()
+            }
+            "report_freeze" | "report_unfreeze" => {
+                let layout = self.report_layout();
+                let p = self.project_mut()?;
+                let mut rep = p.report.clone().unwrap_or(layout);
+                if command == "report_freeze" {
+                    if rep.frozen.is_some() {
+                        return Err("The report is frozen already.".into());
+                    }
+                    let ids: Vec<u32> = rep.blocks.iter().filter_map(|b| if let ReportBlock::Result { id, .. } = b { Some(*id) } else { None }).collect();
+                    if ids.is_empty() {
+                        return Err("The report has no results to freeze yet.".into());
+                    }
+                    let results: Vec<StoredResult> = p.results.iter().filter(|r| ids.contains(&r.id)).cloned().collect();
+                    rep.frozen = Some(project::Frozen { at: today(), app_version: env!("CARGO_PKG_VERSION").into(), results });
+                } else {
+                    // Live again: the results now in the output take the frozen copies' places where they still exist.
+                    let Some(f) = rep.frozen.take() else { return Err("The report isn't frozen.".into()) };
+                    rep.blocks.retain(|b| !matches!(b, ReportBlock::Result { id, .. } if !p.results.iter().any(|r| r.id == *id)));
+                    rep.reviewed = f.results.iter().map(|r| (r.id, project::fingerprint(r))).collect();
+                }
+                p.report = Some(rep);
+                self.changed();
+                self.report_view()
+            }
+            "export_check" => {
+                #[derive(Deserialize)]
+                struct A {
+                    #[serde(default)]
+                    report: bool,
+                    #[serde(default)]
+                    ids: Option<Vec<u32>>,
+                }
+                let a: A = parse(args)?;
+                Ok(self.export_check(a.report, a.ids.as_deref()))
+            }
+            "export_acknowledge" => {
+                #[derive(Deserialize)]
+                struct A {
+                    key: String,
+                    note: String,
+                }
+                let a: A = parse(args)?;
+                let layout = self.report_layout();
+                let p = self.project_mut()?;
+                let mut rep = p.report.clone().unwrap_or(layout);
+                rep.acknowledged.retain(|(k, _)| *k != a.key);
+                if !a.note.trim().is_empty() {
+                    rep.acknowledged.push((a.key, a.note.trim().to_string()));
+                }
+                p.report = Some(rep);
+                self.changed();
+                Ok(json!({ "ok": true }))
             }
             "read_script" => {
                 let a: PathArgs = parse(args)?;
@@ -1064,6 +1683,12 @@ impl Session {
     }
 
     fn open_data(&mut self, file_name: &str, bytes: &[u8], sheet: Option<&str>) -> Result<Value, String> {
+        self.open_data_with(file_name, bytes, sheet, None)
+    }
+
+    /// Opens data, a text file read as `options` say (the import preview); the options are kept with the import.
+    fn open_data_with(&mut self, file_name: &str, bytes: &[u8], sheet: Option<&str>, options: Option<&import::TextOptions>) -> Result<Value, String> {
+        let options = options.filter(|o| !o.is_default());
         let is_workbook = matches!(import::extension(file_name).as_deref(), Some("xlsx") | Some("xlsm"));
         if is_workbook && sheet.is_none() {
             let sheets = prism_engine::xlsx::sheet_names(bytes).map_err(|e| e.to_string())?;
@@ -1073,12 +1698,16 @@ impl Session {
             }
         }
         let stem = Path::new(file_name).file_stem().and_then(|s| s.to_str()).unwrap_or("Dataset").to_string();
-        let (ds, report) = import::read_bytes(file_name, &stem, bytes, sheet).map_err(|e| e.to_string())?;
+        let (ds, report) = import::read_bytes_with(file_name, &stem, bytes, sheet, options).map_err(|e| e.to_string())?;
         let mut p = Project::new(ds, Some(Source { file_name: file_name.to_string(), report: report.clone() }));
-        p.operations.push(Operation { before: None, seq: 1, command: "import".into(), args: json!({ "file_name": file_name, "sheet": report.sheet }) });
+        let mut args = json!({ "file_name": file_name, "sheet": report.sheet });
+        if let Some(o) = options {
+            args["options"] = serde_json::to_value(o).map_err(|e| e.to_string())?;
+        }
+        p.operations.push(Operation { before: None, seq: 1, command: "import".into(), args });
         // Power analyses run before any data was open move into the new project.
         if let Some(old) = self.project.take().filter(|o| o.dataset.variables.is_empty()) {
-            for op in old.operations.into_iter().filter(|o| o.command == "power") {
+            for op in old.operations.into_iter().filter(|o| o.command == "power" || o.command == "simulation") {
                 let seq = p.operations.len() as u32 + 1;
                 for r in old.results.iter().filter(|r| r.operation == op.seq) {
                     let mut r = r.clone();
@@ -1125,10 +1754,13 @@ impl Session {
             "name": name.or_else(|| self.project.as_ref().map(|p| p.dataset.name.clone())),
             "dirty": self.dirty,
             "has_data": self.project.as_ref().is_some_and(|p| !p.dataset.variables.is_empty()),
+            "read_only": self.read_only,
             "extension": project::EXTENSION,
             "undo": self.undo_names().0,
             "redo": self.undo_names().1,
             "review": self.review.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().to_string()),
+            "allowed": self.project.as_ref().and_then(teach::allowed),
+            "assignment": self.project.as_ref().and_then(teach::current).map(|o| o.args["title"].clone()),
         })
     }
 
@@ -1197,9 +1829,17 @@ impl Session {
                     }
                 };
                 let op = p.operations.iter().find(|o| o.seq == r.operation);
-                OutputItem { id: r.id, operation: r.operation, bundle: r.bundle.clone(), paragraph: r.paragraph.clone(), stale, ai: r.ai.clone(), made_from: made_from(p, r), command: op.map(|o| o.command.clone()).unwrap_or_default(), args: op.map(|o| o.args.clone()).unwrap_or(Value::Null) }
+                OutputItem { id: r.id, operation: r.operation, bundle: r.bundle.clone(), paragraph: r.paragraph.clone(), stale, ai: r.ai.clone(), made_from: made_from(p, r), command: op.map(|o| o.command.clone()).unwrap_or_default(), args: op.map(|o| o.args.clone()).unwrap_or(Value::Null), notes: self.result_notes(p, r) }
             })
             .collect()
+    }
+
+    /// A stored result as the output shows it, with the out-of-date flag given (a frozen report's copies are never out
+    /// of date: they are kept as they were on purpose).
+    pub(crate) fn output_item(&self, r: &StoredResult, stale: bool) -> OutputItem {
+        let p = self.project.as_ref();
+        let op = p.and_then(|p| p.operations.iter().find(|o| o.seq == r.operation));
+        OutputItem { id: r.id, operation: r.operation, bundle: r.bundle.clone(), paragraph: r.paragraph.clone(), stale, ai: r.ai.clone(), made_from: p.and_then(|p| made_from(p, r)), command: op.map(|o| o.command.clone()).unwrap_or_default(), args: op.map(|o| o.args.clone()).unwrap_or(Value::Null), notes: p.map(|p| self.result_notes(p, r)).unwrap_or_default() }
     }
 
     /// Forgets the kept out-of-date answers (other data or another project was opened).
@@ -1236,12 +1876,21 @@ impl Session {
     }
 
     /// Runs a result's operation again on the current data and replaces that operation's results.
-    fn rerun(&mut self, id: u32) -> Result<(), String> {
+    fn rerun(&mut self, id: u32, r_code_confirmed: bool) -> Result<(), String> {
         let p = self.project()?;
         let r = p.results.iter().find(|r| r.id == id).ok_or("That result is no longer in the output.")?;
         let op = p.operations.iter().find(|o| o.seq == r.operation).ok_or("The settings for this result are missing.")?.clone();
         let started = std::time::Instant::now();
-        let made = run_job(&p.dataset, &op.command, &op.args)?;
+        // R code runs only here, on the user's own Run again in the window after reading the code (rbridge.rs); checks,
+        // scripts and the assistant never run it. The code may have come in a project someone sent.
+        if op.command == "r_run" && !r_code_confirmed {
+            return Err(R_CODE_WINDOW_ONLY.into());
+        }
+        let made = if op.command == "r_run" {
+            vec![(rbridge::run_r(&p.dataset, op.args["code"].as_str().unwrap_or(""), op.args["title"].as_str().unwrap_or(""), 120)?, None)]
+        } else {
+            run_job(&p.dataset, &op.command, &op.args)?
+        };
         let took = started.elapsed().as_secs_f64();
         let seq = self.record(&op.command, op.args.clone())?;
         let p = self.project_mut()?;
@@ -1268,8 +1917,20 @@ impl Session {
                 }
             }
         }
-        // The report keeps pointing at the same results, now run again.
-        if let Some(rep) = &mut p.report {
+        // So do the tests of a testing family.
+        for op in p.operations.iter_mut().filter(|o| o.command == "family") {
+            if let Some(members) = op.args["members"].as_array_mut() {
+                for m in members.iter_mut() {
+                    if let Some(k) = m[0].as_u64().and_then(|r| old_ids.iter().position(|o| u64::from(*o) == r)) {
+                        if let Some(n) = new_ids.get(k) {
+                            m[0] = json!(n);
+                        }
+                    }
+                }
+            }
+        }
+        // The report keeps pointing at the same results, now run again; a frozen one keeps its own copies.
+        if let Some(rep) = p.report.as_mut().filter(|r| r.frozen.is_none()) {
             rep.blocks.retain_mut(|b| match b {
                 ReportBlock::Result { id, .. } => match old_ids.iter().position(|o| o == id).and_then(|k| new_ids.get(k)) {
                     Some(n) => {
@@ -1302,31 +1963,167 @@ impl Session {
 
     /// The Report Builder's layout: the saved one (without results that no longer exist), or every result in order.
     fn report_layout(&self) -> Report {
-        let Some(p) = &self.project else { return Report { title: String::new(), blocks: Vec::new() } };
+        let Some(p) = &self.project else { return Report::default() };
         match &p.report {
-            Some(r) => Report { title: r.title.clone(), blocks: r.blocks.iter().filter(|b| !matches!(b, ReportBlock::Result { id, .. } if !p.results.iter().any(|x| x.id == *id))).cloned().collect() },
+            Some(r) => {
+                // A frozen report keeps its own copies of its results; a live one shows the results still in the output.
+                let have = |id: u32| match &r.frozen {
+                    Some(f) => f.results.iter().any(|x| x.id == id),
+                    None => p.results.iter().any(|x| x.id == id),
+                };
+                Report { title: r.title.clone(), blocks: r.blocks.iter().filter(|b| !matches!(b, ReportBlock::Result { id, .. } if !have(*id))).cloned().collect(), frozen: r.frozen.clone(), reviewed: r.reviewed.clone(), acknowledged: r.acknowledged.clone() }
+            }
             None => {
                 let name = self.path.as_ref().and_then(|p| p.file_stem()).and_then(|s| s.to_str()).unwrap_or(&p.dataset.name).to_string();
-                Report { title: format!("{name}: Results"), blocks: p.results.iter().map(|r| ReportBlock::Result { id: r.id, charts: true, tables: true, checks: true, paragraph: true, method: true }).collect() }
+                Report { title: format!("{name}: Results"), blocks: p.results.iter().map(|r| ReportBlock::Result { id: r.id, charts: true, tables: true, checks: true, paragraph: true, method: true }).collect(), ..Default::default() }
             }
         }
     }
 
-    /// Writes the results (all, or the chosen ones) as a Word or HTML document. With a path the file is written there;
+    /// The Report screen's view: the layout, whether it is frozen (when, by which version), and each block's review
+    /// state in a live report: a result whose numbers changed since they were reviewed, or that is out of date, and the
+    /// writer's text after it (to the next heading or result), which may say something that's no longer so.
+    fn report_view(&self) -> Result<Value, String> {
+        let layout = self.report_layout();
+        let p = self.project()?;
+        let outputs = self.outputs();
+        let mut states = Vec::new();
+        let mut flag: Option<&'static str> = None;
+        for b in &layout.blocks {
+            let s = match b {
+                _ if layout.frozen.is_some() => "frozen",
+                ReportBlock::Heading { .. } => {
+                    flag = None;
+                    "ok"
+                }
+                ReportBlock::Result { id, .. } => {
+                    let r = p.results.iter().find(|r| r.id == *id);
+                    let stale = outputs.iter().any(|o| o.id == *id && o.stale);
+                    let reviewed = layout.reviewed.iter().find(|(x, _)| x == id).map(|(_, f)| *f);
+                    let s = match (r, reviewed) {
+                        _ if stale => "stale",
+                        (Some(r), Some(f)) if project::fingerprint(r) != f => "changed",
+                        (Some(_), None) if p.report.is_some() => "changed",
+                        _ => "ok",
+                    };
+                    flag = (s != "ok").then_some(s);
+                    s
+                }
+                ReportBlock::Text { .. } => match flag {
+                    Some(_) => "check_text",
+                    None => "ok",
+                },
+            };
+            states.push(s);
+        }
+        let mut v = json!(layout);
+        if let Some(f) = &layout.frozen {
+            // The interface needs the frozen results' titles and status, not their whole contents.
+            v["frozen"] = json!({ "at": f.at, "app_version": f.app_version, "results": f.results.iter().map(|r| json!({ "id": r.id, "title": r.bundle.title })).collect::<Vec<_>>() });
+        }
+        v["review"] = json!(states);
+        Ok(v)
+    }
+
+    /// The checks before an export (OUT-05). Critical: results out of date, and results that couldn't be computed;
+    /// these stop a final export unless it is labeled an incomplete diagnostic report. Warnings, which need judgment
+    /// and can be acknowledged with a note: figures or tables without a caption, figures without alt text, and cases
+    /// left out of a result.
+    /// The notes under a result: the plan, families and sensitivity (guide.rs), and any numerical advisory naming it.
+    fn result_notes(&self, p: &Project, r: &StoredResult) -> Vec<String> {
+        let mut n = guide::notes_for(p, r);
+        n.extend(advisories::for_result(&self.advisories, &r.bundle).into_iter().map(|a| advisories::note(a, self.advisories.verified)));
+        n
+    }
+
+    /// The disclosure settings in force: the last `disclosure` operation.
+    pub(crate) fn disclosure(&self) -> prism_engine::disclosure::Disclosure {
+        self.project.as_ref().and_then(|p| p.operations.iter().rev().find(|o| o.command == "disclosure")).and_then(|o| serde_json::from_value(o.args.clone()).ok()).unwrap_or_default()
+    }
+
+    /// What an export would contain (SEC-02, CHART-03): each result's tables and charts, its small counts, and what
+    /// shows individual cases, before and after the disclosure settings.
+    fn export_contents(&self, report: bool, ids: Option<&[u32]>) -> Result<Vec<Value>, String> {
+        let d = self.disclosure();
+        let k = d.min_count.unwrap_or(5).max(2);
+        let all = self.outputs();
+        let wanted: Vec<u32> = if report { self.report_layout().blocks.iter().filter_map(|b| if let ReportBlock::Result { id, .. } = b { Some(*id) } else { None }).collect() } else { all.iter().map(|o| o.id).collect() };
+        Ok(all
+            .iter()
+            .filter(|o| wanted.contains(&o.id) && ids.is_none_or(|i| i.contains(&o.id)))
+            .map(|o| {
+                let c = prism_engine::disclosure::contents(&o.bundle, o.paragraph.is_some(), k);
+                let (_, done) = prism_engine::disclosure::apply(&o.bundle, &d);
+                json!({ "id": o.id, "title": o.bundle.title, "contents": c, "applied": done, "notes": o.notes.len() })
+            })
+            .collect())
+    }
+
+    pub(crate) fn export_check(&self, report: bool, ids: Option<&[u32]>) -> Value {
+        let Ok(p) = self.project() else { return json!({ "critical": [], "warnings": [] }) };
+        let layout = if report { self.report_layout() } else { Report::default() };
+        let frozen = if report { layout.frozen.as_ref() } else { None };
+        let outputs: Vec<OutputItem> = match frozen {
+            Some(f) => f.results.iter().map(|r| self.output_item(r, false)).collect(),
+            None => self.outputs(),
+        };
+        let chosen: Vec<&OutputItem> = if report {
+            layout.blocks.iter().filter_map(|b| if let ReportBlock::Result { id, .. } = b { outputs.iter().find(|o| o.id == *id) } else { None }).collect()
+        } else {
+            outputs.iter().filter(|o| ids.is_none_or(|ids| ids.contains(&o.id))).collect()
+        };
+        let acknowledged = p.report.as_ref().map(|r| r.acknowledged.clone()).unwrap_or_default();
+        let (mut critical, mut warnings) = (Vec::new(), Vec::new());
+        for o in chosen {
+            let t = &o.bundle.title;
+            if o.stale {
+                critical.push(json!({ "id": o.id, "key": format!("stale:{}", o.id), "text": format!("{t} is out of date: the data or the method changed after it was run. Run it again.") }));
+            }
+            if let prism_engine::result::Status::Failed { reason } = &o.bundle.status {
+                critical.push(json!({ "id": o.id, "key": format!("failed:{}", o.id), "text": format!("{t} could not be computed ({reason}). Leave it out or change its settings.") }));
+            }
+            let mut warn = |key: String, text: String| {
+                let note = acknowledged.iter().find(|(k, _)| *k == key).map(|(_, n)| n.clone());
+                warnings.push(json!({ "id": o.id, "key": key, "text": text, "acknowledged": note }));
+            };
+            for c in &o.bundle.charts {
+                if c.title.trim().is_empty() {
+                    warn(format!("caption:{}:{}", o.id, c.id), format!("A figure in {t} has no caption."));
+                }
+                if c.alt.trim().is_empty() {
+                    warn(format!("alt:{}:{}", o.id, c.id), format!("A figure in {t} has no alt text, so a screen reader can't describe it."));
+                }
+            }
+            for tb in &o.bundle.tables {
+                if tb.title.trim().is_empty() {
+                    warn(format!("caption:{}:{}", o.id, tb.id), format!("A table in {t} has no caption."));
+                }
+            }
+            let left: usize = o.bundle.cases.excluded.iter().map(|e| e.count).sum();
+            if left > 0 && o.bundle.method_id != "power" && o.bundle.method_id != prism_engine::analysis::teaching::SIMULATION {
+                let why: Vec<String> = o.bundle.cases.excluded.iter().map(|e| format!("{} ({})", e.reason, e.count)).collect();
+                warn(format!("excluded:{}", o.id), format!("{t} left out {left} of {} cases: {}. Say so in the report, or note why it needn't.", o.bundle.cases.total, why.join(", ")));
+            }
+        }
+        json!({ "critical": critical, "warnings": warnings })
+    }
+
+    /// Writes the results (all, or the chosen ones) as a .docx or HTML document. With a path the file is written there;
     /// without one (the browser test server) the bytes come back for the interface to download.
-    fn export(&self, format: &str, path: Option<&str>, ids: Option<&[u32]>, report: bool) -> Result<Value, String> {
+    pub(crate) fn export(&self, format: &str, path: Option<&str>, ids: Option<&[u32]>, report: bool) -> Result<Value, String> {
         self.export_layout(format, path, ids, report, None)
     }
 
     /// File › Export › Process record: the record in order, each entry marked as the program's, the student's or the
     /// instructor's, with each result in place where it was made.
-    fn export_record(&self, format: &str, path: Option<&str>) -> Result<Value, String> {
+    pub(crate) fn export_record(&self, format: &str, path: Option<&str>) -> Result<Value, String> {
         let view = self.record_view()?;
         let p = self.project()?;
         let name = self.path.as_ref().and_then(|p| p.file_stem()).and_then(|s| s.to_str()).unwrap_or(&p.dataset.name).to_string();
         let mut blocks = vec![ReportBlock::Text { text: "This record lists the work done in this project, in order: what PrismStatistics did, and what the student and the instructor wrote, each marked as theirs. It records the work, not how anyone reasoned, and it does not show who did the work.".into() }];
         let words = |kind: &str| match kind {
             "question" => "Research question",
+            "prediction" => "Prediction",
             "reason" => "Why this analysis",
             "diagnostics" => "Review of the checks",
             "interpretation" => "Interpretation",
@@ -1362,7 +2159,7 @@ impl Session {
                 }
             }
         }
-        let layout = Report { title: format!("{name}: Process record"), blocks };
+        let layout = Report { title: format!("{name}: Process record"), blocks, ..Default::default() };
         self.export_layout(format, path, None, false, Some(layout))
     }
 
@@ -1388,11 +2185,16 @@ impl Session {
                 None => Ok(json!({ "file_name": format!("{name} analysis.R"), "base64": base64::engine::general_purpose::STANDARD.encode(text.as_bytes()), "count": count })),
             };
         }
-        let all = self.outputs();
+        let frozen = if report { p.report.as_ref().and_then(|r| r.frozen.as_ref()) } else { None };
+        // A frozen report exports the results as they were when it was frozen.
+        let all = match frozen {
+            Some(f) => f.results.iter().map(|r| self.output_item(r, false)).collect(),
+            None => self.outputs(),
+        };
         let name = self.path.as_ref().and_then(|p| p.file_stem()).and_then(|s| s.to_str()).unwrap_or(&p.dataset.name).to_string();
         // What goes in, in order: every result (or the chosen ones), or the Report Builder's layout.
         let is_record = record.is_some();
-        let layout = if let Some(r) = record { r } else if report { self.report_layout() } else { Report { title: format!("{name}: Output"), blocks: all.iter().filter(|o| ids.is_none_or(|ids| ids.contains(&o.id))).map(|o| ReportBlock::Result { id: o.id, charts: true, tables: true, checks: true, paragraph: true, method: true }).collect() } };
+        let layout = if let Some(r) = record { r } else if report { self.report_layout() } else { Report { title: format!("{name}: Output"), blocks: all.iter().filter(|o| ids.is_none_or(|ids| ids.contains(&o.id))).map(|o| ReportBlock::Result { id: o.id, charts: true, tables: true, checks: true, paragraph: true, method: true }).collect(), ..Default::default() } };
         let mut chosen: Vec<(&OutputItem, export::Parts, Vec<export::Block>)> = Vec::new();
         let mut pending: Vec<export::Block> = Vec::new();
         for b in &layout.blocks {
@@ -1401,7 +2203,10 @@ impl Session {
                 ReportBlock::Text { text } => pending.push(export::Block { heading: false, text: text.clone() }),
                 ReportBlock::Result { id, charts, tables, checks, paragraph, method } => {
                     if let Some(o) = all.iter().find(|o| o.id == *id) {
-                        chosen.push((o, export::Parts { charts: *charts, tables: *tables, checks: *checks, paragraph: *paragraph, method: *method }, std::mem::take(&mut pending)));
+                        // The writer's blocks, then what the plan, the families and a sensitivity analysis say about it.
+                        let mut before = std::mem::take(&mut pending);
+                        before.extend(o.notes.iter().map(|n| export::Block { heading: false, text: n.clone() }));
+                        chosen.push((o, export::Parts { charts: *charts, tables: *tables, checks: *checks, paragraph: *paragraph, method: *method }, before));
                     }
                 }
             }
@@ -1411,27 +2216,66 @@ impl Session {
         }
         // A reviewed or edited AI draft takes the place of the template paragraph; an unreviewed one never leaves the app.
         let reviewed: Vec<Option<(String, String)>> = chosen.iter().map(|(o, _, _)| ai::reviewed_text(o.ai.as_ref())).collect();
-        let items: Vec<export::Item> = chosen
+        // Disclosure control: each result as it may leave the program (SEC-02).
+        let disclosure = self.disclosure();
+        let released: Vec<(prism_engine::result::ResultBundle, prism_engine::disclosure::Applied)> = chosen.iter().map(|(o, _, _)| prism_engine::disclosure::apply(&o.bundle, &disclosure)).collect();
+        let mut items: Vec<export::Item> = chosen
             .iter()
             .zip(&reviewed)
-            .map(|((o, parts, before), r)| {
+            .zip(&released)
+            .map(|(((o, parts, before), r), (bundle, done))| {
                 let (paragraph, ai_model) = match r {
                     Some((text, model)) => (Some(text.as_str()), Some(model.as_str())),
                     None => (o.paragraph.as_deref(), None),
                 };
-                export::Item { bundle: &o.bundle, paragraph, stale: o.stale, ai_model, images: if parts.charts { pngs(&o.bundle, format) } else { Vec::new() }, parts: *parts, before: before.clone() }
+                // A paragraph may quote a suppressed count.
+                let (paragraph, ai_model) = if done.paragraph_left_out { (None, None) } else { (paragraph, ai_model) };
+                export::Item { bundle, paragraph, stale: o.stale, ai_model, images: if parts.charts { pngs(bundle, format) } else { Vec::new() }, parts: *parts, before: before.clone() }
             })
             .collect();
         let source = p.source.as_ref().map(|s| match &s.report.sheet {
             Some(sheet) => format!("{} (sheet {sheet})", s.file_name),
             None => s.file_name.clone(),
         });
+        // What the document says about itself first: a frozen report's date, an incomplete one's label.
+        let mut lead = Vec::new();
+        if self.incomplete_export {
+            lead.push(export::Block { heading: true, text: "Incomplete diagnostic report".into() });
+            let check = self.export_check(report, ids);
+            let list: Vec<String> = check["critical"].as_array().into_iter().flatten().filter_map(|c| c["text"].as_str().map(str::to_string)).collect();
+            lead.push(export::Block { heading: false, text: format!("This export did not pass PrismStatistics's checks and is not a final report: {}", list.join(" ")) });
+        }
+        if let Some(f) = frozen {
+            lead.push(export::Block { heading: false, text: format!("This report was frozen on {} (PrismStatistics {}): its results are as they were then, whatever was changed or run again afterwards.", f.at, f.app_version) });
+        }
+        if !disclosure.is_off() {
+            let suppressed: usize = released.iter().map(|r| r.1.suppressed).sum();
+            let left: usize = released.iter().map(|r| r.1.tables_left_out + r.1.charts_left_out).sum();
+            let mut said = Vec::new();
+            if let Some(k) = disclosure.min_count.filter(|k| *k >= 2) {
+                said.push(format!("counts from 1 to {} are shown as \"< {k}\" ({suppressed} in this document), and results with suppressed counts leave out their paragraph", k - 1));
+            }
+            if disclosure.leave_out_cases {
+                said.push(format!("tables and charts showing individual cases are left out ({left} in this document)"));
+            }
+            lead.push(export::Block { heading: false, text: format!("Disclosure control: {}.", said.join("; ")) });
+        }
+        if !lead.is_empty() {
+            if let Some(first) = items.first_mut() {
+                lead.append(&mut first.before);
+                first.before = lead;
+            }
+        }
         let header = export::Header { title: layout.title.clone(), source, date: today(), after: pending };
         let (bytes, ext) = match format {
             "docx" => (export::docx(&header, &items).map_err(|e| e.to_string())?, "docx"),
             "html" => (export::html(&header, &items).into_bytes(), "html"),
             "pdf" => (prism_pdf::pdf(&header, &items)?, "pdf"),
-            other => return Err(format!("\"{other}\" is not an export format. Choose docx, html, pdf or r.")),
+            // OUT-04: Markdown and LaTeX come zipped with their figures; the slides are one HTML file.
+            "md" => (prism_engine::export_text::markdown(&header, &items).map_err(|e| e.to_string())?, "zip"),
+            "tex" => (prism_engine::export_text::latex(&header, &items).map_err(|e| e.to_string())?, "zip"),
+            "slides" => (prism_engine::export_text::slides(&header, &items).into_bytes(), "html"),
+            other => return Err(format!("\"{other}\" is not an export format. Choose docx, html, pdf, md, tex, slides or r.")),
         };
         match path {
             Some(path) => {
@@ -1445,7 +2289,15 @@ impl Session {
                 std::fs::write(&path, &bytes).map_err(|e| format!("The file could not be written: {e}"))?;
                 Ok(json!({ "path": path.to_string_lossy(), "count": items.len() }))
             }
-            None => Ok(json!({ "file_name": format!("{name} output.{ext}"), "base64": base64::engine::general_purpose::STANDARD.encode(&bytes), "count": items.len() })),
+            None => {
+                let what = match format {
+                    "md" => "output (Markdown)",
+                    "tex" => "output (LaTeX)",
+                    "slides" => "slides",
+                    _ => "output",
+                };
+                Ok(json!({ "file_name": format!("{name} {what}.{ext}"), "base64": base64::engine::general_purpose::STANDARD.encode(&bytes), "count": items.len() }))
+            }
         }
     }
 
@@ -1463,6 +2315,7 @@ impl Session {
                 json!({
                     "id": v.id, "name": v.name, "label": v.label, "measure": v.measure, "type": kind, "date": v.date,
                     "value_labels": v.value_labels, "missing_values": v.missing_values, "missing_ranges": v.missing_ranges, "empty": empty,
+                    "role": v.role, "units": v.units, "notes": v.notes,
                 })
             })
             .collect();
@@ -1535,6 +2388,171 @@ impl Session {
         Ok(json!({ "matches": matches, "total": total }))
     }
 
+    /// What Replace would change: each cell found, as `find` finds it, with its new text. In a text variable the part that
+    /// matches is replaced (every place it appears, ignoring case); in a numeric or date variable only a whole value is,
+    /// so replacing 9 leaves 99 alone, and the new value must be a number (or a date). An empty replacement makes the
+    /// cell missing.
+    fn replace_plan(&self, text: &str, with: &str, variable: Option<&str>, whole: bool, only: Option<&(usize, String)>) -> Result<Value, String> {
+        const LIST: usize = 500;
+        let ds = &self.project()?.dataset;
+        let needle = text.trim();
+        if needle.is_empty() {
+            return Err("Type what to find.".into());
+        }
+        let lower = needle.to_lowercase();
+        let with = with.trim();
+        let cols: Vec<usize> = match only.map(|(_, n)| n.as_str()).or(variable) {
+            Some(n) => vec![ds.find(n).ok_or_else(|| format!("There is no variable named {n}."))?],
+            None => (0..ds.variables.len()).collect(),
+        };
+        let rows: Vec<usize> = match only {
+            Some((r, _)) if *r < ds.n_rows() => vec![*r],
+            Some((r, _)) => return Err(format!("There is no case {}.", r + 1)),
+            None => (0..ds.n_rows()).collect(),
+        };
+        let (mut changes, mut problems) = (Vec::new(), Vec::new());
+        let mut total = 0usize;
+        for &r in &rows {
+            for &c in &cols {
+                let v = &ds.variables[c];
+                match &ds.columns[c] {
+                    Column::Numeric(x) => {
+                        let Some(n) = x[r] else { continue };
+                        let shown = v.date.map_or_else(|| format!("{n}"), |k| prism_engine::dates::format(k, n));
+                        if shown.to_lowercase() != lower {
+                            continue;
+                        }
+                        let ok = with.is_empty() || v.date.map_or_else(|| with.parse::<f64>().is_ok_and(f64::is_finite), |k| prism_engine::dates::read(k, with, &v.name).is_ok());
+                        if !ok {
+                            if problems.len() < LIST {
+                                problems.push(json!({ "row": r, "name": v.name, "old": shown, "why": format!("{} is {}; \"{with}\" isn't one", v.name, if v.date.is_some() { "a date variable" } else { "numeric" }) }));
+                            }
+                            continue;
+                        }
+                        total += 1;
+                        changes.push(json!({ "row": r, "name": v.name, "old": shown, "new": with }));
+                    }
+                    Column::Text(x) => {
+                        let Some(s) = x[r].as_deref() else { continue };
+                        let new = if whole {
+                            if s.to_lowercase() != lower {
+                                continue;
+                            }
+                            with.to_string()
+                        } else {
+                            let ls = s.to_lowercase();
+                            // Case-insensitive, every place it appears; positions from the lower-case copy are safe only
+                            // when lower-casing kept the length, so otherwise the whole cell must match.
+                            if ls.len() != s.len() {
+                                if ls != lower {
+                                    continue;
+                                }
+                                with.to_string()
+                            } else {
+                                if !ls.contains(&lower) {
+                                    continue;
+                                }
+                                let mut out = String::new();
+                                let mut at = 0;
+                                while let Some(i) = ls[at..].find(&lower) {
+                                    out.push_str(&s[at..at + i]);
+                                    out.push_str(with);
+                                    at += i + lower.len();
+                                }
+                                out.push_str(&s[at..]);
+                                out
+                            }
+                        };
+                        total += 1;
+                        changes.push(json!({ "row": r, "name": v.name, "old": s, "new": new }));
+                    }
+                }
+            }
+        }
+        Ok(json!({ "changes": changes, "total": total, "problems": problems }))
+    }
+
+    /// Compute's preview (SCR04): what the formula gives for the first cases, beside the target's values now when it
+    /// replaces a variable, and how many cases get a value, stay missing or change. Nothing in the data changes, and a
+    /// formula that can't be worked out says why before anything is committed.
+    fn compute_preview(&self, target: &str, formula: &str, replace: bool, seed: Option<u64>) -> Result<Value, String> {
+        const SHOWN: usize = 20;
+        let ds = &self.project()?.dataset;
+        let column = prism_engine::data_ops::compute_column(ds, target.trim(), formula, replace, seed).map_err(|e| e.to_string())?;
+        let old = ds.find(target.trim()).map(|i| (&ds.variables[i], &ds.columns[i]));
+        let cell = |c: &Column, v: Option<&prism_engine::model::Variable>, r: usize| -> Value {
+            match c {
+                Column::Numeric(x) => x[r].map_or(Value::Null, |n| json!(v.map_or_else(|| prism_engine::model::format_code(n), |v| v.number_text(n)))),
+                Column::Text(x) => x[r].clone().map_or(Value::Null, Value::String),
+            }
+        };
+        let n = ds.n_rows();
+        let (mut valid, mut changed) = (0, 0);
+        let mut rows = Vec::new();
+        for r in 0..n {
+            let new = cell(&column, None, r);
+            let was = old.map(|(v, c)| cell(c, Some(v), r));
+            if !new.is_null() {
+                valid += 1;
+            }
+            if was.as_ref().is_some_and(|w| *w != new) {
+                changed += 1;
+            }
+            if rows.len() < SHOWN {
+                rows.push(json!({ "row": r, "old": was, "new": new }));
+            }
+        }
+        Ok(json!({ "rows": rows, "cases": n, "valid": valid, "missing": n - valid, "changed": old.map(|_| changed), "exists": old.is_some(), "text": matches!(column, Column::Text(_)), "seed": seed }))
+    }
+
+    /// Tools › Settings › Storage (PERF-03): what PrismStatistics keeps on disk besides the user's own files, and
+    /// clearing what can go. Recovery copies left by windows that closed or crashed, and temporary files a save left
+    /// behind, can be cleared; a project's backup (name.backup.pstat) is the file as it was before the last save, and is
+    /// listed but never cleared here. Kept checks of which results are out of date are in memory only.
+    fn storage_command(&mut self, command: &str, args: Value) -> Result<Value, String> {
+        #[derive(Deserialize)]
+        struct A {
+            #[serde(default)]
+            what: Option<String>,
+        }
+        let a: A = parse(args)?;
+        let size = |p: &Path| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+        let mine = self.recovery.as_ref().map(|r| (r.dir.clone(), r.instance.clone(), r.stale_after));
+        // Copies left by other windows that are no longer running: a running window renews its copy's files.
+        let copies: Vec<PathBuf> = match &mine {
+            Some((dir, me, stale)) => std::fs::read_dir(dir)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter(|e| e.metadata().ok().and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok()).is_some_and(|age| age.as_secs() > *stale))
+                .map(|e| e.path())
+                .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("recovery-") && !n.starts_with(&format!("recovery-{me}."))))
+                .collect(),
+            None => Vec::new(),
+        };
+        let leftovers = self.path.as_deref().map(project::leftovers).unwrap_or_default();
+        if command == "clear_storage" {
+            let n = match a.what.as_deref() {
+                Some("recovery") => copies.iter().filter(|p| std::fs::remove_file(p).is_ok()).count(),
+                Some("leftovers") => leftovers.iter().filter(|p| std::fs::remove_file(p).is_ok()).count(),
+                Some("checks") => {
+                    self.forget_checks();
+                    0
+                }
+                _ => return Err("Choose what to clear: recovery copies, leftover temporary files, or the kept checks.".into()),
+            };
+            let mut v = self.storage_command("storage", json!({}))?;
+            v["cleared"] = json!(n);
+            return Ok(v);
+        }
+        let backup = self.path.as_deref().map(project::backup_path).filter(|p| p.is_file());
+        Ok(json!({
+            "recovery": { "folder": mine.as_ref().map(|(d, _, _)| d.display().to_string()), "files": copies.len(), "bytes": copies.iter().map(|p| size(p)).sum::<u64>() },
+            "leftovers": { "files": leftovers.len(), "bytes": leftovers.iter().map(|p| size(p)).sum::<u64>() },
+            "backup": backup.as_deref().map(|b| json!({ "file": b.file_name().map(|n| n.to_string_lossy().to_string()), "bytes": size(b) })),
+        }))
+    }
+
     /// The distinct valid codes of a numeric variable with their labels and counts, for the group picker.
     fn group_codes(&self, name: &str) -> Result<Value, String> {
         let ds = &self.project()?.dataset;
@@ -1584,9 +2602,9 @@ fn table_csv(t: &prism_engine::result::Table) -> String {
     out.join("\r\n") + "\r\n"
 }
 
-/// PNGs of a result's charts, drawn only for Word (HTML embeds the SVG, the PDF its outlines).
+/// PNGs of a result's charts, drawn only for .docx (HTML embeds the SVG, the PDF its outlines).
 fn pngs(b: &ResultBundle, format: &str) -> Vec<Vec<u8>> {
-    if format != "docx" {
+    if format != "docx" && format != "tex" {
         return Vec::new();
     }
     b.charts.iter().map(|c| prism_pdf::chart_png(&c.svg, 2.0).unwrap_or_default()).collect()
@@ -1647,7 +2665,7 @@ pub fn run_command(ds: &Dataset, command: &str, args: &Value) -> Result<Vec<Resu
 /// Runs one analysis command on a dataset. The same function serves a first run, a rerun and the out-of-date check.
 fn run_analysis(ds: &Dataset, command: &str, args: &Value) -> Result<Vec<(ResultBundle, Option<String>)>, String> {
     let settings: prism_engine::subset::DataSettings = args.get("data").map(|d| parse(d.clone())).transpose()?.unwrap_or_default();
-    if settings.is_empty() || command == "power" || command == "doe_design" {
+    if settings.is_empty() || planning(command) {
         return run_on(ds, command, args);
     }
     let mut out = Vec::new();
@@ -1668,6 +2686,11 @@ fn run_analysis(ds: &Dataset, command: &str, args: &Value) -> Result<Vec<(Result
         }
     }
     Ok(out)
+}
+
+/// Analyses that need no data: planning and simulations.
+fn planning(command: &str) -> bool {
+    matches!(command, "power" | "doe_design" | "simulation")
 }
 
 fn run_on(ds: &Dataset, command: &str, args: &Value) -> Result<Vec<(ResultBundle, Option<String>)>, String> {
@@ -1701,6 +2724,7 @@ fn run_on(ds: &Dataset, command: &str, args: &Value) -> Result<Vec<(ResultBundle
         "canonical" => vec![canonical::run(ds, &spec(args)?).map_err(e)?],
         // Power analysis plans a study, so it doesn't read the data.
         "power" => vec![power::run(&spec(args)?).map_err(e)?],
+        "simulation" => vec![prism_engine::analysis::teaching::simulation(&spec(args)?).map_err(e)?],
         "chart" => graphs::run(ds, &spec(args)?).map_err(e)?,
         "chisq_gof" => vec![classic_np::goodness_of_fit(ds, &spec(args)?).map_err(e)?],
         "binomial" => classic_np::binomial(ds, &spec(args)?).map_err(e)?,
@@ -1724,15 +2748,22 @@ fn run_on(ds: &Dataset, command: &str, args: &Value) -> Result<Vec<(ResultBundle
         "ordinal_regression" => vec![glm_more::ordinal(ds, &spec(args)?).map_err(e)?],
         "multinomial_regression" => vec![glm_more::multinomial(ds, &spec(args)?).map_err(e)?],
         "count_regression" => vec![glm_more::count(ds, &spec(args)?).map_err(e)?],
+        "glm" => vec![prism_engine::analysis::glm::run(ds, &spec(args)?).map_err(e)?],
         "yuen" => trimmed::yuen(ds, &spec(args)?).map_err(e)?,
         "yuen_paired" => trimmed::yuen_paired(ds, &spec(args)?).map_err(e)?,
         "trimmed_anova" => trimmed::t1way(ds, &spec(args)?).map_err(e)?,
         "mixed_model" => vec![mixed::run(ds, &spec(args)?).map_err(e)?],
+        "glmm" => vec![prism_engine::analysis::glmm::run(ds, &spec(args)?).map_err(e)?],
         "missing_patterns" => vec![missing::patterns(ds, &spec(args)?).map_err(e)?],
         "mi_regression" => vec![missing::mi_regression(ds, &spec(args)?).map_err(e)?],
+        "mi_analysis" => vec![prism_engine::analysis::mi_pool::run(ds, &spec(args)?).map_err(e)?],
         "permutation" => vec![permutation::run(ds, &spec(args)?).map_err(e)?],
         "kaplan_meier" => vec![survival::km(ds, &spec(args)?).map_err(e)?],
         "cox_regression" => vec![survival::cox(ds, &spec(args)?).map_err(e)?],
+        "propensity" => vec![prism_engine::analysis::propensity::run(ds, &spec(args)?).map_err(e)?],
+        "iv_regression" => vec![prism_engine::analysis::iv::run(ds, &spec(args)?).map_err(e)?],
+        "firth_logistic" => vec![prism_engine::analysis::firth::run(ds, &spec(args)?).map_err(e)?],
+        "competing_risks" => vec![prism_engine::analysis::competing::run(ds, &spec(args)?).map_err(e)?],
         "roc" => vec![survival::roc(ds, &spec(args)?).map_err(e)?],
         "ts_acf" => vec![timeseries::run_acf(ds, &spec(args)?).map_err(e)?],
         "ts_smooth" => vec![timeseries::run_smooth(ds, &spec(args)?).map_err(e)?],
@@ -1985,7 +3016,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// The exported report, as Word and as a web page, against the core's accessibility rules (A11Y-1, tag
+    /// The exported report, as .docx and as a web page, against the core's accessibility rules (A11Y-1, tag
     /// a11y-v0.1.0): no rule fails and nothing is left to review. (PDFs are not read by those rules yet; the PDF/UA check is the owner's.)
     #[test]
     fn exported_reports_pass_the_shared_accessibility_rules() {
@@ -2153,6 +3184,9 @@ mod tests {
             ("partial_correlation", json!({ "variables": ["g", "y"], "controls": ["g2"] })),
             ("anova_factorial", json!({ "dependent": "y", "factors": ["g", "g2"] })),
             ("logistic", json!({ "dependent": "g", "covariates": ["y"] })),
+            ("firth_logistic", json!({ "dependent": "g", "covariates": ["y"] })),
+            ("propensity", json!({ "treatment": "g2", "covariates": ["y"], "outcome": "y" })),
+            ("iv_regression", json!({ "dependent": "y", "endogenous": ["g"], "instruments": ["g2"] })),
             ("reliability", json!({ "items": ["g", "g2", "y"], "reverse": ["g2"] })),
             ("item_analysis", json!({ "items": ["g", "g2", "y"], "scored": true })),
             ("kirkpatrick", json!({ "reaction": ["g", "g2"], "learning": [{ "pre": "g", "post": "y" }] })),
@@ -2180,7 +3214,10 @@ mod tests {
             ("yuen", json!({ "test_variables": ["y"], "grouping_variable": "g", "groups": [1.0, 2.0] })),
             ("trimmed_anova", json!({ "dependent": ["y"], "factor": "g" })),
             ("count_regression", json!({ "dependent": "g", "covariates": ["y"] })),
+            ("glm", json!({ "dependent": "y", "covariates": ["g2"], "family": "gamma", "link": "log" })),
             ("gee", json!({ "dependent": "y", "covariates": ["g2"], "cluster": "g" })),
+            ("competing_risks", json!({ "time": "y", "status": "g", "events": [1], "competing": [2], "covariates": ["g2"] })),
+            ("glmm", json!({ "dependent": "y", "covariates": ["g2"], "group": "g", "family": "poisson" })),
             ("penalized", json!({ "dependent": "y", "covariates": ["g", "g2"], "folds": 3 })),
             ("tree", json!({ "dependent": "y", "predictors": ["g", "g2"], "minsplit": 4, "folds": 3 })),
             ("spc", json!({ "chart": "imr", "measures": ["y"] })),
@@ -2336,10 +3373,10 @@ mod tests {
         let d = s.handle("export", json!({ "format": "docx" })).unwrap();
         let bytes = base64::engine::general_purpose::STANDARD.decode(d["base64"].as_str().unwrap()).unwrap();
         let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
-        assert!(zip.by_name("word/media/figure7.png").is_ok(), "Word has the seventh chart as a PNG");
+        assert!(zip.by_name("word/media/figure7.png").is_ok(), "the .docx has the seventh chart as a PNG");
         let mut doc = String::new();
         std::io::Read::read_to_string(&mut zip.by_name("word/document.xml").unwrap(), &mut doc).unwrap();
-        assert!(doc.contains("descr=\"Histogram of y"), "Word pictures carry the alt text");
+        assert!(doc.contains("descr=\"Histogram of y"), "the .docx pictures carry the alt text");
         let p = s.handle("export", json!({ "format": "pdf" })).unwrap();
         assert!(p["base64"].as_str().unwrap().len() > 1000);
     }
@@ -2468,6 +3505,12 @@ mod tests {
         q.handle("save_project", json!({ "path": table.to_string_lossy() })).unwrap();
         let mut s = Session::new();
         s.handle("open_text", json!({ "name": "survey.csv", "text": "case_id,satisfaction\n1,4\n2,2\n3,5\n4,3\n" })).unwrap();
+        // Before the join: which IDs match, and which don't (INT-01–03).
+        let pv = s.handle("merge_preview", json!({ "path": table.to_string_lossy(), "keys": ["case_id"] })).unwrap();
+        assert_eq!((pv["matched"].as_u64(), pv["unmatched_here"]["count"].as_u64(), pv["unmatched_other"]["count"].as_u64()), (Some(3), Some(1), Some(0)));
+        assert_eq!(pv["unmatched_here"]["ids"], json!(["4"]));
+        assert_eq!((pv["rows_left"].as_u64(), pv["rows_inner"].as_u64(), pv["rows_all"].as_u64()), (Some(4), Some(3), Some(4)));
+        assert_eq!(s.project.as_ref().unwrap().operations.len(), 1, "a preview changes nothing");
         let r = s.handle("merge_variables", json!({ "path": table.to_string_lossy(), "keys": ["case_id"] })).unwrap();
         assert!(r.to_string().contains("code_barriers_count"), "{r}");
         let rows = s.handle("rows", json!({ "start": 0, "count": 4 })).unwrap().to_string();
@@ -2733,5 +3776,470 @@ mod tests {
         let mut u = Session::new();
         assert_eq!(u.handle("open_project", json!({ "path": saved["path"] })).unwrap()["results"][0]["stale"], true);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn data_typed_into_a_new_dataset_are_recorded_and_undone() {
+        let mut s = Session::new();
+        let r = s.handle("new_dataset", json!({})).unwrap();
+        assert_eq!((r["dataset"]["rows"].as_u64(), r["state"]["name"].as_str(), r["state"]["has_data"].as_bool()), (Some(0), Some("Untitled"), Some(false)));
+        s.handle("add_variable", json!({ "name": "score" })).unwrap();
+        s.handle("add_variable", json!({ "name": "group", "text": true, "label": "Group" })).unwrap();
+        assert!(s.handle("add_variable", json!({ "name": "score" })).unwrap_err().contains("already a variable"));
+        assert!(s.handle("add_variable", json!({ "name": "2nd" })).unwrap_err().contains("Start with a letter"));
+        // Typing in the row after the last case adds a case; an empty value there, or a row beyond it, doesn't.
+        s.handle("set_cell", json!({ "row": 0, "name": "score", "value": "12" })).unwrap();
+        s.handle("set_cell", json!({ "row": 0, "name": "group", "value": "a" })).unwrap();
+        s.handle("set_cell", json!({ "row": 1, "name": "group", "value": "b" })).unwrap();
+        assert!(s.handle("set_cell", json!({ "row": 2, "name": "score", "value": "" })).is_err());
+        assert!(s.handle("set_cell", json!({ "row": 5, "name": "score", "value": "1" })).is_err());
+        // A value that can't be used adds no case.
+        assert!(s.handle("set_cell", json!({ "row": 2, "name": "score", "value": "x" })).unwrap_err().contains("not a number"));
+        let ds = &s.project().unwrap().dataset;
+        assert_eq!(ds.n_rows(), 2);
+        assert_eq!(ds.columns[0], Column::Numeric(vec![Some(12.0), None]));
+        assert_eq!(ds.variables[1].measure, Measure::Nominal);
+        assert_eq!(ds.variables[1].label, "Group");
+        // The R script enters the same data again.
+        let script = rscript::script(s.project().unwrap());
+        assert!(script.contains("d <- data.frame()") && script.contains("d[[\"score\"]] <- rep(NA_real_, nrow(d))") && script.contains("d[[\"group\"]] <- rep(NA_character_, nrow(d))") && script.contains("d[2, \"group\"] <- \"b\""), "{script}");
+        // So does a script made from the history.
+        let hist = script::from_history(&s).unwrap();
+        assert!(hist.contains("new_dataset") && hist.contains("add_variable"), "{hist}");
+        // Undo takes back the last case, then a variable.
+        s.handle("undo", json!({})).unwrap();
+        assert_eq!(s.project().unwrap().dataset.n_rows(), 1);
+        for _ in 0..3 {
+            s.handle("undo", json!({})).unwrap();
+        }
+        assert_eq!(s.project().unwrap().dataset.variables.len(), 1);
+        assert_eq!(s.project().unwrap().dataset.n_rows(), 0);
+        let view = s.handle("record_get", json!({})).unwrap();
+        assert_eq!(view["entries"][0]["text"], "Started a new dataset");
+    }
+
+    #[test]
+    fn pasted_cells_open_as_a_dataset() {
+        let mut s = Session::new();
+        let r = s.handle("paste_dataset", json!({ "text": "id	score	name
+1	3.5	Ana
+2		Bo
+" })).unwrap();
+        assert_eq!((r["dataset"]["rows"].as_u64(), r["dataset"]["variables"].as_array().map(Vec::len)), (Some(2), Some(3)));
+        assert_eq!(r["dataset"]["name"], "Pasted data");
+        assert!(r["report"]["notes"].as_array().unwrap().iter().any(|n| n.as_str().unwrap().contains("Pasted from the clipboard")));
+        assert!(s.handle("paste_dataset", json!({ "text": "  " })).unwrap_err().contains("nothing to paste"));
+        // Comma-separated text with a decimal comma chosen in the preview.
+        s.handle("paste_dataset", json!({ "text": "a;b
+1,5;2
+", "options": { "delimiter": ";", "decimal": "," } })).unwrap();
+        assert_eq!(s.project().unwrap().dataset.columns[0], Column::Numeric(vec![Some(1.5)]));
+        let script = rscript::script(s.project().unwrap());
+        assert!(script.contains("Pasted data.tsv"), "{script}");
+        assert_eq!(s.handle("record_get", json!({})).unwrap()["entries"][0]["text"], "Pasted data from the clipboard");
+    }
+
+    #[test]
+    fn a_text_file_is_previewed_then_opened_with_the_settings_chosen() {
+        let mut s = Session::new();
+        let text = "Exported 2026-11-28
+name|amount|when
+A|1.234,50|05/01/2026
+B|7,25|31/12/2025
+";
+        let b64 = base64::engine::general_purpose::STANDARD.encode(text);
+        let p = s.handle("preview_text", json!({ "file_name": "x.txt", "base64": b64 })).unwrap();
+        assert_eq!(p["lines"][0], "Exported 2026-11-28");
+        let options = json!({ "skip": 1, "delimiter": "|", "decimal": ",", "thousands": ".", "dates": "dmy" });
+        let p = s.handle("preview_text", json!({ "file_name": "x.txt", "base64": b64, "options": options })).unwrap();
+        assert_eq!(p["columns"].as_array().unwrap().iter().map(|c| c["kind"].as_str().unwrap()).collect::<Vec<_>>(), ["text", "number", "date"]);
+        assert_eq!(p["rows"][0][1], "1234.5");
+        assert!(s.handle("preview_text", json!({ "file_name": "x.sav", "base64": b64 })).unwrap_err().contains("Only text files"));
+        let r = s.handle("open_bytes", json!({ "file_name": "x.txt", "base64": b64, "options": options })).unwrap();
+        assert_eq!(r["dataset"]["rows"], 2);
+        let p = s.project().unwrap();
+        assert_eq!(p.operations[0].args["options"]["thousands"], ".");
+        assert_eq!(p.dataset.columns[1], Column::Numeric(vec![Some(1234.5), Some(7.25)]));
+        // The R script reads the file with the same settings.
+        let script = rscript::script(p);
+        assert!(script.contains(r#"d <- read.table("x.txt", sep = "|", dec = ",", skip = 1, header = TRUE, check.names"#), "{script}");
+        assert!(script.contains("marks between thousands"), "{script}");
+    }
+
+    #[test]
+    fn replace_previews_then_changes_the_cells_found() {
+        let mut s = Session::new();
+        s.handle("open_text", json!({ "name": "r.csv", "text": "city,score
+New York,9
+new york city,99
+Boston,9
+" })).unwrap();
+        // Text: every place the text appears, ignoring case; numbers: whole values only.
+        let plan = s.handle("replace_values", json!({ "text": "new york", "with": "NYC" })).unwrap();
+        assert_eq!(plan["total"], 2);
+        assert_eq!(plan["changes"][1]["new"], "NYC city");
+        let plan = s.handle("replace_values", json!({ "text": "9", "with": "10", "variable": "score" })).unwrap();
+        assert_eq!(plan["total"], 2, "{plan}");
+        let bad = s.handle("replace_values", json!({ "text": "9", "with": "nine", "variable": "score" })).unwrap();
+        assert_eq!((bad["total"].as_u64(), bad["problems"].as_array().map(Vec::len)), (Some(0), Some(2)));
+        assert!(s.handle("replace_values", json!({ "text": "9", "with": "nine", "variable": "score", "apply": true })).unwrap_err().contains("No cell can take"));
+        // One cell only, then all.
+        s.handle("replace_values", json!({ "text": "9", "with": "", "only": [2, "score"], "apply": true })).unwrap();
+        assert_eq!(s.project().unwrap().dataset.columns[1], Column::Numeric(vec![Some(9.0), Some(99.0), None]));
+        let r = s.handle("replace_values", json!({ "text": "new york", "with": "NYC", "apply": true })).unwrap();
+        assert_eq!(r["replaced"], 2);
+        assert_eq!(s.project().unwrap().dataset.columns[0], Column::Text(vec![Some("NYC".into()), Some("NYC city".into()), Some("Boston".into())]));
+        let script = rscript::script(s.project().unwrap());
+        assert!(script.contains("d[2, \"city\"] <- \"NYC city\"") && script.contains("d[3, \"score\"] <- NA"), "{script}");
+        s.handle("undo", json!({})).unwrap();
+        assert_eq!(s.project().unwrap().dataset.columns[0], Column::Text(vec![Some("New York".into()), Some("new york city".into()), Some("Boston".into())]));
+    }
+
+    #[test]
+    fn roles_units_and_notes_are_kept_in_the_project_and_a_sav_file() {
+        let mut s = Session::new();
+        s.handle("open_text", json!({ "name": "h.csv", "text": "id,height,group
+1,170,1
+2,182,2
+" })).unwrap();
+        s.handle("update_variable", json!({ "name": "id", "role": "id" })).unwrap();
+        let d = s.handle("update_variable", json!({ "name": "height", "role": "outcome", "units": "cm", "notes": "Measured barefoot." })).unwrap();
+        assert_eq!((d["variables"][1]["role"].as_str(), d["variables"][1]["units"].as_str(), d["variables"][1]["notes"].as_str()), (Some("outcome"), Some("cm"), Some("Measured barefoot.")));
+        assert!(s.handle("update_variable", json!({ "name": "group", "role": "boss" })).unwrap_err().contains("isn't a role"));
+        // Cleared with an empty role.
+        s.handle("update_variable", json!({ "name": "id", "role": "" })).unwrap();
+        assert_eq!(s.project().unwrap().dataset.variables[0].role, None);
+        s.handle("update_variable", json!({ "name": "id", "role": "id" })).unwrap();
+        // A project keeps them, and gets them back from its record when a program dropped the members it didn't know.
+        let bytes = project::to_bytes(s.project().unwrap()).unwrap();
+        let back = project::from_bytes(&bytes).unwrap();
+        assert_eq!(back.dataset.variables[1].units, "cm");
+        let mut stripped = s.project().unwrap().clone();
+        for v in stripped.dataset.variables.iter_mut() {
+            (v.role, v.units, v.notes) = (None, String::new(), String::new());
+        }
+        let back = project::from_bytes(&project::to_bytes(&stripped).unwrap()).unwrap();
+        let v = &back.dataset.variables;
+        assert_eq!((v[0].role, v[1].role, v[1].units.as_str(), v[1].notes.as_str()), (Some(prism_engine::model::Role::Id), Some(prism_engine::model::Role::Outcome), "cm", "Measured barefoot."));
+        // A .sav file carries them as the format's role and as attributes, and reads them back.
+        let to = prism_engine::convert::target("sav").unwrap();
+        let sav = prism_engine::convert::write(&s.project().unwrap().dataset, None, to).unwrap();
+        let (ds, _) = import::read_bytes("h.sav", "h", &sav.bytes, None).unwrap();
+        assert_eq!((ds.variables[0].role, ds.variables[1].role, ds.variables[1].units.as_str(), ds.variables[1].notes.as_str(), ds.variables[2].role), (Some(prism_engine::model::Role::Id), Some(prism_engine::model::Role::Outcome), "cm", "Measured barefoot.", None));
+        // Undo puts back the variable as it was.
+        s.handle("undo", json!({})).unwrap();
+        s.handle("undo", json!({})).unwrap();
+        s.handle("undo", json!({})).unwrap();
+        assert_eq!(s.project().unwrap().dataset.variables[1].units, "");
+    }
+
+    #[test]
+    fn compute_previews_then_records_its_random_draws_with_the_seed() {
+        let mut s = Session::new();
+        s.handle("open_text", json!({ "name": "c.csv", "text": "pre,post\n10,12\n20,18\n,30\n" })).unwrap();
+        let p = s.handle("compute_preview", json!({ "target": "gain", "formula": "post - pre" })).unwrap();
+        assert_eq!((p["valid"].as_u64(), p["missing"].as_u64(), p["exists"].as_bool()), (Some(2), Some(1), Some(false)));
+        assert_eq!(p["rows"][1]["new"], "-2");
+        assert!(s.handle("compute_preview", json!({ "target": "g", "formula": "post +" })).unwrap_err().contains("can't be read"));
+        assert_eq!(s.project().unwrap().dataset.variables.len(), 2, "a preview changes nothing");
+        // Replacing: the preview shows the old values and counts the changes.
+        let p = s.handle("compute_preview", json!({ "target": "post", "formula": "post * 2", "replace": true })).unwrap();
+        assert_eq!((p["changed"].as_u64(), p["rows"][0]["old"].as_str(), p["rows"][0]["new"].as_str()), (Some(3), Some("12"), Some("24")));
+        // Random draws: the preview and the change give the same numbers for a seed, and the seed is recorded.
+        let p = s.handle("compute_preview", json!({ "target": "noise", "formula": "rnorm(0, 1)", "seed": 7 })).unwrap();
+        let r = s.handle("compute_variable", json!({ "target": "noise", "formula": "rnorm(0, 1)", "seed": 7 })).unwrap();
+        assert_eq!(r["seed"], 7);
+        let made = match &s.project().unwrap().dataset.columns[2] {
+            Column::Numeric(v) => v.clone(),
+            _ => panic!(),
+        };
+        assert_eq!(p["rows"][0]["new"].as_str().unwrap(), prism_engine::model::format_code(made[0].unwrap()));
+        let op = s.project().unwrap().operations.last().unwrap().clone();
+        assert_eq!((op.args["random"]["generator"].as_str(), op.args["random"]["version"].as_u64(), op.args["random"]["seed"].as_u64()), (Some("SplitMix64"), Some(1), Some(7)));
+        // Without a seed one is chosen, recorded, and repeats the draws when the change is made again (a script).
+        let r = s.handle("compute_variable", json!({ "target": "u", "formula": "runif()" })).unwrap();
+        let seed = r["seed"].as_u64().unwrap();
+        assert_eq!(s.project().unwrap().operations.last().unwrap().args["seed"].as_u64(), Some(seed));
+        let first = s.project().unwrap().dataset.columns[3].clone();
+        s.handle("compute_variable", json!({ "target": "u", "formula": "runif()", "seed": seed, "replace": true })).unwrap();
+        assert_eq!(s.project().unwrap().dataset.columns[3], first);
+        let script = rscript::script(s.project().unwrap());
+        assert!(script.contains("drew random numbers (SplitMix64, PrismStatistics random draws version 1, seed 7)"), "{script}");
+    }
+
+    #[test]
+    fn a_frozen_report_keeps_its_results_and_a_live_one_flags_changes() {
+        let mut s = Session::new();
+        s.handle("open_text", json!({ "name": "r.csv", "text": "g,y\n1,3\n1,4\n1,6\n2,5\n2,7\n2,9\n" })).unwrap();
+        s.handle("update_variable", json!({ "name": "g", "measure": "nominal" })).unwrap();
+        let id = s.handle("descriptives", json!({ "variables": ["y"] })).unwrap()[0]["id"].as_u64().unwrap() as u32;
+        let layout = s.handle("report_get", json!({})).unwrap();
+        s.handle("report_set", json!({ "title": layout["title"], "blocks": [layout["blocks"][0], { "kind": "text", "text": "The mean was 5.67." }] })).unwrap();
+        assert_eq!(s.handle("report_get", json!({})).unwrap()["review"], json!(["ok", "ok"]));
+        // The data change: the result is out of date, and the text after it needs checking.
+        s.handle("set_cell", json!({ "row": 0, "name": "y", "value": "30" })).unwrap();
+        assert_eq!(s.handle("report_get", json!({})).unwrap()["review"], json!(["stale", "check_text"]));
+        // An export stops on it, unless labeled incomplete.
+        let checks = s.handle("export_check", json!({ "report": true })).unwrap();
+        assert_eq!(checks["critical"].as_array().unwrap().len(), 1);
+        assert!(s.handle("export", json!({ "format": "html", "report": true })).unwrap_err().contains("incomplete diagnostic report"));
+        let html = s.handle("export", json!({ "format": "html", "report": true, "incomplete": true })).unwrap();
+        let text = String::from_utf8(base64::engine::general_purpose::STANDARD.decode(html["base64"].as_str().unwrap()).unwrap()).unwrap();
+        assert!(text.contains("Incomplete diagnostic report"), "the document says so");
+        // Run again: the report follows the new result, which waits for review; reviewed, all is well.
+        s.handle("rerun", json!({ "id": id })).unwrap();
+        assert_eq!(s.handle("report_get", json!({})).unwrap()["review"], json!(["changed", "check_text"]));
+        let v = s.handle("report_review", json!({})).unwrap();
+        assert_eq!(v["review"], json!(["ok", "ok"]));
+        let now = v["blocks"][0]["id"].as_u64().unwrap() as u32;
+        // Frozen: the report keeps this result even after it is cleared from the output, and can't be edited.
+        s.handle("report_freeze", json!({})).unwrap();
+        s.handle("set_cell", json!({ "row": 1, "name": "y", "value": "40" })).unwrap();
+        s.handle("rerun", json!({ "id": now })).unwrap();
+        s.handle("clear_results", json!({})).unwrap();
+        let v = s.handle("report_get", json!({})).unwrap();
+        assert_eq!((v["blocks"][0]["id"].as_u64(), v["review"][0].as_str()), (Some(u64::from(now)), Some("frozen")));
+        assert!(s.handle("report_set", json!({ "title": "x", "blocks": [] })).unwrap_err().contains("frozen"));
+        let html = s.handle("export", json!({ "format": "html", "report": true })).unwrap();
+        let text = String::from_utf8(base64::engine::general_purpose::STANDARD.decode(html["base64"].as_str().unwrap()).unwrap()).unwrap();
+        assert!(text.contains("This report was frozen on") && text.contains("Descriptive"), "the frozen result is exported");
+        // The project keeps the frozen report; unfrozen, results no longer in the output leave it.
+        let back = project::from_bytes(&project::to_bytes(s.project().unwrap()).unwrap()).unwrap();
+        assert!(back.report.as_ref().unwrap().frozen.is_some());
+        let v = s.handle("report_unfreeze", json!({})).unwrap();
+        assert!(v["frozen"].is_null() && v["blocks"].as_array().unwrap().iter().all(|b| b["kind"] != "result"));
+    }
+
+    #[test]
+    fn markdown_latex_and_slides_export_the_results() {
+        use base64::Engine as _;
+        let mut s = Session::new();
+        s.handle("open_text", json!({ "name": "d.csv", "text": "g,y\n1,3\n1,4\n1,6\n2,5\n2,7\n2,9\n" })).unwrap();
+        s.handle("descriptives", json!({ "variables": ["y"] })).unwrap();
+        s.handle("chart", json!({ "kind": "histogram", "variables": ["y"] })).unwrap();
+        let get = |s: &mut Session, f: &str| {
+            let r = s.handle("export", json!({ "format": f })).unwrap();
+            (r["file_name"].as_str().unwrap().to_string(), base64::engine::general_purpose::STANDARD.decode(r["base64"].as_str().unwrap()).unwrap())
+        };
+        let names = |bytes: &[u8]| {
+            let mut z = zip::ZipArchive::new(std::io::Cursor::new(bytes.to_vec())).unwrap();
+            (0..z.len()).map(|i| z.by_index(i).unwrap().name().unwrap().to_string()).collect::<Vec<_>>()
+        };
+        let (n, md) = get(&mut s, "md");
+        assert!(n.ends_with("(Markdown).zip"), "{n}");
+        let files = names(&md);
+        assert!(files.contains(&"output.md".to_string()) && files.contains(&"figures/figure-1.svg".to_string()), "{files:?}");
+        let (_, tex) = get(&mut s, "tex");
+        let files = names(&tex);
+        assert!(files.contains(&"output.tex".to_string()) && files.contains(&"figures/figure-1.png".to_string()), "{files:?}");
+        let (n, slides) = get(&mut s, "slides");
+        assert!(n.ends_with("slides.html"));
+        assert!(String::from_utf8(slides).unwrap().contains("class=\"slide\""));
+    }
+
+    #[test]
+    fn disclosure_control_suppresses_small_counts_in_every_export() {
+        use base64::Engine as _;
+        let mut s = Session::new();
+        s.handle("open_text", json!({ "name": "d.csv", "text": "g,y
+1,3
+1,4
+1,6
+1,2
+1,8
+1,1
+2,5
+2,7
+3,9
+" })).unwrap();
+        s.handle("update_variable", json!({ "name": "g", "measure": "nominal" })).unwrap();
+        s.handle("frequencies", json!({ "variables": ["g"] })).unwrap();
+        s.handle("chart", json!({ "kind": "scatter", "x": "g", "y": "y" })).unwrap();
+        let text = |s: &mut Session| String::from_utf8(base64::engine::general_purpose::STANDARD.decode(s.handle("export", json!({ "format": "html" })).unwrap()["base64"].as_str().unwrap()).unwrap()).unwrap();
+        let before = text(&mut s);
+        assert!(!before.contains("&lt; 5") && !before.contains("Disclosure control"));
+        // What the export holds: two small counts (2 and 1), and a scatterplot of the cases.
+        let c = s.handle("export_contents", json!({})).unwrap();
+        assert_eq!(c["contents"][0]["contents"]["small_counts"], 2, "{c}");
+        assert_eq!(c["contents"][1]["contents"]["case_charts"].as_array().unwrap().len(), 1);
+        let set = s.handle("disclosure_set", json!({ "min_count": 5, "leave_out_cases": true })).unwrap();
+        assert_eq!(set["contents"][0]["applied"]["suppressed"], 2);
+        let after = text(&mut s);
+        assert!(after.contains("&lt; 5") && after.contains("Disclosure control"), "the document says what was done");
+        assert!(!after.contains("<svg"), "the scatterplot is left out");
+        // A setting, not a data change: the script leaves it out, and it stays with the project.
+        assert!(!crate::script::from_history(&s).unwrap().contains("disclosure"));
+        assert!(s.handle("disclosure_set", json!({ "min_count": 500 })).is_err());
+    }
+
+    #[test]
+    fn export_checks_warn_about_cases_left_out_and_keep_notes() {
+        let mut s = Session::new();
+        s.handle("open_text", json!({ "name": "x.csv", "text": "y,z\n1,1\n2,1\n,1\n4,1\n" })).unwrap();
+        s.handle("descriptives", json!({ "variables": ["y"] })).unwrap();
+        let c = s.handle("export_check", json!({})).unwrap();
+        assert!(c["critical"].as_array().unwrap().is_empty());
+        let w = c["warnings"].as_array().unwrap().iter().find(|w| w["key"].as_str().unwrap().starts_with("excluded:")).cloned().expect("a case left out is a warning");
+        s.handle("export_acknowledge", json!({ "key": w["key"], "note": "Reported in the method section." })).unwrap();
+        let c = s.handle("export_check", json!({})).unwrap();
+        assert!(c["warnings"].as_array().unwrap().iter().any(|x| x["acknowledged"] == "Reported in the method section."));
+        assert!(s.handle("export", json!({ "format": "html" })).is_ok(), "warnings don't stop an export");
+    }
+
+    #[test]
+    fn practice_an_instructor_sets_stays_on_until_their_passphrase() {
+        let mut s = Session::new();
+        s.handle("open_text", json!({ "name": "p.csv", "text": "y\n1\n2\n3\n" })).unwrap();
+        // A student may switch the plain setting either way.
+        s.handle("record_settings", json!({ "hide_generated": true })).unwrap();
+        s.handle("record_settings", json!({ "hide_generated": false })).unwrap();
+        assert!(s.handle("record_settings", json!({ "hide_generated": false, "lock": "owl-42" })).unwrap_err().contains("tick that first"));
+        assert!(s.handle("record_settings", json!({ "hide_generated": true, "lock": "ab" })).unwrap_err().contains("at least 4"));
+        let v = s.handle("record_settings", json!({ "hide_generated": true, "lock": "owl-42" })).unwrap();
+        assert_eq!((v["hide_generated"].as_bool(), v["locked"].as_bool()), (Some(true), Some(true)));
+        // The passphrase isn't kept as written.
+        let saved = String::from_utf8_lossy(&project::to_bytes(s.project().unwrap()).unwrap()).to_string();
+        assert!(!saved.contains("owl-42"));
+        let back = project::from_bytes(&project::to_bytes(s.project().unwrap()).unwrap()).unwrap();
+        assert!(!serde_json::to_string(&back.operations).unwrap().contains("owl-42"));
+        // Now only the passphrase changes it.
+        assert!(s.handle("record_settings", json!({ "hide_generated": false })).unwrap_err().contains("instructor set"));
+        assert!(s.handle("record_settings", json!({ "hide_generated": false, "unlock": "owl" })).unwrap_err().contains("isn't the passphrase"));
+        let v = s.handle("record_settings", json!({ "hide_generated": false, "unlock": "owl-42" })).unwrap();
+        assert_eq!((v["hide_generated"].as_bool(), v["locked"].as_bool()), (Some(false), Some(false)));
+        // A prediction is the student's own entry.
+        let r = s.handle("record_add", json!({ "kind": "prediction", "text": "I expect the scores to rise." })).unwrap();
+        assert!(r["record"]["entries"].as_array().unwrap().iter().any(|e| e["kind"] == "prediction" && e["by"] == "student"));
+    }
+
+    /// A project file as another version might write it: project.json edited, then zipped again.
+    fn rewritten(p: &Project, edit: impl Fn(&mut Value)) -> Vec<u8> {
+        use std::io::{Read, Write};
+        let bytes = project::to_bytes(p).unwrap();
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+        let mut text = String::new();
+        zip.by_name("project.json").unwrap().read_to_string(&mut text).unwrap();
+        let mut v: Value = serde_json::from_str(&text).unwrap();
+        edit(&mut v);
+        let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        out.start_file("project.json", zip::write::SimpleFileOptions::default()).unwrap();
+        out.write_all(serde_json::to_string(&v).unwrap().as_bytes()).unwrap();
+        out.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn a_project_from_a_newer_format_opens_read_only_and_says_what_it_holds() {
+        let dir = std::env::temp_dir().join(format!("prism-newer-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut s = Session::new();
+        s.handle("open_text", json!({ "name": "n.csv", "text": "g,y\n1,3\n2,5\n1,4\n" })).unwrap();
+        s.handle("descriptives", json!({ "variables": ["y"] })).unwrap();
+        let p = s.project().unwrap().clone();
+        let newer = dir.join("newer.pstat");
+        std::fs::write(&newer, rewritten(&p, |v| {
+            v["version"] = json!(2);
+            v["app_version"] = json!("9.1.0");
+            v["colour_scheme"] = json!("dark");
+            v["dataset"]["variables"][0]["provenance"] = json!("survey wave 2");
+        }))
+        .unwrap();
+        // The strict reader still refuses it; opening it in the program reads it, read-only.
+        assert!(project::from_bytes(&std::fs::read(&newer).unwrap()).unwrap_err().to_string().contains("newer project format"));
+        let mut t = Session::new();
+        let r = t.handle("open_project", json!({ "path": newer })).unwrap();
+        assert_eq!(r["state"]["read_only"], "9.1.0");
+        let m = &r["migration"];
+        assert_eq!((m["read_only"].as_bool(), m["saved_by"].as_str()), (Some(true), Some("9.1.0")));
+        let unknown: Vec<&str> = m["unknown"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+        assert!(unknown.contains(&"colour_scheme") && unknown.contains(&"dataset.variables[].provenance"), "{unknown:?}");
+        assert_eq!(r["results"].as_array().unwrap().len(), 1, "results are kept");
+        // Analyses and exports work; saving doesn't, and the file stays as it was.
+        t.handle("frequencies", json!({ "variables": ["g"] })).unwrap();
+        assert!(t.handle("save_project", json!({})).unwrap_err().contains("read-only"));
+        assert!(t.handle("save_project", json!({ "path": dir.join("copy.pstat") })).unwrap_err().contains("read-only"));
+        assert!(project::from_bytes(&std::fs::read(&newer).unwrap()).is_err());
+        // Opening other data ends read-only.
+        t.handle("open_text", json!({ "name": "x.csv", "text": "a\n1\n" })).unwrap();
+        assert_eq!(t.state()["read_only"], Value::Null);
+        // An older version's project opens as usual, with a note about the backup; this version's, with none.
+        let older = dir.join("older.pstat");
+        std::fs::write(&older, rewritten(&p, |v| v["app_version"] = json!("0.1.0"))).unwrap();
+        let r = t.handle("open_project", json!({ "path": older })).unwrap();
+        assert_eq!(r["state"]["read_only"], Value::Null);
+        assert!(r["migration"]["notes"].as_array().unwrap().iter().any(|n| n.as_str().unwrap().contains("backup")), "{}", r["migration"]);
+        let same = dir.join("same.pstat");
+        std::fs::write(&same, project::to_bytes(&p).unwrap()).unwrap();
+        assert!(t.handle("open_project", json!({ "path": same })).unwrap().get("migration").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn temporary_files_a_stopped_save_left_are_cleared_but_not_a_save_in_progress() {
+        let dir = std::env::temp_dir().join(format!("prism-leftover-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut s = Session::new();
+        s.handle("open_text", json!({ "name": "l.csv", "text": "a\n1\n" })).unwrap();
+        let path = dir.join("study.pstat");
+        s.handle("save_project", json!({ "path": path })).unwrap();
+        let old = dir.join("study.pstat.4242-0.saving");
+        let new = dir.join("study.pstat.4243-1.saving");
+        let other = dir.join("other.pstat.4242-0.saving");
+        for f in [&old, &new, &other] {
+            std::fs::write(f, b"half").unwrap();
+        }
+        let two_hours_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(7200);
+        for f in [&old, &other] {
+            std::fs::File::options().write(true).open(f).unwrap().set_modified(two_hours_ago).unwrap();
+        }
+        let st = s.handle("storage", json!({})).unwrap();
+        assert_eq!(st["leftovers"]["files"], 1, "{st}");
+        assert!(st["backup"].is_null(), "no backup before a second save");
+        s.handle("open_project", json!({ "path": path })).unwrap();
+        assert!(!old.exists(), "opening clears the old one");
+        assert!(new.exists() && other.exists(), "a recent one, and another project's, stay");
+        s.handle("save_project", json!({})).unwrap();
+        assert!(s.handle("storage", json!({})).unwrap()["backup"]["file"] == "study.backup.pstat");
+        assert!(s.handle("clear_storage", json!({ "what": "everything" })).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn imputed_datasets_are_kept_and_pooled_analyses_run_and_export_to_r() {
+        let mut s = Session::new();
+        s.handle("open_text", json!({ "name": "m.csv", "text": "y,g,x\n3,1,1\n4,1,2\n,1,2\n6,2,3\n5,,3\n7,2,4\n,2,4\n9,3,5\n8,3,\n6,3,4\n4,1,2\n7,2,3\n" })).unwrap();
+        let r = s.handle("mi_analysis", json!({ "analysis": "anova", "outcome": "y", "group": "g", "imputations": 5, "seed": 3 })).unwrap();
+        let fields = &r[0]["bundle"]["fields"];
+        assert!(fields["d1.f"].as_f64().is_some_and(|f| f > 0.0), "{fields}");
+        assert!(r[0]["paragraph"].as_str().unwrap().contains("D1") || r[0]["paragraph"].as_str().unwrap().contains("pooled test"), "{}", r[0]["paragraph"]);
+        let script = rscript::script(s.project().unwrap());
+        assert!(script.contains("mice::D1(with(imp, lm(") && script.contains("method = \"pmm\""), "{script}");
+        // Kept as data: imp 0 and 5 imputations of the 12 cases.
+        let k = s.handle("impute_missing", json!({ "variables": ["y", "g", "x"], "imputations": 5, "seed": 3 })).unwrap();
+        assert_eq!((k["dataset"]["rows"].as_u64(), k["seed"].as_u64()), (Some(72), Some(3)));
+        let ds = &s.project().unwrap().dataset;
+        assert_eq!(ds.variables.iter().map(|v| v.name.as_str()).collect::<Vec<_>>(), ["imp", "id", "y", "g", "x"]);
+        assert_eq!(s.handle("record_get", json!({})).unwrap()["entries"][0]["text"].as_str().unwrap().contains("Imputed missing values"), true);
+        assert!(rscript::script(s.project().unwrap()).contains("mice::as.mids"));
+        assert!(s.handle("impute_missing", json!({ "variables": ["y"] })).unwrap_err().contains("at least two"));
+    }
+    /// A frozen report's chart pictures are cleaned when a project is opened, as the results' are (security recheck
+    /// P-L3): its exports write them out as they are.
+    #[test]
+    fn a_frozen_reports_pictures_are_cleaned_on_open() {
+        let mut s = Session::new();
+        s.handle("open_text", json!({ "name": "d.csv", "text": "x\n1\n2\n3\n4\n" })).unwrap();
+        s.handle("chart", json!({ "kind": "histogram", "variables": ["x"] })).unwrap();
+        s.handle("report_freeze", json!({})).unwrap();
+        let p = s.project.as_mut().unwrap();
+        let frozen = &mut p.report.as_mut().unwrap().frozen.as_mut().unwrap().results;
+        let svg = &mut frozen[0].bundle.charts[0].svg;
+        *svg = svg.replacen("<svg", "<svg><script>alert(1)</script><meta http-equiv=\"refresh\" content=\"0\"/>", 1);
+        let bytes = project::to_bytes(p).unwrap();
+        let (opened, _) = project::from_bytes_any(&bytes).unwrap();
+        for r in &opened.report.unwrap().frozen.unwrap().results {
+            for c in &r.bundle.charts {
+                assert!(!c.svg.contains("<script") && !c.svg.contains("<meta"), "{}", c.svg);
+            }
+        }
     }
 }

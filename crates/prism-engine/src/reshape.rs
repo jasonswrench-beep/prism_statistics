@@ -218,8 +218,8 @@ pub struct MergeReport {
     pub renamed: Vec<(String, String)>,
 }
 
-/// Joins `other`'s variables on the keys.
-pub fn merge(ds: &mut Dataset, other: &Dataset, keys: &[String], join: Join) -> Result<MergeReport> {
+/// The key columns in each file, checked: in both, and holding the same kind of values.
+fn merge_keys(ds: &Dataset, other: &Dataset, keys: &[String]) -> Result<Vec<(usize, usize)>> {
     if keys.is_empty() {
         return invalid("Choose the key variable(s) that identify matching cases in both files.");
     }
@@ -237,6 +237,136 @@ pub fn merge(ds: &mut Dataset, other: &Dataset, keys: &[String], join: Join) -> 
         }
         ki.push((a, b));
     }
+    Ok(ki)
+}
+
+/// What a merge would do, before it is done (INT-01 to INT-03): how many cases match, and which IDs are without a
+/// match or repeat in each file. Up to `SHOWN` IDs of each kind are listed, with the counts of all.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct MergePreview {
+    pub rows_here: usize,
+    pub rows_other: usize,
+    /// Cases here whose key has a match there.
+    pub matched: usize,
+    pub unmatched_here: IdList,
+    pub unmatched_other: IdList,
+    /// Key values that repeat, with how many times.
+    pub duplicates_here: Vec<(String, usize)>,
+    pub duplicates_here_total: usize,
+    pub duplicates_other: Vec<(String, usize)>,
+    pub duplicates_other_total: usize,
+    /// Cases with an empty key, which can't match.
+    pub missing_key_here: usize,
+    pub missing_key_other: usize,
+    /// Repeats in both files: the merge would be many-to-many and is refused.
+    pub many_to_many: bool,
+    /// The cases the merged data would have, for each kind of join.
+    pub rows_left: usize,
+    pub rows_inner: usize,
+    pub rows_all: usize,
+    /// The other file's variables that would be added, and those renamed because the name is taken here.
+    pub added: Vec<String>,
+    pub renamed: Vec<(String, String)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct IdList {
+    pub count: usize,
+    pub ids: Vec<String>,
+}
+
+pub const SHOWN: usize = 25;
+
+fn shown(c: &Cell) -> String {
+    match c {
+        Cell::Num(v) => crate::apa::plain(*v),
+        Cell::Text(t) => t.clone(),
+        Cell::Missing => String::new(),
+    }
+}
+
+pub fn merge_preview(ds: &Dataset, other: &Dataset, keys: &[String]) -> Result<MergePreview> {
+    let ki = merge_keys(ds, other, keys)?;
+    // Each case's key (None when a part is empty) and the words that show it.
+    let key_of = |d: &Dataset, side: usize, i: usize| -> Option<(String, String)> {
+        let mut k = String::new();
+        let mut words = Vec::new();
+        for &(a, b) in &ki {
+            let c = cell(&d.columns[if side == 0 { a } else { b }], i);
+            if c == Cell::Missing {
+                return None;
+            }
+            k.push_str(&c.key());
+            k.push('\u{1f}');
+            words.push(shown(&c));
+        }
+        Some((k, words.join(", ")))
+    };
+    let tally = |d: &Dataset, side: usize| {
+        let mut order: Vec<String> = Vec::new();
+        let mut seen: HashMap<String, (String, usize)> = HashMap::new();
+        let mut missing = 0;
+        for i in 0..d.n_rows() {
+            match key_of(d, side, i) {
+                Some((k, w)) => {
+                    let e = seen.entry(k.clone()).or_insert_with(|| {
+                        order.push(k.clone());
+                        (w, 0)
+                    });
+                    e.1 += 1;
+                }
+                None => missing += 1,
+            }
+        }
+        (order, seen, missing)
+    };
+    let (order0, here, missing0) = tally(ds, 0);
+    let (order1, there, missing1) = tally(other, 1);
+    let dup = |order: &[String], m: &HashMap<String, (String, usize)>| -> (Vec<(String, usize)>, usize) {
+        let all: Vec<(String, usize)> = order.iter().filter_map(|k| m.get(k).filter(|e| e.1 > 1).map(|e| (e.0.clone(), e.1))).collect();
+        let n = all.len();
+        (all.into_iter().take(SHOWN).collect(), n)
+    };
+    let (duplicates_here, duplicates_here_total) = dup(&order0, &here);
+    let (duplicates_other, duplicates_other_total) = dup(&order1, &there);
+    let many_to_many = order0.iter().any(|k| here[k].1 > 1 && there.get(k).is_some_and(|e| e.1 > 1));
+    let unmatched = |order: &[String], m: &HashMap<String, (String, usize)>, o: &HashMap<String, (String, usize)>, missing: usize| {
+        let keys: Vec<&String> = order.iter().filter(|k| !o.contains_key(*k)).collect();
+        IdList { count: keys.iter().map(|k| m[*k].1).sum::<usize>() + missing, ids: keys.iter().take(SHOWN).map(|k| m[*k].0.clone()).collect() }
+    };
+    let unmatched_here = unmatched(&order0, &here, &there, missing0);
+    let unmatched_other = unmatched(&order1, &there, &here, missing1);
+    // Rows after the join: a case here gives one row per match there (one when it has none, for a left join).
+    let (mut rows_inner, mut matched) = (0, 0);
+    for k in &order0 {
+        if let Some(t) = there.get(k) {
+            rows_inner += here[k].1 * t.1;
+            matched += here[k].1;
+        }
+    }
+    let rows_left = rows_inner + unmatched_here.count;
+    let rows_all = rows_left + unmatched_other.count;
+    let key_cols: Vec<usize> = ki.iter().map(|k| k.1).collect();
+    let mut added = Vec::new();
+    let mut renamed = Vec::new();
+    for (j, v) in other.variables.iter().enumerate() {
+        if key_cols.contains(&j) {
+            continue;
+        }
+        // As the merge names them: the first free name of name, name_2, name_3, ...
+        let taken = |n: &str| ds.find(n).is_some() || added.iter().any(|a: &String| a.eq_ignore_ascii_case(n));
+        let name = if taken(&v.name) { (2..).map(|k| format!("{}_{k}", v.name)).find(|n| !taken(n)).expect("some name is free") } else { v.name.clone() };
+        if name != v.name {
+            renamed.push((v.name.clone(), name.clone()));
+        }
+        added.push(name);
+    }
+    Ok(MergePreview { rows_here: ds.n_rows(), rows_other: other.n_rows(), matched, unmatched_here, unmatched_other, duplicates_here, duplicates_here_total, duplicates_other, duplicates_other_total, missing_key_here: missing0, missing_key_other: missing1, many_to_many, rows_left, rows_inner, rows_all, added, renamed })
+}
+
+/// Joins `other`'s variables on the keys.
+pub fn merge(ds: &mut Dataset, other: &Dataset, keys: &[String], join: Join) -> Result<MergeReport> {
+    let ki = merge_keys(ds, other, keys)?;
     let key_of = |d: &Dataset, side: usize, i: usize| -> Option<String> {
         let mut s = String::new();
         for &(a, b) in &ki {

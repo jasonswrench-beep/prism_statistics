@@ -74,10 +74,8 @@ Mac builds are deferred: every tool gets one later, together, so don't run the M
   TESTING-TODO.md (the newest are under "Converting files, the process record and the switching guides").
 - **The glib Dependabot alert:** it comes only through the Linux GTK stack Tauri pins. There's no Linux build and our
   code never calls the affected function, so it should be dismissed as tolerable risk on GitHub.
-- **Product names to reword:**
-  - the AI assistant's and the online spreadsheet's names in the development spreadsheet
-  - the word processor's name in menus and help (".docx" alone would do)
-  - the search company's name in comments in `google.rs`
+- **Product names:** reworded 2026-11-30 (the development spreadsheet, menus and help, `shared_sheet.rs`); the
+  interface, help and document tests ban them, and scripts that still say `open_google_sheet` keep working.
 
 ## 5. Known limits (not bugs)
 

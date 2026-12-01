@@ -44,7 +44,7 @@ export function AiSettingsDialog({ onClose, onChange }: { onClose: () => void; o
     }
   };
   return (
-    <Modal title="AI writing" onClose={onClose} width={620} footer={<button type="button" className="btn primary" onClick={onClose}>Done</button>}>
+    <Modal title="AI writing (experimental)" onClose={onClose} width={620} footer={<button type="button" className="btn primary" onClick={onClose}>Done</button>}>
       <p style={{ marginTop: 0 }}>
         PrismStatistics can draft a results paragraph with a small AI model that runs <b>on this computer</b>. Nothing is sent anywhere. The model never writes a number: every number is filled in from the checked result, and each draft is checked for wrong directions, misused significance language and causal claims. You review every draft before it can go into an export.
       </p>

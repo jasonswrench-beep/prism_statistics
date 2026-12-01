@@ -107,10 +107,41 @@ fn yes() -> bool {
 }
 
 /// The Report Builder's layout: a title and the blocks in order.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Report {
     pub title: String,
     pub blocks: Vec<ReportBlock>,
+    /// A frozen report (OUT-03): the results as they were when it was frozen, which it keeps whatever happens to them
+    /// later. None for a live report.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frozen: Option<Frozen>,
+    /// A live report: each result's numbers as last reviewed (result id, fingerprint), so a result that changes is
+    /// flagged with the writer's text about it until it is reviewed again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reviewed: Vec<(u32, u64)>,
+    /// Export checks the writer acknowledged, with their notes (check key, note).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub acknowledged: Vec<(String, String)>,
+}
+
+/// What a frozen report keeps: when, by which version, and its results exactly as they were.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Frozen {
+    pub at: String,
+    pub app_version: String,
+    pub results: Vec<StoredResult>,
+}
+
+/// A result's numbers as a fingerprint that stays the same across versions of the program: FNV-1a over its tables,
+/// cases, status and paragraph, so a result run again with other numbers (or made from other data) gets another.
+pub fn fingerprint(r: &StoredResult) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let text = serde_json::to_vec(&(&r.bundle.tables, &r.bundle.cases, &r.bundle.status, &r.paragraph)).unwrap_or_default();
+    for b in text {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -268,8 +299,100 @@ pub fn to_bytes(project: &Project) -> Result<Vec<u8>> {
     Ok(zip.finish().map_err(zip_error)?.into_inner())
 }
 
-/// Reads a project from bytes, refusing anything that isn't a project this version can open.
+/// Role, units and notes are optional members of a variable that PSTAT-1 doesn't name yet (CORE-REQUESTS R8), so a
+/// program that drops members it doesn't know could lose them. Each change is also in the operation record
+/// (`update_variable`, `add_variable`), so a variable missing all three takes back the last ones recorded for it.
+fn restore_variable_notes(project: &mut Project) {
+    for v in project.dataset.variables.iter_mut() {
+        if v.role.is_some() || !v.units.is_empty() || !v.notes.is_empty() {
+            continue;
+        }
+        for op in project.operations.iter().filter(|o| matches!(o.command.as_str(), "update_variable" | "add_variable") && o.args["name"].as_str() == Some(v.name.as_str())) {
+            if let Some(r) = op.args.get("role") {
+                v.role = r.as_str().and_then(crate::model::Role::from_word);
+            }
+            if let Some(u) = op.args.get("units").and_then(Value::as_str) {
+                v.units = u.to_string();
+            }
+            if let Some(n) = op.args.get("notes").and_then(Value::as_str) {
+                v.notes = n.to_string();
+            }
+        }
+    }
+}
+
+/// Reads a project from bytes, refusing anything that isn't a project this version can open (a newer format too).
 pub fn from_bytes(bytes: &[u8]) -> Result<Project> {
+    let (p, opened) = from_bytes_any(bytes)?;
+    if opened.newer_format {
+        return Err(Error::Invalid(newer_message(Some(&opened.saved_by))));
+    }
+    Ok(p)
+}
+
+/// What opening a project found about where it came from (ARCH-04): the version that saved it, whether its format is
+/// newer than this version's (then it can only be read), and the members this version doesn't know, which saving here
+/// would leave out.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct Opened {
+    pub saved_by: String,
+    pub newer_format: bool,
+    pub unknown: Vec<String>,
+}
+
+/// The members of `raw` that `known` (the same object as this version reads and writes it) doesn't have, as paths:
+/// "dataset.variables[].colour". Only the structure is compared, never the data.
+fn unknown_members(raw: &Value, known: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    // A member holding nothing (null, false, 0, "", [] or {}) loses nothing when it goes, and older writers include
+    // some this version leaves out when empty, so those aren't counted.
+    let empty = |v: &Value| match v {
+        Value::Null => true,
+        Value::Bool(b) => !b,
+        Value::Number(n) => n.as_f64() == Some(0.0),
+        Value::String(s) => s.is_empty(),
+        Value::Array(a) => a.is_empty(),
+        Value::Object(o) => o.is_empty(),
+    };
+    let keys = |v: &Value| v.as_object().map(|o| o.iter().filter(|(_, x)| !empty(x)).map(|(k, _)| k.clone()).collect::<Vec<_>>()).unwrap_or_default();
+    let all = |v: &Value| v.as_object().map(|o| o.keys().cloned().collect::<Vec<_>>()).unwrap_or_default();
+    let mut diff = |path: &str, r: &Value, k: &Value| {
+        let have = all(k);
+        for key in keys(r) {
+            let p = if path.is_empty() { key.clone() } else { format!("{path}.{key}") };
+            if !have.contains(&key) && !out.contains(&p) {
+                out.push(p);
+            }
+        }
+    };
+    diff("", raw, known);
+    for part in ["dataset", "source", "report", "data_settings"] {
+        diff(part, &raw[part], &known[part]);
+    }
+    if let Some(s) = raw["source"].get("report") {
+        diff("source.report", s, &known["source"]["report"]);
+    }
+    // Arrays of objects: each element's members against the element this version wrote back.
+    let each = |path: &str, r: &Value, k: &Value, out: &mut Vec<String>| {
+        for (x, y) in r.as_array().into_iter().flatten().zip(k.as_array().into_iter().flatten()).take(5000) {
+            for key in keys(x) {
+                let p = format!("{path}[].{key}");
+                if !all(y).contains(&key) && !out.contains(&p) {
+                    out.push(p);
+                }
+            }
+        }
+    };
+    each("dataset.variables", &raw["dataset"]["variables"], &known["dataset"]["variables"], &mut out);
+    each("operations", &raw["operations"], &known["operations"], &mut out);
+    each("results", &raw["results"], &known["results"], &mut out);
+    let bundles = |v: &Value| Value::Array(v.as_array().into_iter().flatten().map(|r| r["bundle"].clone()).collect());
+    each("results[].bundle", &bundles(&raw["results"]), &bundles(&known["results"]), &mut out);
+    out
+}
+
+/// Reads a project, a newer format too when it can be read: [`Opened`] says so, and the caller opens it read-only.
+pub fn from_bytes_any(bytes: &[u8]) -> Result<(Project, Opened)> {
     let not_project = || Error::Invalid("This file isn't a PrismStatistics project, or it is damaged.".into());
     let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|_| not_project())?;
     let entry = zip.by_name(ENTRY).map_err(|_| not_project())?;
@@ -279,10 +402,22 @@ pub fn from_bytes(bytes: &[u8]) -> Result<Project> {
         return Err(not_project());
     }
     let version = head.get("version").and_then(Value::as_u64).unwrap_or(0);
-    if version > VERSION as u64 {
-        return Err(Error::Invalid(newer_message(head.get("app_version").and_then(Value::as_str))));
-    }
-    let mut project: Project = serde_json::from_value(head).map_err(|e| Error::Invalid(format!("The project is damaged and could not be read: {e}")))?;
+    let newer_format = version > VERSION as u64;
+    let saved_by = head.get("app_version").and_then(Value::as_str).unwrap_or_default().to_string();
+    // A newer format is read as far as this version understands it; anything it can't read refuses it as before.
+    let raw_head = (head.as_object().map_or(0, |o| o.len()) > 0).then(|| {
+        let mut h = head.clone();
+        // The data themselves aren't needed to compare members, and can be large.
+        if let Some(d) = h.get_mut("dataset").and_then(Value::as_object_mut) {
+            d.remove("columns");
+        }
+        h
+    });
+    let mut project: Project = match serde_json::from_value(head) {
+        Ok(p) => p,
+        Err(_) if newer_format => return Err(Error::Invalid(newer_message(Some(&saved_by)))),
+        Err(e) => return Err(Error::Invalid(format!("The project is damaged and could not be read: {e}"))),
+    };
     // A profile's part is kept as it is, to be written back when the project is saved. One that can't be read is
     // left out (the data are still the file's).
     if let Some(name) = project.profile.as_deref().and_then(part_for) {
@@ -292,10 +427,25 @@ pub fn from_bytes(bytes: &[u8]) -> Result<Project> {
             }
         }
     }
+    restore_variable_notes(&mut project);
+    let unknown = match &raw_head {
+        Some(raw) => {
+            // The project as this version writes it, without its data (only the members are compared).
+            let data = std::mem::replace(&mut project.dataset, crate::model::Dataset::new(""));
+            let mut known = serde_json::to_value(&project).unwrap_or(Value::Null);
+            known["dataset"] = serde_json::json!({ "name": data.name, "variables": data.variables, "next_id": data.next_id() });
+            project.dataset = data;
+            unknown_members(raw, &known)
+        }
+        None => Vec::new(),
+    };
+    let opened = Opened { saved_by, newer_format, unknown };
     // A hand-edited project could hold a dataset that doesn't add up; check it before anything uses it.
     project.dataset.check().map_err(|e| Error::Invalid(format!("The project is damaged and could not be read: {e}")))?;
     // Stored chart pictures are rebuilt from the parts the engine's own charts use; one that can't be is left out.
-    for r in &mut project.results {
+    // So are a frozen report's copies, which its exports write out as they are.
+    let frozen = project.report.as_mut().and_then(|r| r.frozen.as_mut()).map(|f| f.results.iter_mut()).into_iter().flatten();
+    for r in project.results.iter_mut().chain(frozen) {
         r.bundle.charts.retain_mut(|c| match crate::svg_clean::clean(&c.svg) {
             Some(svg) => {
                 c.svg = svg;
@@ -304,7 +454,7 @@ pub fn from_bytes(bytes: &[u8]) -> Result<Project> {
             None => false,
         });
     }
-    Ok(project)
+    Ok((project, opened))
 }
 
 /// The refusal for a file in a newer format. PrismStatistics writes its bare version ("0.2.0"); another program writes
@@ -322,6 +472,7 @@ fn newer_message(app_version: Option<&str>) -> String {
 /// The version it replaces is kept beside it as `<name>.backup.pstat` (see [`backup_path`]), so a save made by mistake
 /// can be undone by opening the backup. A crash at any moment leaves either the old file or the new one, never half of one.
 pub fn save(path: &Path, project: &Project) -> Result<()> {
+    clear_leftovers(path);
     let bytes = to_bytes(project)?;
     // Check what will be written before replacing anything.
     from_bytes(&bytes)?;
@@ -372,7 +523,39 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
 }
 
 pub fn load(path: &Path) -> Result<Project> {
+    clear_leftovers(path);
     from_bytes(&std::fs::read(path)?)
+}
+
+/// [`load`], a newer format too (read-only; see [`from_bytes_any`]).
+pub fn load_any(path: &Path) -> Result<(Project, Opened)> {
+    clear_leftovers(path);
+    from_bytes_any(&std::fs::read(path)?)
+}
+
+/// The temporary files a save left beside `path` when it was stopped part-way (a crash, a power cut): those of this
+/// project's name ending `.saving`, older than an hour, so a save running now in another window is never touched.
+pub fn leftovers(path: &Path) -> Vec<PathBuf> {
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name().and_then(|n| n.to_str())) else { return Vec::new() };
+    let hour = std::time::Duration::from_secs(3600);
+    let Ok(entries) = std::fs::read_dir(if dir.as_os_str().is_empty() { Path::new(".") } else { dir }) else { return Vec::new() };
+    entries
+        .filter_map(|e| e.ok())
+        .filter(|e| {
+            let n = e.file_name();
+            let n = n.to_string_lossy();
+            // `<name>.<pid>-<n>.saving`, and the older `<name>.saving`.
+            let rest = n.strip_prefix(name).and_then(|r| r.strip_suffix(".saving"));
+            let shaped = rest.is_some_and(|r| r.is_empty() || (r.starts_with('.') && r[1..].split('-').count() == 2 && r[1..].chars().all(|c| c.is_ascii_digit() || c == '-')));
+            shaped && e.metadata().ok().and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok()).is_some_and(|age| age > hour)
+        })
+        .map(|e| e.path())
+        .collect()
+}
+
+/// Removes [`leftovers`]; returns how many went.
+pub fn clear_leftovers(path: &Path) -> usize {
+    leftovers(path).into_iter().filter(|p| std::fs::remove_file(p).is_ok()).count()
 }
 
 /// A temporary name beside `path` that no other save uses: two windows (or a window's save and its recovery copy)

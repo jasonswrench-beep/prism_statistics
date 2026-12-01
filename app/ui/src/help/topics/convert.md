@@ -8,7 +8,7 @@ Converts data files and projects from one format to another without opening them
 - For the data you have open, **File › Export** writes the same formats.
 
 ## How to run it
-Choose **File › Convert Files**. Use **Add files** to choose one or more files (in a browser, type their paths, one to a line). Choose what to **Convert to**. Each new file is written beside its original under the same name with the new extension, unless you choose a **Folder for the new files**. A file that already exists is left alone unless you tick **Replace files that already exist**. Choose **Convert**.
+Choose **File › Convert Files**. Use **Add files** to choose one or more files (in a browser, type their paths, one to a line). Choose what to **Convert to**. Each new file is written beside its original under the same name with the new extension, unless you choose a **Folder for the new files**. A file that already exists is left alone unless you tick **Replace files that already exist**. Choose **Convert**. The original is never replaced, even when the new name differs from it only in capitals (DATA.SAV to DATA.sav).
 
 From the command line: `prism convert first.sav second.dta --to pstat --out D:\Projects` (`--replace` to replace files that exist).
 
@@ -24,6 +24,8 @@ From the command line: `prism convert first.sav second.dta --to pstat --out D:\P
 After each conversion the dialog lists what the new file didn't keep, file by file.
 
 A .sas7bdat file can be read but not written: its layout isn't published, and a file written from a guess at it could be misread without warning. For a program that works with .sas7bdat files, convert to .xlsx or .csv.
+
+A .csv or tab-separated file holds the values exactly as they are, including text that starts with =, +, - or @. A spreadsheet program may treat such a cell as a formula when it opens the file, so if a file came from someone else, open it in a spreadsheet with care, or convert to .xlsx, whose cells are written as plain text and values.
 
 ## Checked against
 The .dta and workbook files are read by R (haven and readxl) and compared, variable by variable, with R's reading of the original .sav files: values, value labels and labels. So are files of awkward data: no cases, empty columns, names a format can't take, text at and past the .dta limits, and extreme numbers and dates.

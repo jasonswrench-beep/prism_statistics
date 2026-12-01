@@ -1,5 +1,127 @@
 # Changelog
 
+## Unreleased
+
+### Statistics
+
+- **Analysis with Multiple Imputation** (Analyze › Missing Values) pools more than linear regression: means, the independent-samples t test, one-way ANOVA (each group's mean, and the test of all groups by the D1 statistic with Reiter's degrees of freedom) and binary logistic regression with odds ratios. Imputation is by chained equations with predictive mean matching by default (mice's "pmm"), so 0/1 outcomes and group codes stay valid; Bayesian linear-regression draws are an option. Every pooled number matches mice::pool and mice::D1 on the same completed datasets.
+- **Analysis plans:** the Script screen records its analyses as the plan; later results are labeled planned, amended or exploratory on the Output and Record screens and in exports. An amended plan keeps the first and records why.
+- **Testing families:** **Family…** on a result groups its tests with other results' into a family whose p values are adjusted together (Holm, Bonferroni, Hochberg or Benjamini-Hochberg, as R's p.adjust); the adjusted p values show under each result and in exports, and follow results run again.
+- **Sensitivity analyses:** **Sensitivity…** on a result runs what its checks suggest instead (a rank test, trimmed means, Welch's test, HC3 robust standard errors) as its own analysis, placed right after the original and marked as its sensitivity analysis.
+- **Survey designs sampled without replacement:** Survey Estimates and Survey Regression take a **finite population correction** (each stratum's population size in PSUs, or the sampling fraction), which multiplies each stratum's variance by 1 − f, as R's svydesign does with fpc. Checked against the survey package on stratified and one-stage cluster samples.
+- **Generalized Linear Model** (Analyze › Regression): a family (Gaussian, binomial, Poisson, gamma, inverse Gaussian) and a link (identity, log, logit, probit, complementary log-log, inverse, 1/μ², square root), with an optional offset. Dispersion, deviance tests and AIC as R's glm reports them, which it matches on ten family and link combinations.
+- **Generalized Linear Mixed Model** (Analyze › Mixed Models): mixed logistic and mixed Poisson regression with a random intercept for one grouping variable, by maximum likelihood with the Laplace approximation or adaptive quadrature, as lme4::glmer, which it matches. Odds or rate ratios within groups, the groups' SD, the latent-scale intraclass correlation and a test of the random intercept.
+- **Custom Tables** nest up to six row variables, each within the one before, and take **layer** variables: the tables again for each layer category (or combination), checked against R's table and tapply on each layer's cases.
+- **Training and test cases** for Decision Tree, Random Forest, Gradient Boosting and Penalized Regression: hold out a random share (seeded) or the cases a variable marks; the model is fitted and cross-validated on the rest and scored on the test cases (RMSE, MAE and R², or accuracy by class), matching R's predict on the same split.
+- **Propensity Scores** (Analyze › Causal Effects): inverse probability weighting (ATE or ATT) or 1:1 nearest-neighbor matching with an optional caliper, covariate balance before and after as standardized mean differences, overlap, and the effect on an outcome with a robust or pair-clustered standard error.
+- **Instrumental Variables (2SLS)** (Analyze › Causal Effects): two-stage least squares for endogenous predictors, with the weak-instrument F, Wu-Hausman and Sargan tests as R's ivreg reports them.
+- **Firth Logistic (penalized)** (Analyze › Regression): logistic regression by Firth's penalized likelihood, as R's logistf, with penalized likelihood-ratio tests and profile intervals; finite estimates where Binary Logistic stops at separation, which now points to it.
+- **Competing Risks** (Analyze › Survival): cumulative incidence of an event and its competing events by the Aalen-Johansen estimator, overall or by group, and Fine-Gray regression of the subdistribution hazard with robust standard errors, matching R's survival package (survfit, finegray and coxph).
+- **Impute Missing Values** keeps the completed datasets: they open as data, one under another as mice::complete(action = "long", include = TRUE) lays them out, with the variables, method and seed in the record.
+
+### R and extensions
+
+- **Tools › Run R Code:** your own R code run by the R on this computer on a copy of the data, in a temporary folder with R's --vanilla, stopped after two minutes; what it prints and the tables it hands to prism_table() come back as a result marked "computed outside PrismStatistics", with the R version. The code is recorded (Run again, the R export), and R code is never run by itself: not on opening a project, not to check whether results are out of date, not by Check the numbers.
+- **Tools › Extensions:** analyses packaged as a dialog and an R code template (a .prismext file), run through the same bridge. A built-in catalog of reviewed extensions, pinned by SHA-256, marks which are reviewed; any other is marked not reviewed, in the list and in its results. Two reviewed base-R extensions come with it (Shapiro-Wilk, Bartlett).
+
+### Fixes
+
+- A .dta file's value label on an extended missing code (.a to .z) no longer arrives as a label on a large number; it is left out, as the cells it named arrive empty.
+
+### Wording
+
+- Menus, help and documents name file formats, not the programs that make them: **File › Export › Document (.docx)** and **Export as .docx**; **shared spreadsheet links** for online sheets; the help's note on encrypted storage names no products. The interface, help and document tests now refuse those names. Scripts that open a sheet link with the old command name still run.
+
+### Security
+
+- Run again on a result made by R code shows the code and asks before running it, since a project someone sent could hold R code under any title. The AI assistant can't run R code again at all, and its Run again tool is no longer marked read-only.
+- A frozen report's chart pictures are cleaned when a project is opened, as the other results' are.
+- **Convert Files:** converting a file to its own format in its own folder could replace the original when the new name differed only in capitals (DATA.SAV to DATA.sav, one file on Windows) and *Replace files that already exist* was ticked. The original is now recognised however its name is written, and never replaced.
+- **R script export:** a chart is written from the settings stored with its result, and those settings now pass the same check as an analysis's own; a chart whose stored settings hold anything else is left out with a comment. Nothing could get out before (every value was quoted); this is a second line of defence.
+- The cookie library is updated (0.18.3) for a published advisory.
+
+### Charts
+
+- **Linked selection:** drag a rectangle over a scatterplot (or type its ranges) to select cases, and see them in orange in every other chart of the output that can show them (scatterplots, histograms and bar charts of counts), with a 0/1 variable one click away.
+- **Chart Builder appearance:** category order, greys or a color-blind-safe palette or your own colors, a color for each category with a legend at the right or the bottom, serif, sans serif or monospaced text from 9 to 20 px, the chart's width, dashed reference lines with labels, and notes placed on the plot. Each annotation and the legend are written into the chart's description for screen readers. Charts look as before unless these are set.
+
+### Workspace
+
+- **Find a procedure** (Ctrl+K, at the right of the toolbar, and **Analyze › Find a Procedure…**) takes familiar names and aliases: "t test", "ttest", "independent samples" and "compare two means" all lead to the independent-samples t test, "lasso" to penalized regression, "chi square" to Crosstabs. Each match names where it is in the menus and opens the same dialog the menu opens.
+- **File › New Dataset** (Ctrl+N) starts with no variables and no cases. **Add variable…**, in Data View and Variable View, adds a numeric or text variable, and a row marked + after the last case takes new cases: type a value and press Enter, and the next cell is ready. Typing on a cell starts editing it, and F2 does too. Cases and variables added this way are recorded and can be undone, and the R script enters the same data again.
+- **File › New Dataset from Clipboard…** opens cells copied from a spreadsheet as a new dataset, through the import preview.
+- The welcome screen has a **New dataset** tile and **Show this screen when PrismStatistics starts**; cleared, the program opens on Data View (Tools › Settings turns it back on). With no data open, Data View offers Open data, New dataset, Open project and Example data.
+
+### Reproduction
+
+- **File › Export › Markdown, LaTeX and Presentation:** Markdown with pipe tables and SVG figures, and LaTeX with booktabs tables and PNG figures, each zipped with its figures; and a deck of full-window HTML slides, a slide for each result and table, printable one to a page. All take the Report Builder's layout and the disclosure settings like the other exports.
+- **File › Export › Contents and Disclosure:** what an export would hold, result by result (tables, charts, small counts, what shows individual cases), and settings kept with the project for every document export: counts below a threshold shown as "< k", with the paragraphs and charts that may show them left out, and tables and charts of individual cases left out. Each document says what was held back.
+- **File › Export › Reproduction package:** one zip archive with the project, the data as CSV (or, without the data, their checksum and source as a reference), the script, the R script, the process record, the results, SHA-256 checksums of every file and a manifest of the program and method versions, the steps, and every seed with its generator.
+
+### Data View and Variable View
+
+- **Edit › Replace…** (Ctrl+H): **Replace** changes the cell found and moves on; **Replace all…** lists every cell it would change first. Text is replaced wherever it appears, ignoring capitals; numbers and dates only as whole values, so replacing 9 leaves 99 alone. Cells that can't take the new value are listed and left alone. Recorded and undone in one step; the R script repeats it.
+- **Selecting a range:** drag, Shift+click or Shift+arrows select a block of cells; Ctrl+C copies it as tab-separated text, and Delete empties it after a preview.
+- **Frozen columns:** **Freeze** keeps the first columns in view while scrolling right, starting on the identifier.
+- **Role, Units and Notes** in Variable View. A role (outcome, predictor, factor, ID, weight, cluster, time, unused) fills a new dialog's boxes where they take it, and says so; it never chooses or changes an analysis. A project keeps all three, and so does a .sav file (as the format's roles where they match, and as variable attributes); .dta, workbook and text files don't, and say so.
+
+### Compute Variable
+
+- **Functions** beside the formula: every function by kind, with what it does and an example; **Insert** puts it in at the cursor, and a double-click puts in a variable.
+- **Preview:** the first 20 cases' new values as you type, with how many get a value, stay missing or change; nothing changes until Compute, and a formula that can't be worked out says why first.
+- **Random draws:** `runif`, `rnorm`, `rbinom` and `rpois` draw a number for every case, from a fixed generator (SplitMix64, PrismStatistics random draws version 1) and a **Random seed**. The generator, the method's version and the seed are recorded with the change, so it draws the same numbers when made again or replayed from a script. The R script export says R's generators give other numbers rather than draw them again.
+
+### Teaching
+
+- **Tools › Teaching › Simulations** draws repeated samples from a seeded generator, with no data needed: the sampling distribution of the mean beside the central limit theorem's normal curve, how often confidence intervals cover the true mean (with the first 40 drawn), and how often a two-group t test rejects beside the noncentral t power. Each gives its Monte Carlo standard error.
+- **Tools › Teaching › Practice Data** opens data from a template (two groups, before and after, a relationship, several groups) with a seed; a student's name or ID gives them their own data, the same every time.
+- **Tools › Teaching › Assignment:** an instructor keeps instructions, the procedures allowed (others are dimmed and refused), questions with answer keys and tolerances, and practice data in the project, optionally locked with a passphrase. A key can be read from an analysis of each student's own data. Students check their answers in the project; each check goes into the process record.
+- **The teaching release:** Help › Check for Updates can follow the version a course stays on for its term instead of the newest, offered whether it is newer or older than the installed copy and checked like any update. An assignment records the version it was set with, and says so to a student on another.
+- **Help › Numerical Advisories:** the maintainer's signed list of defects found in the numbers, downloaded from the newest release (or opened from a saved copy with its signature), checked against the update key, and matched to the results in the open project by method and method version. Affected results are marked, in the window and in exports, with what to do.
+- **Interpretation practice set by an instructor:** on the Record screen, an instructor can turn on "hide each template paragraph until it is interpreted" with a passphrase, and a student can't switch it off; only the passphrase does. The numbers stay visible. The passphrase is kept as a salted fingerprint; it isn't a security control.
+- **Predictions** are a new kind of record entry: what the student expects before running an analysis, marked as theirs.
+- **Example data** say where they came from: each example lists its research question, its design and that design's limits, teaching points (such as the -99 code to set as missing, or the reverse-worded item), and its provenance and licence: simulated by PrismStatistics, no person's data, Apache License 2.0, free to share.
+
+### Scripts
+
+- **Workflows:** **Make a workflow** on the Script screen turns the project's history into a script whose data come in as a named input, with the schema the steps expect (variables, types and categories, and a fingerprint). Running it asks for the file and checks it first: a missing variable, another type, or a code the schema doesn't list stops the run with every problem listed, before anything runs. `prism run workflow.pscript --input data=new.csv` does the same from a terminal, and the runner now ends with distinct statuses: 0 done, 2 an input of the wrong shape, 3 a command failed, 1 anything else.
+
+### Reports
+
+- **Live reports:** a result that changes after it went into the report (out of date, or run again with other numbers) is marked, and so is the writer's text after it, until it is marked reviewed.
+- **Frozen reports:** **Freeze** keeps the report's results exactly as they are; later changes, runs and clearing the output leave it alone, and its exports say when it was frozen and by which version. **Unfreeze** goes live again.
+- **Checks before an export:** results out of date or not computed stop a final export, which can still go out labeled an incomplete diagnostic report (it says so first, and why). Figures and tables without captions, figures without alt text, and results that left cases out are shown as warnings, which can be acknowledged with a note kept in the project.
+
+### Projects and storage
+
+- **A project from a newer project format opens read-only** when this version can read it, instead of being refused: you can look, run analyses and export, and the title bar says Read-only; saving is refused, so nothing it holds is lost.
+- **Opening a project from another version** shows what that means: which version saved it, which results are out of date here (every result is kept), anything in the file this version doesn't know and saving would leave out, and that the first save keeps the file as it was as the backup.
+- **Temporary files a stopped save left** beside a project (name.pstat.….saving) are removed when the project is next opened or saved, once they are an hour old. **Tools › Settings › Storage** lists recovery copies and those files with their sizes and clears them, and shows the project's backup without touching it.
+
+- **Memory check before a costly analysis:** the dialog estimates the memory an analysis will need and sets it beside what is free; when it may not fit, or free memory can't be read on a large job, it says so before running, with **Run anyway**.
+
+- **Help › Create Support Bundle…** makes a file to send with a question: the version and computer, the open project's size and shape with no names, labels or values, preferences and, if chosen, the last error messages with folders masked. A preview shows exactly what it holds; it is saved by you and never sent anywhere.
+
+### Accessibility
+
+- **One case at a time:** Data View can show a case as a form: each variable, its value with its label, and whether it is missing (empty, or a missing-value code), with Previous and Next case, for screen readers that don't follow a large grid. Editable with Browse only off; **Tools › Settings** can make it the default.
+- **High contrast:** under a Windows contrast theme the program takes the system's colours, and the selected cell, the focus, out-of-date marks and user-missing values are shown by outlines, borders and underlines rather than colour alone. A system request for more contrast darkens lines and muted text.
+
+### Output
+
+- **Duplicate** on a result keeps a copy beside it with the same settings and numbers, so the copy can be changed or run again while the original stays. Undo takes the copy away.
+- **Compare…** on a result sets it beside another version of the same analysis, or beside a fresh run on the data as they are now: the settings that differ, the data version each was made from, the cases each used, and every number that changed, table by table (compared unrounded).
+
+### Data
+
+- **Add Variables shows the join before it is made:** the cases that match, the IDs without a match in each file, the IDs that repeat, the cases each kind of join keeps and the variables added or renamed. A merge that would be many-to-many can't be started. This covers joining a qualitative project's case table to survey data.
+- **Import preview:** a .csv, .tsv or .txt file is shown before it is read: its first lines as they are, and the variables and first cases as they will be read. The encoding, the delimiter, the decimal mark, the mark between thousands, whether the first row holds the names, lines to leave out before it, and how dates are written (ISO, day first, month first, year first, or kept as text) are detected and can be changed, and the preview follows each change. The settings are kept with the import, and the R script reads the file with them.
+
+### Help
+
+- **Defaults compared** sets PrismStatistics's defaults beside four other programs' (the menu-driven package whose files are .sav, the command-driven package whose files are .dta, JASP and PSPP): the t test's variance assumption, sums of squares, reference categories and the event modeled, missing values in correlations, the continuity correction, exact or asymptotic tests, percentile definitions and missing-value codes, with what to set here to match each.
+- Convert Files says that .csv and tab-separated files keep text starting with =, +, - or @ as it is, which a spreadsheet may read as a formula.
+
 ## 0.3.0 (teaching preview)
 
 Custom tables, joint displays for mixed methods, the Chart Builder, file conversion, one-sided Bayes factors and system GMM, with security fixes to the R script export and the updater.

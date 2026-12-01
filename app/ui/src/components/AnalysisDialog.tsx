@@ -5,7 +5,7 @@
 import { HelpButton } from './HelpDialog';
 import { useEffect, useMemo, useState } from 'react';
 import { call } from '../bridge';
-import { optionDefault, optionShown, problem, visibleRoles, type AnalysisDef, type Collected, type OptionValue, type RoleDef } from '../analyses';
+import { fromRoles, optionDefault, optionShown, problem, visibleRoles, type AnalysisDef, type Collected, type OptionValue, type RoleDef } from '../analyses';
 import type { DatasetInfo, GroupCode, OutputItem, VariableInfo } from '../types';
 import { Icon } from './Icon';
 
@@ -18,7 +18,9 @@ export function AnalysisDialog({ def, dataset, initial, onClose, onDone, onPaste
   const [selected, setSelected] = useState<string | null>(null);
   // A reopened result keeps only the variables that still exist.
   const keep = (names: string[]) => names.filter((n) => dataset.variables.some((v) => v.name === n));
-  const [roles, setRoles] = useState<Record<string, string[]>>(() => Object.fromEntries(Object.entries(initial?.roles ?? {}).map(([k, v]) => [k, keep(v)])));
+  // A new dialog starts from the variables' roles (Variable View), if any were set; a reopened one from its result.
+  const [filled] = useState(() => (initial ? {} : fromRoles(def, dataset.variables)));
+  const [roles, setRoles] = useState<Record<string, string[]>>(() => (initial ? Object.fromEntries(Object.entries(initial.roles ?? {}).map(([k, v]) => [k, keep(v)])) : filled));
   const [pairs, setPairs] = useState<Record<string, [string, string][]>>(() => Object.fromEntries(Object.entries(initial?.pairs ?? {}).map(([k, v]) => [k, v.filter((p) => keep(p).length === 2)])));
   const [pending, setPending] = useState<Record<string, string | null>>({});
   const [codes, setCodes] = useState<Record<string, GroupCode[]>>({});
@@ -88,11 +90,23 @@ export function AnalysisDialog({ def, dataset, initial, onClose, onDone, onPaste
   const firstProblem = problem(def, collected) ?? (def.roles.some((r) => r.kind === 'pairs' && pending[r.key]) ? 'Choose the second variable of the pair.' : null);
   const codeError = needCodes.map((n) => codeErrors[n]).find(Boolean);
 
-  const run = async () => {
+  // Before a costly job, the memory it may need beside what is free (PERF-02); a warning waits for Run anyway.
+  const [memWarn, setMemWarn] = useState<string | null>(null);
+  const run = async (anyway = false) => {
     if (firstProblem || codeError) return;
+    const args = def.build(collected);
+    if (!anyway) {
+      try {
+        const m = await call<{ warn: boolean; message: string }>('estimate_job', { command: def.command, args });
+        if (m.warn) return setMemWarn(m.message);
+      } catch {
+        // The check is a guide; without it the analysis runs as before.
+      }
+    }
+    setMemWarn(null);
     setRunning(true);
     try {
-      onDone(await call<OutputItem[]>(def.command, def.build(collected)));
+      onDone(await call<OutputItem[]>(def.command, args));
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -248,11 +262,26 @@ export function AnalysisDialog({ def, dataset, initial, onClose, onDone, onPaste
             <div className="roles">{shown.map(roleBox)}</div>
           </div>
 
+          {Object.keys(filled).length > 0 && <p className="fieldhint">Filled in from the variables' roles in Variable View. Change them freely; roles are only a suggestion.</p>}
+
           <OptionList def={def} options={options} setOptions={setOptions} />
 
           {error && (
             <div className="errbox" role="alert">
               {error}
+            </div>
+          )}
+          {memWarn && (
+            <div className="callout warn" role="alert">
+              <div>
+                {memWarn}{' '}
+                <button type="button" className="btn" onClick={() => run(true)}>
+                  Run anyway
+                </button>{' '}
+                <button type="button" className="btn ghost" onClick={() => setMemWarn(null)}>
+                  Not now
+                </button>
+              </div>
             </div>
           )}
           {codeError && (
@@ -280,7 +309,7 @@ export function AnalysisDialog({ def, dataset, initial, onClose, onDone, onPaste
               Paste
             </button>
           )}
-          <button type="button" className="btn primary" disabled={!!firstProblem || !!codeError || running} onClick={run}>
+          <button type="button" className="btn primary" disabled={!!firstProblem || !!codeError || running} onClick={() => run()}>
             <Icon name="run" />
             {running ? 'Running…' : 'Run'}
           </button>

@@ -6,7 +6,7 @@
 //! described as "did not differ significantly", never as evidence that there is no difference.
 
 use crate::analysis::{
-    agreement, anova_factorial, meta, gee, panel, dpanel, lpa, boost, forest, predict, tree, spc, doe, anova_oneway, bootstrap, canonical, factor, glm_more, manova, missing, mixed, permutation, pls, process, sem, survey, lca, irt, survival, timeseries, rm_anova, trimmed, classic_np, correlation, curve, explore, crosstabs, logistic, partial_correlation, power, rank_tests, regression, related, reliability, item_analysis, kirkpatrick, ttest_independent,
+    agreement, anova_factorial, meta, mi_pool, glm, glmm, teaching, competing, firth, iv, propensity, gee, panel, dpanel, lpa, boost, forest, predict, tree, spc, doe, anova_oneway, bootstrap, canonical, factor, glm_more, manova, missing, mixed, permutation, pls, process, sem, survey, lca, irt, survival, timeseries, rm_anova, trimmed, classic_np, correlation, curve, explore, crosstabs, logistic, partial_correlation, power, rank_tests, regression, related, reliability, item_analysis, kirkpatrick, ttest_independent,
     ttest_one_sample, ttest_paired,
 };
 use crate::apa::*;
@@ -63,6 +63,7 @@ pub fn paragraph(r: &ResultBundle) -> Option<String> {
         survey::REGRESSION => survey_regression_paragraph(r),
         missing::PATTERNS => missing_paragraph(r),
         missing::MI_REGRESSION => mi_paragraph(r),
+        mi_pool::METHOD_ID => mi_pool_paragraph(r),
         related::MCNEMAR => mcnemar(r),
         related::FRIEDMAN => friedman(r),
         partial_correlation::METHOD_ID => partial(r),
@@ -73,6 +74,13 @@ pub fn paragraph(r: &ResultBundle) -> Option<String> {
         factor::METHOD_ID => factor_paragraph(r),
         process::MEDIATION => mediation_paragraph(r),
         glm_more::ORDINAL | glm_more::MULTINOMIAL | glm_more::COUNT => glm_more_paragraph(r),
+        glm::METHOD_ID => glm_paragraph(r),
+        glmm::METHOD_ID => glmm_paragraph(r),
+        competing::METHOD_ID => competing_paragraph(r),
+        firth::METHOD_ID => firth_paragraph(r),
+        iv::METHOD_ID => iv_paragraph(r),
+        propensity::METHOD_ID => propensity_paragraph(r),
+        teaching::SIMULATION => simulation_paragraph(r),
         process::MODERATION => moderation_paragraph(r),
         anova_factorial::METHOD_ID => factorial(r),
         reliability::METHOD_ID => cronbach(r),
@@ -911,6 +919,161 @@ fn factor_paragraph(r: &ResultBundle) -> Option<String> {
 }
 
 /// Ordinal, multinomial and count regression: the model test, then each coefficient with its ratio.
+fn glm_paragraph(r: &ResultBundle) -> Option<String> {
+    let y = r.text("y.label")?;
+    let n = r.number("n")? as usize;
+    let mut text = format!("A generalized linear model with a {} family and a {} link modeled {y} (*N* = {n}).", r.text("family")?, r.text("link")?);
+    if let (Some(c), Some(d), Some(pv)) = (r.number("chi2"), r.number("df"), r.number("p")) {
+        text += &format!(" The model {} better than one without predictors, χ²({}) = {}, *p* {}.", if pv < alpha(r) { "fit significantly" } else { "did not fit significantly" }, df(d), num(c, 2), p_clause(pv));
+    }
+    if let (Some(f), Some(d1), Some(d2), Some(pv)) = (r.number("F"), r.number("df1"), r.number("df2"), r.number("p")) {
+        text += &format!(" The model {} better than one without predictors, *F*({}, {}) = {}, *p* {}.", if pv < alpha(r) { "fit significantly" } else { "did not fit significantly" }, df(d1), df(d2), num(f, 2), p_clause(pv));
+    }
+    let stat = if r.number("term.0.z").is_some() { "z" } else { "t" };
+    let mut items = Vec::new();
+    let mut j = 1;
+    while let (Some(b), Some(s), Some(pv), Some(lo), Some(hi)) = (r.number(&format!("term.{j}.b")), r.number(&format!("term.{j}.{stat}")), r.number(&format!("term.{j}.p")), r.number(&format!("term.{j}.lower")), r.number(&format!("term.{j}.upper"))) {
+        let label = r.text(&format!("term.{j}.label")).unwrap_or("a predictor");
+        items.push(format!("{label} (*b* = {}, {}, *{stat}* = {}, *p* {})", num(b, 2), ci(r.number("level").unwrap_or(0.95), lo, hi, 2), num(s, 2), p_clause(pv)));
+        j += 1;
+    }
+    if !items.is_empty() {
+        text += &format!(" Coefficients, on the scale of the link: {}.", series(&items));
+    }
+    if let Some(d) = r.number("dispersion").filter(|_| stat == "t") {
+        text += &format!(" The estimated dispersion was {}.", num(d, 3));
+    }
+    Some(text)
+}
+
+fn glmm_paragraph(r: &ResultBundle) -> Option<String> {
+    let y = r.text("y.label")?;
+    let g = r.text("group.label")?;
+    let n = r.number("n")? as usize;
+    let k = r.number("groups")? as usize;
+    let ratio = if r.text("family")? == "logistic" { "OR" } else { "IRR" };
+    let level = r.number("level").unwrap_or(0.95);
+    let mut text = format!("A mixed {} regression modeled {y} (*N* = {n} in {k} groups of {g}) with a random intercept for {g}.", r.text("family")?);
+    let mut items = Vec::new();
+    let mut j = 1;
+    while let (Some(b), Some(pv), Some(or), Some(lo), Some(hi)) = (r.number(&format!("term.{j}.b")), r.number(&format!("term.{j}.p")), r.number(&format!("term.{j}.ratio")), r.number(&format!("term.{j}.ratio.lower")), r.number(&format!("term.{j}.ratio.upper"))) {
+        let label = r.text(&format!("term.{j}.label")).unwrap_or("a predictor");
+        items.push(format!("{label} (*b* = {}, {ratio} = {}, {}, *p* {})", num(b, 2), num(or, 2), ci(level, lo, hi, 2), p_clause(pv)));
+        j += 1;
+    }
+    if !items.is_empty() {
+        text += &format!(" Within {g}, the fixed effects were {}.", series(&items));
+    }
+    let (sd, lr, lp) = (r.number("re.sd")?, r.number("lr.chi2")?, r.number("lr.p")?);
+    text += &format!(" The {g}s' intercepts varied with an SD of {} on the {} scale (against no random intercept, χ²(1) = {}, *p* {}).", num(sd, 2), if ratio == "OR" { "log-odds" } else { "log" }, num(lr, 2), p_clause(lp));
+    if let Some(icc) = r.number("icc") {
+        text += &format!(" The intraclass correlation on the latent scale was {}.", no_leading_zero(icc, 2));
+    }
+    Some(text)
+}
+
+fn propensity_paragraph(r: &ResultBundle) -> Option<String> {
+    let n = r.number("n")? as usize;
+    let (t, c) = (r.text("treated.label")?, r.text("control.label")?);
+    let worst = r.number("smd.max.after")?;
+    let mut text = match r.number("pairs") {
+        Some(p) => format!("Propensity scores from a logistic regression on the covariates were used to match {} {t} cases one to one with {c} cases (*N* = {n} before matching).", p as usize),
+        None => format!("Propensity scores from a logistic regression on the covariates were used to weight the {t} and {c} cases (*N* = {n})."),
+    };
+    text += &format!(" After {}, the largest standardized mean difference of a covariate was {}.", if r.number("pairs").is_some() { "matching" } else { "weighting" }, num(worst.abs(), 2));
+    if let (Some(e), Some(lo), Some(hi), Some(pv), Some(est), Some(y)) = (r.number("effect"), r.number("effect.lower"), r.number("effect.upper"), r.number("effect.p"), r.text("estimand"), r.text("y.label")) {
+        text += &format!(" The estimated {est} on {y} was {}, {}, *p* {}, assuming no unmeasured confounding.", num(e, 2), ci(r.number("level").unwrap_or(0.95), lo, hi, 2), p_clause(pv));
+    }
+    Some(text)
+}
+
+fn iv_paragraph(r: &ResultBundle) -> Option<String> {
+    let y = r.text("y.label")?;
+    let n = r.number("n")? as usize;
+    let level = r.number("level").unwrap_or(0.95);
+    let mut text = format!("A two-stage least squares regression modeled {y} (*N* = {n}).");
+    let mut items = Vec::new();
+    let mut j = 1;
+    while let (Some(b), Some(t), Some(pv), Some(lo), Some(hi)) = (r.number(&format!("term.{j}.b")), r.number(&format!("term.{j}.t")), r.number(&format!("term.{j}.p")), r.number(&format!("term.{j}.lower")), r.number(&format!("term.{j}.upper"))) {
+        let label = r.text(&format!("term.{j}.label")).unwrap_or("a predictor");
+        items.push(format!("{label} (*b* = {}, {}, *t* = {}, *p* {})", num(b, 2), ci(level, lo, hi, 2), num(t, 2), p_clause(pv)));
+        j += 1;
+    }
+    if !items.is_empty() {
+        text += &format!(" The coefficients were {}.", series(&items));
+    }
+    let mut k = 1;
+    let mut weak = Vec::new();
+    while let Some(f) = r.number(&format!("weak.{k}.F")) {
+        weak.push(num(f, 2));
+        k += 1;
+    }
+    if !weak.is_empty() {
+        text += &format!(" The instruments' first-stage *F* was {}{}.", series(&weak), if weak.len() > 1 { " for the endogenous predictors" } else { "" });
+    }
+    if let (Some(f), Some(pv)) = (r.number("hausman.F"), r.number("hausman.p")) {
+        text += &format!(" The Wu-Hausman test {} the ordinary regression, *F* = {}, *p* {}.", if pv < alpha(r) { "rejected" } else { "did not reject" }, num(f, 2), p_clause(pv));
+    }
+    if let (Some(c), Some(pv)) = (r.number("sargan.chi2"), r.number("sargan.p")) {
+        text += &format!(" The Sargan test of the instruments gave χ² = {}, *p* {}.", num(c, 2), p_clause(pv));
+    }
+    Some(text)
+}
+
+fn firth_paragraph(r: &ResultBundle) -> Option<String> {
+    let y = r.text("y.label")?;
+    let ev = r.text("event.label")?;
+    let n = r.number("n")? as usize;
+    let level = r.number("level").unwrap_or(0.95);
+    let mut text = format!("A logistic regression with Firth's penalized likelihood modeled the probability that {y} was {ev} (*N* = {n}).");
+    if let (Some(c), Some(d), Some(pv)) = (r.number("chi2"), r.number("df"), r.number("p")) {
+        text += &format!(" The model {} better than one without predictors, penalized χ²({}) = {}, *p* {}.", if pv < alpha(r) { "fit significantly" } else { "did not fit significantly" }, df(d), num(c, 2), p_clause(pv));
+    }
+    let mut items = Vec::new();
+    let mut j = 1;
+    while let (Some(or), Some(pv)) = (r.number(&format!("term.{j}.ratio")), r.number(&format!("term.{j}.p"))) {
+        let label = r.text(&format!("term.{j}.label")).unwrap_or("a predictor");
+        let interval = match (r.number(&format!("term.{j}.ratio.lower")), r.number(&format!("term.{j}.ratio.upper"))) {
+            (Some(lo), Some(hi)) => format!(", {}", ci(level, lo, hi, 2)),
+            _ => String::new(),
+        };
+        items.push(format!("{label} (OR = {}{interval}, *p* {})", num(or, 2), p_clause(pv)));
+        j += 1;
+    }
+    if !items.is_empty() {
+        text += &format!(" Odds ratios, with profile penalized likelihood intervals: {}.", series(&items));
+    }
+    Some(text)
+}
+
+fn competing_paragraph(r: &ResultBundle) -> Option<String> {
+    let n = r.number("n")? as usize;
+    let mut text = format!("Of {n} cases, {} had the event and {} a competing event; cumulative incidence was estimated with the Aalen-Johansen estimator, which, unlike 1 − Kaplan-Meier, doesn't treat the competing events as censoring.", r.number("events")? as usize, r.number("competing")? as usize);
+    let level = r.number("level").unwrap_or(0.95);
+    let mut items = Vec::new();
+    let mut j = 1;
+    while let (Some(hr), Some(lo), Some(hi), Some(pv)) = (r.number(&format!("term.{j}.ratio")), r.number(&format!("term.{j}.ratio.lower")), r.number(&format!("term.{j}.ratio.upper")), r.number(&format!("term.{j}.p"))) {
+        let label = r.text(&format!("term.{j}.label")).unwrap_or("a predictor");
+        items.push(format!("{label} (subdistribution HR = {}, {}, *p* {})", num(hr, 2), ci(level, lo, hi, 2), p_clause(pv)));
+        j += 1;
+    }
+    if !items.is_empty() {
+        text += &format!(" In a Fine-Gray regression of the event's subdistribution hazard, the predictors were {}.", series(&items));
+    }
+    Some(text)
+}
+
+fn simulation_paragraph(r: &ResultBundle) -> Option<String> {
+    let reps = r.number("reps")? as usize;
+    let n = r.number("n")? as usize;
+    Some(match r.text("kind")? {
+        "sampling" => format!("Across {reps} simulated samples of {n}, the sample means averaged {} with a standard deviation of {}; the theory gives a standard error of {}.", num(r.number("mean_of_means")?, 2), num(r.number("sd_of_means")?, 3), num(r.number("se_theory")?, 3)),
+        "coverage" => format!("Of {reps} simulated {} confidence intervals from samples of {n}, {} covered the true mean ({} of them; Monte Carlo *SE* = {}).", crate::analysis::common::level_text(r.number("nominal")?), num(r.number("coverage")? * 100.0, 1) + "%", (r.number("coverage")? * reps as f64).round(), num(r.number("mcse")?, 3)),
+        "power" => format!("Across {reps} simulated studies with {n} per group, the *t* test rejected in {} of them (Monte Carlo *SE* = {}); the theory gives a power of {}.", num(r.number("power")? * 100.0, 1) + "%", num(r.number("mcse")?, 3), no_leading_zero(r.number("power_theory")?, 3)),
+        _ => return None,
+    })
+}
+
 fn glm_more_paragraph(r: &ResultBundle) -> Option<String> {
     let y = r.text("y.label")?;
     let n = r.number("n")? as usize;
@@ -1020,6 +1183,61 @@ fn mi_paragraph(r: &ResultBundle) -> Option<String> {
         r.number("n")? as usize,
         series(&items)
     ))
+}
+
+fn mi_pool_paragraph(r: &ResultBundle) -> Option<String> {
+    let m = r.number("m")? as usize;
+    let lead = format!("Missing values were handled by multiple imputation by chained equations ({m} imputations); {} of {} cases had every variable, and the results were pooled by Rubin's rules", r.number("complete")? as usize, r.number("n")? as usize);
+    let ci = |key: &str| -> Option<String> { Some(format!("{}% CI [{}, {}]", num(r.number("level")? * 100.0, 0), num(r.number(&format!("{key}.lower"))?, 2), num(r.number(&format!("{key}.upper"))?, 2))) };
+    let terms = |odds: bool| -> Option<Vec<String>> {
+        let mut items = Vec::new();
+        let mut k = 1;
+        while let Some(label) = r.text(&format!("term.{k}.label")) {
+            let key = format!("term.{k}");
+            let b = r.number(&format!("{key}.b"))?;
+            let effect = if odds { format!("*OR* = {}", num(b.exp(), 2)) } else { format!("*b* = {}", num(b, 2)) };
+            items.push(format!("{label} ({effect}, *t*({}) = {}, *p* {})", num(r.number(&format!("{key}.df"))?, 1), num(r.number(&format!("{key}.t"))?, 2), p_clause(r.number(&format!("{key}.p"))?)));
+            k += 1;
+        }
+        Some(items)
+    };
+    Some(match r.text("kind")? {
+        "descriptives" => {
+            let mut items = Vec::new();
+            let mut k = 1;
+            while let Some(label) = r.text(&format!("mean.{k}.label")) {
+                items.push(format!("{label} (*M* = {}, {})", num(r.number(&format!("mean.{k}.b"))?, 2), ci(&format!("mean.{k}"))?));
+                k += 1;
+            }
+            format!("{lead}. The pooled means were {}.", series(&items))
+        }
+        "ttest" => format!(
+            "{lead}. The mean {} of the {} group was {} that of the {} group by {} ({}), *t*({}) = {}, *p* {}.",
+            r.text("y.label")?,
+            r.text("g2.label")?,
+            if r.number("diff.b")? >= 0.0 { "higher than" } else { "lower than" },
+            r.text("g1.label")?,
+            num(r.number("diff.b")?.abs(), 2),
+            ci("diff")?,
+            num(r.number("diff.df")?, 1),
+            num(r.number("diff.t")?, 2),
+            p_clause(r.number("diff.p")?)
+        ),
+        "anova" => {
+            let p = r.number("d1.p")?;
+            format!(
+                "{lead}. The pooled test of {} across the groups {}, *F*({}, {}) = {}, *p* {}.",
+                r.text("y.label")?,
+                if p < 0.05 { "showed that the group means differed" } else { "did not show that the group means differed significantly" },
+                num(r.number("d1.df1")?, 0),
+                num(r.number("d1.df2")?, 1),
+                num(r.number("d1.f")?, 2),
+                p_clause(p)
+            )
+        }
+        "logistic" => format!("{lead}. In the logistic regression of {}: {}.", r.text("y.label")?, series(&terms(true)?)),
+        _ => format!("{lead}. In the regression of {}: {}.", r.text("y.label")?, series(&terms(false)?)),
+    })
 }
 
 fn sem_paragraph(r: &ResultBundle) -> Option<String> {

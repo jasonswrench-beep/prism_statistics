@@ -8,7 +8,7 @@ Estimates means, proportions or totals from survey data, with standard errors th
 - For ordinary unweighted summaries, use **Analyze › Descriptive Statistics › Descriptives** or **Frequencies**. Note that **Data › Weight Cases** sets frequency weights (whole-number counts), which are not the same as sampling weights.
 
 ## How to run it
-Choose **Analyze › Complex Samples › Survey Estimates**. Move the variables to estimate into **Variables** (categorical ones give the proportion in each category), the weight into **Sampling weight**, and, if the design has them, the stratum variable into **Strata** and the primary sampling unit into **Clusters (PSUs)**.
+Choose **Analyze › Complex Samples › Survey Estimates**. Move the variables to estimate into **Variables** (categorical ones give the proportion in each category), the weight into **Sampling weight**, and, if the design has them, the stratum variable into **Strata** and the primary sampling unit into **Clusters (PSUs)**. If the first stage was sampled **without replacement** from a finite population, move a variable holding each stratum's population size (in PSUs) or the sampling fraction into **Finite population correction**; it must be the same for every case in a stratum, as R's svydesign(fpc = ) takes it.
 
 ## Options
 - **Estimate**: Means and proportions (default), or Totals.
@@ -17,7 +17,7 @@ Choose **Analyze › Complex Samples › Survey Estimates**. Move the variables 
 ## What you get
 A table of weighted estimates with design-based standard errors and confidence intervals, and a note giving the weight, the number of PSUs and strata, and the design degrees of freedom (PSUs minus strata), which the intervals use.
 
-Variances are computed by linearization with the "ultimate cluster" method, treating first-stage sampling as with replacement (no finite population correction). With no clusters, each case is its own PSU; with no strata, there is a single stratum. Design-based standard errors are usually larger than naive ones when cases within a cluster resemble each other.
+Variances are computed by linearization with the "ultimate cluster" method, treating first-stage sampling as with replacement unless a finite population correction is given; with one, each stratum's variance is multiplied by 1 − f, f the share of its PSUs sampled. With no clusters, each case is its own PSU; with no strata, there is a single stratum. Design-based standard errors are usually larger than naive ones when cases within a cluster resemble each other.
 
 ## Checked against
 R's survey package (svydesign, svymean and svytotal).

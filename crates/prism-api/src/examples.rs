@@ -43,6 +43,11 @@ struct Listed {
     suggestions: Vec<String>,
     /// Also offered as a blank template: the same variables and codebook with no cases.
     template: bool,
+    /// TEACH-01: the research question, the design and its limits, what it teaches, and where it came from.
+    question: String,
+    design: String,
+    teaching_points: Vec<String>,
+    provenance: Value,
 }
 
 pub(crate) fn list() -> Value {
@@ -58,6 +63,10 @@ pub(crate) fn list() -> Value {
                 variables: m["variables"].as_array().map_or(0, Vec::len),
                 suggestions: m["try"].as_array().into_iter().flatten().filter_map(|s| s.as_str().map(str::to_string)).collect(),
                 template: m["template"].as_bool().unwrap_or(false),
+                question: m["question"].as_str().unwrap_or_default().to_string(),
+                design: m["design"].as_str().unwrap_or_default().to_string(),
+                teaching_points: m["teaching_points"].as_array().into_iter().flatten().filter_map(|s| s.as_str().map(str::to_string)).collect(),
+                provenance: m["provenance"].clone(),
             }
         })
         .collect();
@@ -133,6 +142,20 @@ mod tests {
         assert_eq!(sat["missing_values"], json!([-99.0]));
         assert_eq!(sat["measure"], "ordinal");
         assert!(Session::new().handle("open_example", json!({ "id": "nosuch" })).is_err());
+    }
+
+    #[test]
+    fn every_example_says_where_it_came_from_and_what_it_teaches() {
+        for e in super::list().as_array().unwrap() {
+            let id = e["id"].as_str().unwrap();
+            for k in ["question", "design"] {
+                assert!(e[k].as_str().is_some_and(|s| s.len() > 40), "{id} has a {k}");
+            }
+            assert!(e["teaching_points"].as_array().is_some_and(|t| t.len() >= 3), "{id} has teaching points");
+            for k in ["source", "generator", "licence", "redistribution"] {
+                assert!(e["provenance"][k].as_str().is_some_and(|s| !s.is_empty()), "{id} says its {k}");
+            }
+        }
     }
 
     /// The numbers the worked examples in the help quote (help/examples/*.md). If the data are made again and these move,

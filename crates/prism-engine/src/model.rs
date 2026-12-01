@@ -20,6 +20,43 @@ pub enum Measure {
     Scale,
 }
 
+/// What a variable is for in an analysis (DAT-02): a hint that can fill a dialog's boxes, never a model imposed. Kept
+/// apart from the storage type (numeric or text) and the measure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    Outcome,
+    Predictor,
+    Factor,
+    Id,
+    Weight,
+    Cluster,
+    Time,
+    Unused,
+}
+
+impl Role {
+    pub const ALL: [Role; 8] = [Role::Outcome, Role::Predictor, Role::Factor, Role::Id, Role::Weight, Role::Cluster, Role::Time, Role::Unused];
+
+    /// The word Variable View shows and a .sav file's attribute holds.
+    pub fn word(self) -> &'static str {
+        match self {
+            Role::Outcome => "outcome",
+            Role::Predictor => "predictor",
+            Role::Factor => "factor",
+            Role::Id => "id",
+            Role::Weight => "weight",
+            Role::Cluster => "cluster",
+            Role::Time => "time",
+            Role::Unused => "unused",
+        }
+    }
+
+    pub fn from_word(s: &str) -> Option<Role> {
+        Role::ALL.into_iter().find(|r| r.word().eq_ignore_ascii_case(s.trim()))
+    }
+}
+
 /// One column of data.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "values", rename_all = "snake_case")]
@@ -65,6 +102,16 @@ pub struct Variable {
     /// The numbers are dates or times (dates.rs). Its column is numeric here, and ISO text in a project file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub date: Option<DateKind>,
+    /// What the variable is for (outcome, predictor, ID...), when the user said; optional members of a project's
+    /// variable (CORE-REQUESTS R8), copied in the operation record too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<Role>,
+    /// The unit of measurement ("cm", "USD", "minutes"), shown beside the label.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub units: String,
+    /// The user's notes on the variable: how it was collected, a caution, a source.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub notes: String,
 }
 
 impl Variable {
@@ -391,7 +438,7 @@ impl Dataset {
             Column::Numeric(_) => Measure::Scale,
             Column::Text(_) => Measure::Nominal,
         };
-        self.variables.push(Variable { id, name: name.to_string(), label: String::new(), measure, value_labels: Vec::new(), missing_values: Vec::new(), missing_ranges: Vec::new(), date: None });
+        self.variables.push(Variable { id, name: name.to_string(), label: String::new(), measure, value_labels: Vec::new(), missing_values: Vec::new(), missing_ranges: Vec::new(), date: None, role: None, units: String::new(), notes: String::new() });
         self.columns.push(column);
         Ok(id)
     }

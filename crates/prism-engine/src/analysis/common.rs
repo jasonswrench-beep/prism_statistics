@@ -4,7 +4,7 @@
 use crate::error::{Error, Result};
 use crate::model::{format_code, Column, Dataset, NumericCell};
 use crate::result::{
-    CaseAccounting, Cell, Diagnostic, DiagnosticState, Exclusion, Field, ResultBundle, Status,
+    CaseAccounting, Cell, Diagnostic, DiagnosticState, Exclusion, Field, ResultBundle, Status, Table,
 };
 
 /// One case's value for one variable.
@@ -332,4 +332,96 @@ pub fn summary_row(label: &str, x: &[f64]) -> Vec<Cell> {
 
 pub fn median(x: &[f64]) -> Option<f64> {
     prismqda_stats::describe::percentile_sorted(&prismqda_stats::describe::sorted_finite(x), 0.5)
+}
+
+/// A training/test split for predictive models (build list item 38): the model is fitted, and cross-validated, on the
+/// training cases only, and judged on the test cases it never saw.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Holdout {
+    /// The share of cases held out for testing, drawn at random (seeded); ignored when `variable` is given.
+    #[serde(default = "holdout_fraction")]
+    pub fraction: f64,
+    #[serde(default = "holdout_seed")]
+    pub seed: u64,
+    /// A variable marking the test cases: those with the value 1 (any other valid value is training).
+    #[serde(default)]
+    pub variable: Option<String>,
+}
+
+fn holdout_fraction() -> f64 {
+    0.25
+}
+
+fn holdout_seed() -> u64 {
+    20_270_101
+}
+
+impl Holdout {
+    /// Which of the cases used (rows of the data, in order) are test cases.
+    pub fn test_mask(&self, ds: &Dataset, used: &[usize]) -> Result<Vec<bool>> {
+        if let Some(v) = &self.variable {
+            let s = numeric(ds, v)?;
+            return Ok(used.iter().map(|&r| s[r].value() == Some(1.0)).collect());
+        }
+        if !(0.05..=0.5).contains(&self.fraction) {
+            return Err(Error::Invalid("Hold out from 5% to 50% of the cases for testing.".into()));
+        }
+        // A seeded shuffle; the first round(fraction × n) cases of it are the test cases.
+        let n = used.len();
+        let mut rng = prismqda_stats::rng::SplitMix64::new(self.seed);
+        let mut idx: Vec<usize> = (0..n).collect();
+        for i in (1..n).rev() {
+            let j = rng.below(i + 1);
+            idx.swap(i, j);
+        }
+        let k = (self.fraction * n as f64).round() as usize;
+        let mut mask = vec![false; n];
+        for &i in idx.iter().take(k) {
+            mask[i] = true;
+        }
+        Ok(mask)
+    }
+
+    pub fn words(&self) -> String {
+        match &self.variable {
+            Some(v) => format!("the cases with {v} = 1 held out for testing"),
+            None => format!("{}% of the cases held out at random for testing (seed {})", crate::apa::plain((self.fraction * 100.0).round()), self.seed),
+        }
+    }
+}
+
+/// The test-set performance table and fields: for a numeric outcome, RMSE, MAE and R² (1 − SSE/SST, with the test
+/// cases' own mean); for categories, accuracy and the confusion counts. `pred` holds the predicted value or class index.
+pub fn holdout_report(b: &mut ResultBundle, y: &[f64], pred: &[f64], classes: &[String], train_n: usize, how: &str) {
+    let n = y.len();
+    set(b, "test.n", n as f64);
+    set(b, "train.n", train_n as f64);
+    if n == 0 {
+        b.diagnostics.push(Diagnostic { id: "holdout".into(), title: "Test set".into(), state: DiagnosticState::ReviewNeeded, message: "No case was held out for testing.".into() });
+        return;
+    }
+    let mut rows = vec![vec![text("Training cases"), count(train_n)], vec![text("Test cases"), count(n)]];
+    if classes.is_empty() {
+        let mse = y.iter().zip(pred).map(|(a, p)| (a - p).powi(2)).sum::<f64>() / n as f64;
+        let mae = y.iter().zip(pred).map(|(a, p)| (a - p).abs()).sum::<f64>() / n as f64;
+        let m = y.iter().sum::<f64>() / n as f64;
+        let sst: f64 = y.iter().map(|v| (v - m).powi(2)).sum();
+        let r2 = 1.0 - mse * n as f64 / sst;
+        for (k, v) in [("test.rmse", mse.sqrt()), ("test.mae", mae), ("test.r2", r2)] {
+            set(b, k, v);
+        }
+        rows.extend([vec![text("RMSE"), num(mse.sqrt(), 4)], vec![text("MAE"), num(mae, 4)], vec![text("R² (test cases)"), num(r2, 3)]]);
+    } else {
+        let right = y.iter().zip(pred).filter(|(a, p)| (*a - *p).abs() < 0.5).count();
+        let acc = right as f64 / n as f64;
+        set(b, "test.accuracy", acc);
+        rows.push(vec![text("Accuracy"), num(acc, 3)]);
+        for (k, c) in classes.iter().enumerate() {
+            let actual = y.iter().filter(|v| **v >= 0.0 && **v as usize == k).count();
+            let hit = y.iter().zip(pred).filter(|(a, p)| **a >= 0.0 && **a as usize == k && **p as usize == k).count();
+            set(b, format!("test.class.{}.recall", k + 1), if actual > 0 { hit as f64 / actual as f64 } else { f64::NAN });
+            rows.push(vec![text(format!("{c}: correctly predicted")), text(format!("{hit} of {actual}"))]);
+        }
+    }
+    b.tables.push(Table { id: "holdout".into(), title: "Performance on the test cases".into(), columns: vec!["".into(), "Value".into()], rows, footnotes: vec![format!("The model was fitted (and cross-validated) on the training cases only, with {how}; these numbers are for cases it never saw.")] });
 }

@@ -10,6 +10,14 @@ Merges another data file's variables into the open data, matching cases on one o
 ## How to run it
 Choose **Data › Merge Files › Add Variables**. Choose **The other data file** (.csv, .xlsx, .sav, .dta, .sas7bdat or .jasp). Tick one or more **Key variables (in both files)**: the dialog offers the names the files share. Choose **Merge**.
 
+## Before merging
+As soon as the keys are ticked, the dialog shows what the merge would do, before anything changes:
+- how many cases here have a match in the other file, and the IDs of those that don't, in each file (the first 25, with how many more), and how many have no ID at all;
+- the IDs that repeat in each file, with how many times;
+- how many cases the merged data would have with the **Cases to keep** chosen, and the variables it would add (and rename, when a name is taken).
+
+When IDs repeat in both files the cases can't be matched one to one, and **Merge** stays off until the IDs are unique in one of them. This is the place to check a case table from a qualitative project against survey data: an ID typed differently in one file shows up here as unmatched in both.
+
 A key may repeat in one file (one-to-many or many-to-one) but not in both. A case whose key is missing matches nothing.
 
 ## Options

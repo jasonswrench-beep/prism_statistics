@@ -11,18 +11,24 @@
 pub mod analysis;
 pub mod apa;
 pub mod chart;
+pub mod chart_look;
 pub mod convert;
 pub mod data_ops;
 pub mod dataset_export;
 pub mod dates;
+pub mod disclosure;
 pub mod error;
 pub mod export;
+pub mod export_text;
 pub mod health;
 pub mod import;
 pub mod job;
 pub mod limits;
 pub mod model;
 pub mod project;
+pub mod random;
+/// p-value adjustment as R's p.adjust, from the shared core (testing families use it).
+pub use prismqda_stats::adjust;
 pub mod reshape;
 pub mod result;
 pub mod statfile;

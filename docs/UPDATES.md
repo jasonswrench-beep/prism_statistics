@@ -63,3 +63,25 @@ once. The key and its password never pass through anyone else.
 
 Every release needs a higher version number than the one before it, or the button won't offer it. 0.2.0 has no button,
 so the first version with one is installed by hand; updates work from then on.
+
+## The teaching release (TEACH-06)
+
+A course can stay on one version for a term. Copies set to **The teaching release** read
+`https://github.com/jasonswrench-beep/prism_statistics/releases/download/teaching/latest.json` (`TEACHING_ENDPOINT`)
+and are offered the version it announces, newer or older than their own (`updates::teaching`: an ordinary check, then
+the rollback check), with the same address and signature checks as any update. To set the term's release, the
+maintainer uploads that version's own `latest.json` to a release tagged `teaching` on `prism_statistics` (replacing the
+one there), and leaves it until the next term. Nothing else is needed: the installer stays on its own version's release
+page, which is the only place it is downloaded from.
+
+## Numerical-defect advisories (T5-03)
+
+`advisories.json` is published with every release, from then on, beside the installer: the list of every known defect in
+the numbers, with the method ID and the method versions each affects (crates/prism-api/src/advisories.rs has the format).
+Fixing a defect always raises the method's version, so the list names exactly the results it is about. Sign it with the
+update key, under its own name, the same way the installer's update signature is made (the signature's trusted comment
+must name `advisories.json`), and upload `advisories.json` and `advisories.json.sig` with the release. The window
+downloads both from the newest release (`ADVISORIES`), or reads a saved pair, and checks the signature before the engine
+reads the list (`updates::advisories_checked`). Debug builds only: `PRISM_TEACHING_ENDPOINT` points the teaching check at
+a test feed.
+

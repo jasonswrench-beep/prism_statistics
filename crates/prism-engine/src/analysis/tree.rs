@@ -103,6 +103,9 @@ pub struct Spec {
     /// Surrogate splits kept for each split (0: cases missing the split's predictor follow the majority).
     #[serde(default = "five")]
     pub maxsurrogate: usize,
+    /// A training/test split: the tree is grown and cross-validated on the training cases and judged on the test cases.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holdout: Option<Holdout>,
 }
 
 #[derive(Clone)]
@@ -842,8 +845,26 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         }
         used.push(r);
     }
+    // The test cases leave `used` here, so everything below is the training cases' alone.
+    let test_used: Vec<usize> = match &spec.holdout {
+        Some(h) => {
+            let mask = h.test_mask(ds, &used)?;
+            let t: Vec<usize> = used.iter().zip(&mask).filter(|(_, m)| **m).map(|(r, _)| *r).collect();
+            used = used.iter().zip(&mask).filter(|(_, m)| !**m).map(|(r, _)| *r).collect();
+            t
+        }
+        None => Vec::new(),
+    };
     let n = used.len();
     let y: Vec<f64> = used.iter().map(|&r| yslots[r].value().expect("checked")).collect();
+    let raw_present: Vec<usize> = if categorical_y {
+        let mut p: Vec<usize> = y.iter().map(|v| *v as usize).collect();
+        p.sort_unstable();
+        p.dedup();
+        p
+    } else {
+        Vec::new()
+    };
     // Class codes renumbered to the classes present (as R's factor levels after dropping unused ones).
     let (y, ylevels) = if categorical_y {
         let mut present: Vec<usize> = y.iter().map(|v| *v as usize).collect();
@@ -1130,5 +1151,26 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         b.diagnostics.push(Diagnostic { id: "folds".into(), title: "Fold size".into(), state: DiagnosticState::ReviewNeeded, message: format!("With {n} cases the cross-validated error is noisy, and the chosen size can change with the folds.") });
     }
     b.diagnostics.push(common::size_diagnostic(n, format!("{n} cases")));
+    if let Some(h) = &spec.holdout {
+        // The test cases, through the chosen tree; a class the training cases never had can't be predicted right.
+        let xt: Vec<Pred> = cols
+            .iter()
+            .enumerate()
+            .map(|(k, (_, cs, levels, ns))| if is_cat[k] { Pred::Cat(test_used.iter().map(|&r| cs[r].value().unwrap_or(MISSING)).collect(), levels.len()) } else { Pred::Num(test_used.iter().map(|&r| ns[r].value().unwrap_or(f64::NAN)).collect()) })
+            .collect();
+        let yt: Vec<f64> = test_used
+            .iter()
+            .map(|&r| {
+                let v = yslots[r].value().expect("checked");
+                if categorical_y { raw_present.binary_search(&(v as usize)).map_or(f64::NAN, |k| k as f64) } else { v }
+            })
+            .collect();
+        let tp = Problem { y: &yt, classes, x: &xt, minsplit: spec.minsplit, minbucket, alpha: prob.alpha, maxnode: prob.maxnode, iscale: 0.0, maxsur: spec.maxsurrogate };
+        let preds: Vec<f64> = (0..test_used.len()).map(|i| leaf(&root, &tp, i, prune_cp).yval).collect();
+        // A test case of an unseen class counts as wrong: it is kept with an impossible class index.
+        let yt: Vec<f64> = yt.iter().map(|v| if v.is_nan() { -1.0 } else { *v }).collect();
+        common::holdout_report(&mut b, &yt, &preds, &ylevels, n, &h.words());
+        b.method_note = format!("{} The tree was grown and cross-validated on the training cases, with {}.", b.method_note, h.words());
+    }
     Ok(b)
 }

@@ -1,0 +1,9 @@
+{
+  "values": {
+    "score": [10.5, null, 12.25, null, null, 9, null, 11],
+    "count": [3, null, null, 6, null, 8, 9, 10],
+    "rating": [1, 2, 3, null, 5, null, 2, 1]
+  },
+  "tagged": 7,
+  "plain": 2
+}

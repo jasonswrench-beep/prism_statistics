@@ -54,6 +54,23 @@ fn counts_and_percentages_match_r() {
 }
 
 #[test]
+fn three_levels_of_nesting_and_layers_match_r() {
+    let hs = data("holzinger.csv");
+    let all = ["count", "row_percent", "column_percent", "table_percent"];
+    let b = table(&hs, serde_json::json!({ "rows": ["sex", "grade", "ageyr"], "nest": true, "columns": ["school"], "counts": all }));
+    assert!(matches(&b, "deep") > 100);
+    assert_eq!(b.tables[0].columns[..4], ["sex", "grade", "ageyr", ""]);
+    assert_eq!(b.tables[0].title, "ageyr within grade within sex");
+    let b = table(&hs, serde_json::json!({ "rows": ["sex", "grade"], "nest": true, "columns": ["ageyr"], "layers": ["school"], "counts": all }));
+    assert!(matches(&b, "layer") > 100);
+    // A table for each school.
+    assert_eq!(b.tables.len(), 2);
+    assert!(b.tables[0].title.ends_with("school = Grant-White") && b.tables[1].title.ends_with("school = Pasteur"), "{}", b.tables[0].title);
+    let s = table(&hs, serde_json::json!({ "rows": ["sex"], "layers": ["school"], "scale": ["x1"], "stats": ["n", "mean", "sd", "median", "min", "max", "sum"] }));
+    assert!(matches(&s, "layerscale") > 10);
+}
+
+#[test]
 fn summaries_of_numeric_variables_match_r() {
     let hs = data("holzinger.csv");
     let stats = ["n", "mean", "sd", "median", "min", "max", "sum"];
@@ -75,7 +92,8 @@ fn plain_refusals() {
     let hs = data("holzinger.csv");
     let err = |v: serde_json::Value| run(&hs, &serde_json::from_value::<Spec>(v).unwrap()).unwrap_err().to_string();
     assert!(err(serde_json::json!({ "rows": [] })).contains("at least one row variable"));
-    assert!(err(serde_json::json!({ "rows": ["sex"], "nest": true })).contains("exactly two"));
+    assert!(err(serde_json::json!({ "rows": ["sex"], "nest": true })).contains("two to six"));
+    assert!(err(serde_json::json!({ "rows": ["sex"], "layers": ["sex"] })).contains("layer variable can't"));
     assert!(err(serde_json::json!({ "rows": ["sex"], "counts": [] })).contains("at least one statistic"));
     assert!(err(serde_json::json!({ "rows": ["sex"], "scale": ["sex"] })).contains("both a category"));
 }

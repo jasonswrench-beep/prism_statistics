@@ -65,6 +65,14 @@ const MODEL_TEXT: &[&str] = &["sem", "sem_invariance", "pls"];
 
 /// Whether an operation's settings may be written into R code (`plain`), its model text aside.
 fn settings_are_plain(command: &str, args: &Value) -> bool {
+    // A chart's appearance (colors, notes) isn't written into R code: base graphics draw with their own.
+    if command == "chart" && args.get("appearance").is_some() {
+        let mut rest = args.clone();
+        if let Some(o) = rest.as_object_mut() {
+            o.remove("appearance");
+        }
+        return settings_are_plain(command, &rest);
+    }
     if MODEL_TEXT.contains(&command) && args["model"].is_string() {
         let mut rest = args.clone();
         rest["model"] = Value::Null;
@@ -122,12 +130,35 @@ fn r_num(x: f64) -> String {
 /// The lines that read the data file into `d`.
 fn read_data(p: &Project) -> Vec<String> {
     let Some(src) = &p.source else {
+        if let Some(o) = p.operations.first().filter(|o| o.command == "impute_missing") {
+            return vec![
+                format!("# The data are {} completed datasets of {}, one under another (imp 0 is the data as they were), made by", o.args["imputations"], o.args["from"].as_str().unwrap_or("the data")),
+                "# PrismStatistics's own imputation (R's mice would draw others). Save them from PrismStatistics with File › Export ›".into(),
+                "# Data as CSV, named \"imputed.csv\", then read them; mice::as.mids(d, .imp = \"imp\", .id = \"id\") makes a mids object.".into(),
+                "d <- read.csv(\"imputed.csv\", check.names = FALSE, na.strings = \"\")".into(),
+            ];
+        }
+        if p.operations.first().is_some_and(|o| o.command == "new_dataset") {
+            return vec!["# The data were typed in PrismStatistics; the lines below enter them again.".into(), "d <- data.frame()".into()];
+        }
         return vec!["# No data file was opened (only power analyses), so there is nothing to read.".into(), "d <- data.frame()".into()];
     };
+    let import = p.operations.iter().find(|o| o.command == "import");
+    if import.is_some_and(|o| o.args["pasted"].as_bool() == Some(true)) {
+        return vec![
+            "# The data were pasted from the clipboard. Save them from PrismStatistics with File › Export › Data as".into(),
+            "# tab-separated text, named \"Pasted data.tsv\", then:".into(),
+            "d <- read.delim(\"Pasted data.tsv\", check.names = FALSE, na.strings = \"\")".into(),
+        ];
+    }
+    let options = import.and_then(|o| serde_json::from_value::<prism_engine::import::TextOptions>(o.args["options"].clone()).ok()).filter(|o| !o.is_default());
     let name = &src.file_name;
     let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
     let path = q(name);
     let mut out = vec![format!("# The data: {name}. Put the file in R's working directory (getwd()) or give its full path.")];
+    if let Some(o) = &options {
+        out.extend(read_with_options(&path, &ext, o));
+    } else {
     match ext.as_str() {
         "csv" => out.push(format!("d <- read.csv({path}, check.names = FALSE, na.strings = \"\")")),
         "tsv" | "txt" | "tab" => out.push(format!("d <- read.delim({path}, check.names = FALSE, na.strings = \"\")")),
@@ -151,6 +182,7 @@ fn read_data(p: &Project) -> Vec<String> {
         }
         _ => out.push(format!("d <- read.csv({path}, check.names = FALSE, na.strings = \"\")  # adjust for this file type")),
     }
+    }
     if matches!(ext.as_str(), "xlsx" | "xlsm" | "xls") {
         // readxl gives every date cell as a date-time; the numbers here are days for dates, seconds for the others.
         for v in &p.dataset.variables {
@@ -166,6 +198,42 @@ fn read_data(p: &Project) -> Vec<String> {
     }
     for (from, to) in &src.report.renamed {
         out.push(format!("names(d)[names(d) == {}] <- {}  # renamed on import, as in PrismStatistics", q(from), q(to)));
+    }
+    out
+}
+
+/// R code reading a text file with the settings chosen in the import preview.
+fn read_with_options(path: &str, ext: &str, o: &prism_engine::import::TextOptions) -> Vec<String> {
+    let mut out = Vec::new();
+    let sep = match (o.delimiter.as_deref(), ext) {
+        (Some("tab"), _) | (None, "tsv" | "tab") => r#""\t""#,
+        (Some(";"), _) => r#"";""#,
+        (Some("|"), _) => r#""|""#,
+        (Some("space"), _) => r#"" ""#,
+        _ => r#"",""#,
+    };
+    let mut extra = vec![format!("sep = {sep}")];
+    if o.decimal.as_deref() == Some(",") {
+        extra.push(r#"dec = ",""#.into());
+    }
+    if o.skip > 0 {
+        extra.push(format!("skip = {}", o.skip));
+    }
+    extra.push(format!("header = {}", if o.header == Some(false) { "FALSE" } else { "TRUE" }));
+    if let Some(e) = o.encoding.as_deref().and_then(prism_engine::import::encoding_name) {
+        extra.push(format!("fileEncoding = {}", q(e)));
+    }
+    out.push(format!(r#"d <- read.table({path}, {}, check.names = FALSE, na.strings = "", quote = "\"", comment.char = "", stringsAsFactors = FALSE)"#, extra.join(", ")));
+    if o.header == Some(false) {
+        out.push(r#"names(d) <- paste0("V", seq_along(d))  # no names in the file, as in PrismStatistics"#.into());
+    }
+    if let Some(t) = o.thousands.as_deref().filter(|t| !t.is_empty()) {
+        let mark = if t == "space" { " " } else { t };
+        let dec = if o.decimal.as_deref() == Some(",") { "," } else { "." };
+        out.push(format!(r#"d[] <- lapply(d, function(v) {{ if (!is.character(v)) return(v); w <- sub({}, ".", gsub({}, "", v, fixed = TRUE), fixed = TRUE); n <- suppressWarnings(as.numeric(w)); if (all(is.na(v) | v == "" | !is.na(n))) n else v }})  # numbers with marks between thousands"#, q(dec), q(mark)));
+    }
+    if matches!(o.dates.as_deref(), Some("dmy" | "mdy" | "ymd")) {
+        out.push("# PrismStatistics read day, month and year text as dates; here they stay as text.".into());
     }
     out
 }
@@ -693,6 +761,7 @@ fn analysis(cmd: &str, a: &Value) -> Option<Vec<String>> {
         "survey_estimates" | "survey_regression" => {
             let ids = a["cluster"].as_str().map_or("~1".to_string(), |c| format!("~{}", f(c)));
             let strata = a["strata"].as_str().map(|s| format!(", strata = ~{}", f(s))).unwrap_or_default();
+            let strata = format!("{strata}{}", a["fpc"].as_str().map(|v| format!(", fpc = ~{}", f(v))).unwrap_or_default());
             o.push(format!("des <- survey::svydesign(id = {ids}{strata}, weights = ~{}, data = x)  # install.packages(\"survey\") once", f(a["weight"].as_str()?)));
             if cmd == "survey_estimates" {
                 let fun = if a["statistic"].as_str() == Some("total") { "svytotal" } else { "svymean" };
@@ -728,6 +797,69 @@ fn analysis(cmd: &str, a: &Value) -> Option<Vec<String>> {
             o.push(format!("m <- arima(na.omit({}), order = c({p}, {d}, {q}), method = \"ML\"{mean}); print(m); print(Box.test(residuals(m), lag = 10, type = \"Ljung-Box\", fitdf = {}))", col(a["variable"].as_str()?), p + q));
             if let Some(h) = a["forecast"].as_u64().filter(|h| *h > 0) {
                 o.push(format!("print(predict(m, n.ahead = {h}))"));
+            }
+        }
+        "propensity" => {
+            let t = f(a["treatment"].as_str()?);
+            let mut terms: Vec<String> = strs(&a["covariates"]).iter().map(|c| f(c)).collect();
+            for fa in a["factors"].as_array().into_iter().flatten() {
+                if let Some(n) = fa["name"].as_str() {
+                    terms.push(format!("factor({})", f(n)));
+                }
+            }
+            let tr = a["treated"].as_str().map_or_else(|| format!("as.numeric(factor({t})) == 2"), |e| format!("{t} == {}", q(e)));
+            o.push(format!("x$ps_treat <- as.integer({tr})"));
+            let rhs = terms.join(" + ");
+            if a["method"].as_str() == Some("matching") {
+                let cal = a["caliper"].as_f64().map(|c| format!(", caliper = {}", r_num(c))).unwrap_or_default();
+                o.push(format!("mt <- MatchIt::matchit(ps_treat ~ {rhs}, data = x, method = \"nearest\"{cal}); print(summary(mt))  # install.packages(\"MatchIt\") once"));
+                if let Some(y) = a["outcome"].as_str() {
+                    o.push(format!("md <- MatchIt::match.data(mt); fit <- lm({} ~ ps_treat, data = md, weights = weights); print(lmtest::coeftest(fit, vcov = sandwich::vcovCL, cluster = ~subclass))  # ATT", f(y)));
+                }
+            } else {
+                let est = if a["estimand"].as_str() == Some("att") { "ATT" } else { "ATE" };
+                o.push(format!("wt <- WeightIt::weightit(ps_treat ~ {rhs}, data = x, method = \"glm\", estimand = \"{est}\"); print(summary(wt)); print(cobalt::bal.tab(wt, un = TRUE))  # install.packages(c(\"WeightIt\", \"cobalt\")) once"));
+                if let Some(y) = a["outcome"].as_str() {
+                    o.push(format!("fit <- lm({} ~ ps_treat, data = x, weights = wt$weights); print(lmtest::coeftest(fit, vcov = sandwich::vcovHC, type = \"HC0\"))  # {est}", f(y)));
+                }
+            }
+        }
+        "iv_regression" => {
+            let y = f(a["dependent"].as_str()?);
+            let join = |k: &str| strs(&a[k]).iter().map(|c| f(c)).collect::<Vec<_>>();
+            let (en, ex, ins) = (join("endogenous"), join("exogenous"), join("instruments"));
+            let rhs = en.iter().chain(&ex).cloned().collect::<Vec<_>>().join(" + ");
+            let zs = ex.iter().chain(&ins).cloned().collect::<Vec<_>>().join(" + ");
+            o.push(format!("m <- ivreg::ivreg({y} ~ {rhs} | {zs}, data = x); print(summary(m, diagnostics = TRUE)); print(confint(m, level = {lv}))  # install.packages(\"ivreg\") once"));
+        }
+        "firth_logistic" => {
+            let y = f(a["dependent"].as_str()?);
+            let mut terms: Vec<String> = strs(&a["covariates"]).iter().map(|c| f(c)).collect();
+            for fa in a["factors"].as_array().into_iter().flatten() {
+                if let Some(n) = fa["name"].as_str() {
+                    terms.push(format!("factor({})", f(n)));
+                }
+            }
+            let ev = a["event"].as_str().map_or_else(|| format!("as.numeric(factor({y})) == 2"), |e| format!("{y} == {}", q(e)));
+            o.push(format!("x$firth_y <- as.integer({ev})"));
+            o.push(format!("m <- logistf::logistf(firth_y ~ {}, data = x, alpha = {}); print(summary(m))  # install.packages(\"logistf\") once", if terms.is_empty() { "1".to_string() } else { terms.join(" + ") }, r_num(1.0 - a["level"].as_f64().unwrap_or(0.95))));
+        }
+        "competing_risks" => {
+            let codes = |k: &str| a[k].as_array().map(|v| v.iter().filter_map(Value::as_f64).map(r_num).collect::<Vec<_>>().join(", ")).unwrap_or_default();
+            let (t, s) = (f(a["time"].as_str()?), f(a["status"].as_str()?));
+            o.push(format!("x$cr_status <- factor(ifelse({s} %in% c({}), \"event\", ifelse({s} %in% c({}), \"competing\", \"censored\")), levels = c(\"censored\", \"event\", \"competing\"))  # install.packages(\"survival\") once", codes("events"), codes("competing")));
+            let rhs = a["group"].as_str().map_or("1".to_string(), |g| format!("factor({})", f(g)));
+            o.push(format!("ci <- survival::survfit(survival::Surv({t}, cr_status) ~ {rhs}, data = x); print(summary(ci)); plot(ci, col = 1:4)  # cumulative incidence (Aalen-Johansen)"));
+            let mut terms: Vec<String> = strs(&a["covariates"]).iter().map(|c| f(c)).collect();
+            for fa in a["factors"].as_array().into_iter().flatten() {
+                if let Some(n) = fa["name"].as_str() {
+                    terms.push(format!("factor({})", f(n)));
+                }
+            }
+            if !terms.is_empty() {
+                o.push("x$cr_id <- seq_len(nrow(x))".into());
+                o.push(format!("fg <- survival::finegray(survival::Surv({t}, cr_status) ~ ., data = x, etype = \"event\", id = cr_id)"));
+                o.push(format!("m <- survival::coxph(survival::Surv(fgstart, fgstop, fgstatus) ~ {}, weights = fgwt, cluster = cr_id, data = fg); print(summary(m, conf.int = {lv}))  # Fine-Gray", terms.join(" + ")));
             }
         }
         "kaplan_meier" | "cox_regression" => {
@@ -775,6 +907,55 @@ fn analysis(cmd: &str, a: &Value) -> Option<Vec<String>> {
             let all: Vec<String> = std::iter::once(y.to_string()).chain(covs.iter().cloned()).chain(strs(&a["auxiliary"])).collect();
             o.push(format!("imp <- mice::mice(x[{}], m = {}, maxit = {}, method = \"norm\", seed = {}, printFlag = FALSE)  # install.packages(\"mice\") once", vec_r(&all), a["imputations"].as_u64().unwrap_or(20), a["iterations"].as_u64().unwrap_or(10), a["seed"].as_u64().unwrap_or(20_260_101) % 2_147_483_647));
             o.push(format!("print(summary(mice::pool(with(imp, lm({} ~ {}))), conf.int = TRUE, conf.level = {lv}))", f(y), covs.iter().map(|c| f(c)).collect::<Vec<_>>().join(" + ")));
+        }
+        "mi_analysis" => {
+            let kind = a["analysis"].as_str().unwrap_or("regression");
+            let y = a["outcome"].as_str().unwrap_or("");
+            let g = a["group"].as_str().unwrap_or("");
+            let preds = strs(&a["predictors"]);
+            let model: Vec<String> = match kind {
+                "descriptives" => strs(&a["variables"]),
+                "ttest" | "anova" => vec![y.to_string(), g.to_string()],
+                _ => std::iter::once(y.to_string()).chain(preds.iter().cloned()).collect(),
+            };
+            let all: Vec<String> = model.iter().cloned().chain(strs(&a["auxiliary"])).collect();
+            let method = option(&a["method"], &["pmm", "norm"])?;
+            o.push("# PrismStatistics imputes with its own generator; mice draws other imputations, so the pooled numbers will differ a little.".into());
+            o.push(format!("imp <- mice::mice(x[{}], m = {}, maxit = {}, method = \"{method}\", seed = {}, printFlag = FALSE)  # install.packages(\"mice\") once", vec_r(&all), a["imputations"].as_u64().unwrap_or(20), a["iterations"].as_u64().unwrap_or(10), a["seed"].as_u64().unwrap_or(20_260_101) % 2_147_483_647));
+            match kind {
+                "descriptives" => {
+                    for v in strs(&a["variables"]) {
+                        o.push(format!("print(summary(mice::pool(with(imp, lm({} ~ 1))), conf.int = TRUE, conf.level = {lv}))", f(&v)));
+                    }
+                }
+                "ttest" => {
+                    let gs: Vec<f64> = a["groups"].as_array().into_iter().flatten().filter_map(Value::as_f64).collect();
+                    let (g1, g2) = (gs.first().copied().unwrap_or(1.0), gs.get(1).copied().unwrap_or(2.0));
+                    o.push(format!("print(summary(mice::pool(with(imp, lm({} ~ I({} == {}), subset = {} %in% c({}, {})))), conf.int = TRUE, conf.level = {lv}))", f(y), f(g), r_num(g2), f(g), r_num(g1), r_num(g2)));
+                }
+                "anova" => {
+                    o.push(format!("print(summary(mice::pool(with(imp, lm({} ~ 0 + factor({})))), conf.int = TRUE, conf.level = {lv}))", f(y), f(g)));
+                    o.push(format!("print(mice::D1(with(imp, lm({} ~ factor({}))), with(imp, lm({} ~ 1))))", f(y), f(g), f(y)));
+                }
+                "logistic" => o.push(format!("print(summary(mice::pool(with(imp, glm({} ~ {}, family = binomial))), conf.int = TRUE, conf.level = {lv}, exponentiate = TRUE))", f(y), preds.iter().map(|c| f(c)).collect::<Vec<_>>().join(" + "))),
+                _ => o.push(format!("print(summary(mice::pool(with(imp, lm({} ~ {}))), conf.int = TRUE, conf.level = {lv}))", f(y), preds.iter().map(|c| f(c)).collect::<Vec<_>>().join(" + "))),
+            }
+        }
+        "glmm" => {
+            let y = f(a["dependent"].as_str()?);
+            let mut rhs: Vec<String> = strs(&a["covariates"]).iter().map(|c| f(c)).collect();
+            for fa in a["factors"].as_array().into_iter().flatten() {
+                if let Some(n) = fa["name"].as_str() {
+                    rhs.push(format!("factor({})", f(n)));
+                }
+            }
+            if let Some(o) = a["offset"].as_str() {
+                rhs.push(format!("offset({})", f(o)));
+            }
+            let rhs = if rhs.is_empty() { "1".to_string() } else { rhs.join(" + ") };
+            let fam = if a["family"].as_str() == Some("poisson") { "poisson" } else { "binomial" };
+            let agq = a["quadrature"].as_u64().unwrap_or(1);
+            o.push(format!("m <- lme4::glmer({y} ~ {rhs} + (1 | factor({})), family = {fam}, data = x, nAGQ = {agq}); print(summary(m)); print(confint(m, method = \"Wald\", level = {lv}))  # install.packages(\"lme4\") once", f(a["group"].as_str()?)));
         }
         "mixed_model" => {
             let y = f(a["dependent"].as_str()?);
@@ -1041,7 +1222,7 @@ fn analysis(cmd: &str, a: &Value) -> Option<Vec<String>> {
             o.push("library(geepack)  # install.packages(\"geepack\") once; rows must be sorted by cluster".to_string());
             o.push(format!("m <- geeglm({y} ~ {rhs}, id = {}{waves}, data = x, family = {fam}, corstr = \"{cs}\"); print(summary(m)); print(QIC(m))", f(a["cluster"].as_str()?)));
         }
-        "ordinal_regression" | "multinomial_regression" | "count_regression" => {
+        "ordinal_regression" | "multinomial_regression" | "count_regression" | "glm" => {
             let y = f(a["dependent"].as_str()?);
             let mut rhs: Vec<String> = strs(&a["covariates"]).iter().map(|c| f(c)).collect();
             for fa in a["factors"].as_array().into_iter().flatten() {
@@ -1053,6 +1234,23 @@ fn analysis(cmd: &str, a: &Value) -> Option<Vec<String>> {
             match cmd {
                 "ordinal_regression" => o.push(format!("m <- MASS::polr(factor({y}, ordered = TRUE) ~ {rhs}, data = x, Hess = TRUE); print(summary(m)); print(exp(cbind(OR = coef(m), confint.default(m))))")),
                 "multinomial_regression" => o.push(format!("m <- nnet::multinom(factor({y}) ~ {rhs}, data = x); print(summary(m)); print(exp(coef(m)))  # install.packages(\"nnet\") once")),
+                "glm" => {
+                    let fam = match a["family"].as_str().unwrap_or("gaussian") {
+                        "binomial" => "binomial",
+                        "poisson" => "poisson",
+                        "gamma" => "Gamma",
+                        "inverse_gaussian" => "inverse.gaussian",
+                        _ => "gaussian",
+                    };
+                    let link = match a["link"].as_str() {
+                        Some("inverse_squared") => "\"1/mu^2\"".to_string(),
+                        Some(l @ ("identity" | "log" | "logit" | "probit" | "cloglog" | "inverse" | "sqrt")) => format!("\"{l}\""),
+                        _ => String::new(),
+                    };
+                    let family = if link.is_empty() { format!("{fam}()") } else { format!("{fam}(link = {link})") };
+                    let off = a["offset"].as_str().map(|e| format!(" + offset({})", f(e))).unwrap_or_default();
+                    o.push(format!("m <- glm({y} ~ {rhs}{off}, family = {family}, data = x); print(summary(m)); print(confint.default(m, level = {lv}))"));
+                }
                 _ => {
                     let off = a["exposure"].as_str().map(|e| format!(" + offset(log({}))", f(e))).unwrap_or_default();
                     if a["family"].as_str() == Some("negative_binomial") {
@@ -1401,6 +1599,37 @@ fn analysis(cmd: &str, a: &Value) -> Option<Vec<String>> {
                 _ => return None,
             }
         }
+        "simulation" => {
+            // R's own generator draws other samples, so the numbers differ from PrismStatistics's by Monte Carlo error.
+            let (m, sd, n, reps) = (num(&a["mean"], 100.0), num(&a["sd"], 15.0), a["n"].as_u64().unwrap_or(30), a["reps"].as_u64().unwrap_or(1000));
+            let draw = match a["population"].as_str().unwrap_or("normal") {
+                "skewed" => format!("mu + {sd} * (rexp(k) - 1)"),
+                "uniform" => format!("mu + {sd} * sqrt(12) * (runif(k) - 0.5)"),
+                "binary" => "rbinom(k, 1, mu)".to_string(),
+                _ => format!("rnorm(k, mu, {sd})"),
+            };
+            o.push(format!("set.seed({})  # R's generator: the samples differ from PrismStatistics's, the pattern doesn't", a["seed"].as_u64().unwrap_or(2027)));
+            o.push(format!("draw <- function(k, mu = {m}) {draw}"));
+            match a["kind"].as_str().unwrap_or("sampling") {
+                "coverage" => {
+                    let lv = num(&a["level"], 0.95);
+                    let truth = m;
+                    o.push(format!("covered <- replicate({reps}, {{ ci <- t.test(draw({n}), conf.level = {lv})$conf.int; ci[1] <= {truth} && {truth} <= ci[2] }})"));
+                    o.push("print(c(coverage = mean(covered), mcse = sqrt(mean(covered) * (1 - mean(covered)) / length(covered))))".into());
+                }
+                "power" => {
+                    let (d, alpha) = (num(&a["effect"], 0.5), num(&a["alpha"], 0.05));
+                    let sd = if a["population"].as_str() == Some("binary") { format!("sqrt({m} * (1 - {m}))") } else { sd.to_string() };
+                    o.push(format!("p <- replicate({reps}, t.test(draw({n}, {m} + {d} * {sd}), draw({n}), var.equal = TRUE)$p.value)"));
+                    o.push(format!("print(c(power = mean(p < {alpha}), theory = power.t.test(n = {n}, delta = {d}, sig.level = {alpha})$power))"));
+                }
+                _ => {
+                    o.push(format!("means <- replicate({reps}, mean(draw({n})))"));
+                    o.push(format!("print(c(mean = mean(means), sd = sd(means), theory_se = {sd} / sqrt({n})))"));
+                    o.push(format!("hist(means, breaks = 30, freq = FALSE, main = \"Sampling distribution of the mean\"); curve(dnorm(x, {m}, {sd} / sqrt({n})), add = TRUE)"));
+                }
+            }
+        }
         "power" => {
             let alpha = num(&a["alpha"], 0.05);
             let solve_n = a["solve_for"].as_str() != Some("power");
@@ -1518,13 +1747,35 @@ pub fn script(p: &Project) -> String {
         if crate::record::is_note(&op.command) {
             continue;
         }
+        // The user's own R code (rbridge.rs) goes in as written: it is R already.
+        if op.command == "r_run" {
+            out.push(String::new());
+            out.push(format!("# Your own R code{}, run outside PrismStatistics as you wrote it:", op.args["title"].as_str().filter(|t| !t.trim().is_empty()).map(|t| format!(" ({})", t.replace('\n', " "))).unwrap_or_default()));
+            out.push("prism_table <- function(x, title = \"\") { cat(title, \"\\n\"); print(x); invisible(x) }".into());
+            out.push("local({".into());
+            out.extend(op.args["code"].as_str().unwrap_or("").lines().map(|l| format!("  {l}")));
+            out.push("})".into());
+            continue;
+        }
         if !settings_are_plain(&op.command, &op.args) {
             out.push(String::new());
             out.push(format!("# {} is left out: its settings hold characters that can't be written safely into R code.", op.command));
             continue;
         }
         match op.command.as_str() {
-            "import" | "update_variable" | "clear_results" => {}
+            "import" | "new_dataset" | "update_variable" | "clear_results" => {}
+            "add_variable" => {
+                let name = op.args["name"].as_str().unwrap_or("");
+                let na = if op.args["text"].as_bool() == Some(true) { "NA_character_" } else { "NA_real_" };
+                out.push(String::new());
+                out.push(format!("d[[{}]] <- rep({na}, nrow(d))  # a variable added in PrismStatistics", q(name)));
+            }
+            "compute_variable" if op.args.get("random").is_some() => {
+                let target = op.args["target"].as_str().unwrap_or("");
+                out.push(String::new());
+                out.push(format!("# Compute Variable {target} drew random numbers (SplitMix64, PrismStatistics random draws version {}, seed {}).", op.args["random"]["version"].as_u64().unwrap_or(1), op.args["random"]["seed"].as_u64().unwrap_or(0)));
+                out.push("# R's generators give other numbers, so they aren't drawn again here: export the data from PrismStatistics to keep them.".into());
+            }
             "compute_variable" => {
                 let a = &op.args;
                 out.push(String::new());
@@ -1702,6 +1953,19 @@ pub fn script(p: &Project) -> String {
                 out.push(String::new());
                 out.push(format!("d[{row}, {}] <- {value}  # a cell edited in Data View", q(name)));
             }
+            "replace_values" => {
+                let cells = op.args["cells"].as_array().cloned().unwrap_or_default();
+                out.push(String::new());
+                out.push(format!("# Replace: {} cells changed in Data View", cells.len()));
+                for c in &cells {
+                    let value = match &c[2] {
+                        Value::String(s) if s.parse::<f64>().is_ok() => s.clone(),
+                        Value::String(s) => q(s),
+                        _ => "NA".into(),
+                    };
+                    out.push(format!("d[{}, {}] <- {value}", c[0].as_u64().unwrap_or(0) + 1, q(c[1].as_str().unwrap_or(""))));
+                }
+            }
             "health_fix" => {
                 let fx = &op.args["fix"];
                 let name = fx["name"].as_str().unwrap_or("");
@@ -1827,6 +2091,12 @@ pub fn script(p: &Project) -> String {
                 // A chart is written as it was drawn: its result's settings hold the kind the Chart Builder suggested
                 // and the roles it took from the variables.
                 let drawn = (cmd == "chart").then(|| p.results.iter().find(|r| r.operation == op.seq).map(|r| r.bundle.settings.clone())).flatten().filter(|s| s["kind"].is_string());
+                // The stored settings come from the project file too, so they pass the same check as the operation's.
+                if drawn.as_ref().is_some_and(|s| !settings_are_plain(cmd, s)) {
+                    out.push(String::new());
+                    out.push(format!("# {cmd} is left out: its settings hold characters that can't be written safely into R code."));
+                    continue;
+                }
                 if let Some(code) = analysis(cmd, drawn.as_ref().unwrap_or(&op.args)) {
                     n += 1;
                     out.push(String::new());
@@ -1933,6 +2203,23 @@ mod tests {
             std::fs::write(std::path::Path::new(&dir).join("charts.R"), &r).unwrap();
             std::fs::write(std::path::Path::new(&dir).join("charts.csv"), "g,y,z,w\na,3,2,1\na,4,5,2\na,6,3,2\nb,5,6,4\nb,7,7,3\nb,9,8,5\n").unwrap();
         }
+    }
+
+    /// A chart's stored settings are read from the project file, so a hand-edited one is left out like a bad operation.
+    #[test]
+    fn a_charts_stored_settings_are_checked_too() {
+        let mut s = Session::new();
+        s.handle("open_text", json!({ "name": "charts.csv", "text": "g,y,z\na,3,2\na,4,5\nb,5,6\nb,7,7\n" })).unwrap();
+        s.handle("chart", json!({ "builder": true, "kind": "auto", "variables": ["y", "z"] })).unwrap();
+        let p = s.project.as_mut().unwrap();
+        p.results[0].bundle.settings["variables"] = json!(["y\"); system(\"calc", "z"]);
+        p.results[0].bundle.settings["kind"] = json!("scatter\"); unlink(\"x");
+        let script = super::script(s.project.as_ref().unwrap());
+        let code = r_code_only(&script);
+        for bad in ["system", "unlink", "calc"] {
+            assert!(!code.contains(bad), "{bad} outside a string or comment:\n{script}");
+        }
+        assert!(script.contains("# chart is left out: its settings hold characters"), "{script}");
     }
 
     #[test]

@@ -79,7 +79,7 @@ export function UnsavedDialog({ onSave, onDiscard, onClose }: { onSave: () => vo
 }
 
 /** Asks for the link of an online spreadsheet shared as "Anyone with the link". No sign-in, ever. */
-export function GoogleSheetDialog({ onOpen, onClose }: { onOpen: (url: string) => Promise<void>; onClose: () => void }) {
+export function SharedSheetDialog({ onOpen, onClose }: { onOpen: (url: string) => Promise<void>; onClose: () => void }) {
   const [url, setUrl] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);

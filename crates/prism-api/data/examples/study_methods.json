@@ -3,6 +3,15 @@
   "rows": 120,
   "title": "Study methods",
   "description": "120 students in three sections of an introductory course, taught by lecture or by active learning. Test scores before and after the unit, the final exam, weekly study hours, absences, satisfaction with the course, and a five-item test-anxiety scale.",
+  "question": "Do students taught by active learning do better on the final exam than students taught by lecture, and how much does weekly study time matter?",
+  "design": "Simulated as a class split into two teaching methods at random within three sections. Real classes are rarely assigned at random, so a difference between methods in real data could come from who chose each section. Pretest, posttest and exam are on a 0-100 scale; satisfaction has six students who didn't answer (-99, set as missing).",
+  "teaching_points": [
+    "Set -99 as a missing-value code before analysing satisfaction; left as a value, it drags the mean far down.",
+    "The pretest and posttest are the same students twice: a paired test, not an independent one.",
+    "anx3 is worded the other way round (calm, not worried); reverse-score it before a scale score or reliability.",
+    "passed is made from exam (70 or more), so it can't be an independent predictor of exam.",
+    "Absences are counts with many small values: a Poisson or negative binomial model fits them better than a linear one."
+  ],
   "try": [
     "Compare exam scores between the two methods (independent-samples t test)",
     "Compare pretest and posttest scores (paired-samples t test)",
@@ -259,5 +268,11 @@
       "label": "Classes missed",
       "measure": "scale"
     }
-  ]
+  ],
+  "provenance": {
+    "source": "Simulated by PrismStatistics (tools/make_examples.py) for teaching. No person's data are in it: every case and value was invented.",
+    "generator": "NumPy's default generator (PCG64), seed 2027; running the script again gives the same files.",
+    "licence": "Apache License 2.0, the same as PrismStatistics.",
+    "redistribution": "Free to copy, change and share, with or without PrismStatistics, for any purpose."
+  }
 }

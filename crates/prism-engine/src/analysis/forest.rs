@@ -70,6 +70,9 @@ pub struct Spec {
     pub importance: bool,
     #[serde(default = "seed")]
     pub seed: u64,
+    /// A training/test split: the forest is grown on the training cases and judged on the test cases.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holdout: Option<Holdout>,
 }
 
 const MISSING: usize = usize::MAX;
@@ -438,11 +441,23 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         }
         used.push(r);
     }
+    // The test cases leave `used` here, so everything below is the training cases' alone.
+    let test_used: Vec<usize> = match &spec.holdout {
+        Some(h) => {
+            let mask = h.test_mask(ds, &used)?;
+            let t: Vec<usize> = used.iter().zip(&mask).filter(|(_, m)| **m).map(|(r, _)| *r).collect();
+            used = used.iter().zip(&mask).filter(|(_, m)| !**m).map(|(r, _)| *r).collect();
+            t
+        }
+        None => Vec::new(),
+    };
     let n = used.len();
+    let mut present_classes: Vec<usize> = Vec::new();
     let (y, ylev): (Vec<f64>, Vec<String>) = if categorical_y {
         let mut present: Vec<usize> = used.iter().map(|&r| ys[r].value().expect("checked") as usize).collect();
         present.sort_unstable();
         present.dedup();
+        present_classes = present.clone();
         (used.iter().map(|&r| present.binary_search(&(ys[r].value().expect("checked") as usize)).expect("present") as f64).collect(), present.iter().map(|&k| ylevels[k].clone()).collect())
     } else {
         (used.iter().map(|&r| ys[r].value().expect("checked")).collect(), Vec::new())
@@ -474,6 +489,13 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         return Ok(b);
     }
     let g = Grower { x: &x, y: &y, classes, mtry, nodesize };
+    let xt: Vec<Pred> = cols.iter().map(|(_, p)| match p {
+        Pred::Num(v) => Pred::Num(test_used.iter().map(|&r| v[r]).collect()),
+        Pred::Cat(v, nc) => Pred::Cat(test_used.iter().map(|&r| v[r]).collect(), *nc),
+    }).collect();
+    let nt_test = test_used.len();
+    let mut test_sum = vec![0.0; nt_test];
+    let mut test_votes = vec![vec![0usize; classes.max(1)]; nt_test];
     let mut rng = SplitMix64::new(spec.seed);
     let mut oob_sum = vec![0.0; n];
     let mut oob_votes = vec![vec![0usize; classes.max(1)]; n];
@@ -509,6 +531,14 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         let pred: Vec<f64> = (0..n).map(|i| tree.predict(&x, i)).collect();
         for i in 0..n {
             fitted_sum[i] += pred[i];
+        }
+        for i in 0..nt_test {
+            let v = tree.predict(&xt, i);
+            if classes == 0 {
+                test_sum[i] += v;
+            } else {
+                test_votes[i][v as usize] += 1;
+            }
         }
         for &i in &oob {
             oob_count[i] += 1;
@@ -630,5 +660,20 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         b.diagnostics.push(Diagnostic { id: "oob".into(), title: "Out-of-bag cases".into(), state: DiagnosticState::ReviewNeeded, message: format!("{} cases were never out of bag; use more trees.", n - with_oob.len()) });
     }
     b.diagnostics.push(common::size_diagnostic(n, format!("{n} cases")));
+    if let Some(h) = &spec.holdout {
+        // The forest's prediction: the mean over trees, or the class most trees vote for (ties to the first class).
+        let preds: Vec<f64> = (0..nt_test)
+            .map(|i| if classes == 0 { test_sum[i] / spec.n_trees as f64 } else { (0..classes).fold(0, |a, c| if test_votes[i][c] > test_votes[i][a] { c } else { a }) as f64 })
+            .collect();
+        let yt: Vec<f64> = test_used
+            .iter()
+            .map(|&r| {
+                let v = ys[r].value().expect("checked");
+                if categorical_y { present_classes.binary_search(&(v as usize)).map_or(-1.0, |k| k as f64) } else { v }
+            })
+            .collect();
+        common::holdout_report(&mut b, &yt, &preds, &ylev, n, &h.words());
+        b.method_note = format!("{} The forest was grown on the training cases, with {}.", b.method_note, h.words());
+    }
     Ok(b)
 }

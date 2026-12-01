@@ -158,6 +158,29 @@ pub fn to_sav(ds: &Dataset, zsav: bool) -> Result<Vec<u8>> {
                 Measure::Scale => ambers::Measure::Scale,
             },
         );
+        // The format's role is coarser (Input, Target, None...); the exact role, units and notes go in attributes, which
+        // other programs keep and show (Variable View's custom attributes).
+        meta.variable_roles.insert(
+            v.name.clone(),
+            match v.role {
+                Some(crate::model::Role::Outcome) => ambers::constants::Role::Target,
+                Some(crate::model::Role::Predictor | crate::model::Role::Factor) | None => ambers::constants::Role::Input,
+                Some(_) => ambers::constants::Role::None,
+            },
+        );
+        let mut attrs: Vec<(String, Vec<String>)> = Vec::new();
+        if let Some(r) = v.role {
+            attrs.push(("prism_role".to_string(), vec![r.word().to_string()]));
+        }
+        if !v.units.is_empty() {
+            attrs.push(("units".to_string(), vec![v.units.clone()]));
+        }
+        if !v.notes.is_empty() {
+            attrs.push(("notes".to_string(), vec![v.notes.clone()]));
+        }
+        if !attrs.is_empty() {
+            meta.variable_attributes.insert(v.name.clone(), attrs.into_iter().collect());
+        }
         meta.variable_names.push(v.name.clone());
     }
     meta.number_columns = fields.len();
@@ -314,6 +337,9 @@ pub fn to_dta(ds: &Dataset) -> Result<(Vec<u8>, Vec<String>)> {
     }
     if measures {
         notes.push("Measures (nominal, ordinal, scale) aren't kept: a .dta file has no place for them.".into());
+    }
+    if ds.variables.iter().any(|v| v.role.is_some() || !v.units.is_empty() || !v.notes.is_empty()) {
+        notes.push("Roles, units and notes aren't kept in a .dta file; a .sav file or a project keeps them.".into());
     }
     if !long_labels.is_empty() {
         notes.push(format!("Labels longer than 80 characters were shortened: {}.", long_labels.join(", ")));

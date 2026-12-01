@@ -8,7 +8,9 @@
 //! Run again leave them out, and Undo doesn't remove them (they are edited or deleted in the record).
 //!
 //! The setting "hide generated paragraphs until the student has written an interpretation" is the operation
-//! `record_settings` (the last one counts).
+//! `record_settings` (the last one counts). An instructor can set it with a passphrase (interpretation practice,
+//! TEACH-02): then only that passphrase changes it. The passphrase is kept as a salted fingerprint, never as written; it
+//! keeps a student from switching practice off in the program, but it isn't a security control (the file can be edited).
 //!
 //! The record captures the work done in the project. It does not show how a student reasoned, and it does not prove who
 //! did the work.
@@ -18,11 +20,24 @@ use serde_json::{json, Value};
 
 use crate::{parse, Session};
 
-pub(crate) const KINDS: [&str; 7] = ["question", "reason", "diagnostics", "interpretation", "reflection", "comment", "guidance"];
+pub(crate) const KINDS: [&str; 8] = ["question", "prediction", "reason", "diagnostics", "interpretation", "reflection", "comment", "guidance"];
+
+/// A passphrase's salted fingerprint (FNV-1a, 64 bits, run twice over salt and text): enough to tell a typed passphrase
+/// from another, not to keep a determined person out.
+pub(crate) fn lock_print(salt: u64, pass: &str) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325 ^ salt;
+    for _ in 0..2 {
+        for b in salt.to_le_bytes().iter().chain(pass.trim().as_bytes()) {
+            h ^= u64::from(*b);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    h
+}
 
 /// Commands that write a note or a setting: in the record but not data changes.
 pub(crate) fn is_note(command: &str) -> bool {
-    matches!(command, "note" | "record_settings")
+    matches!(command, "note" | "record_settings" | "disclosure") || crate::guide::is_guide(command) || crate::teach::is_teach(command)
 }
 
 #[derive(Deserialize)]
@@ -123,9 +138,36 @@ impl Session {
                 #[derive(Deserialize)]
                 struct A {
                     hide_generated: bool,
+                    /// The instructor's passphrase, to set practice so a student can't switch it off.
+                    #[serde(default)]
+                    lock: Option<String>,
+                    /// The passphrase, to change practice that an instructor set.
+                    #[serde(default)]
+                    unlock: Option<String>,
                 }
                 let a: A = parse(args)?;
-                self.record("record_settings", json!({ "hide_generated": a.hide_generated }))?;
+                let p = self.project()?;
+                let current = p.operations.iter().rev().find(|o| o.command == "record_settings").map(|o| o.args.clone());
+                if let Some(lock) = current.as_ref().map(|c| &c["locked"]).filter(|l| l.is_object()) {
+                    let (salt, print) = (lock["salt"].as_u64().unwrap_or(0), lock["print"].as_u64().unwrap_or(0));
+                    match a.unlock.as_deref() {
+                        Some(pass) if lock_print(salt, pass) % (1u64 << 53) == print => {}
+                        Some(_) => return Err("That isn't the passphrase the instructor set.".into()),
+                        None => return Err("Your instructor set interpretation practice for this project, so it stays on. They can change it with their passphrase.".into()),
+                    }
+                }
+                let mut entry = json!({ "hide_generated": a.hide_generated });
+                if let Some(pass) = a.lock.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
+                    if !a.hide_generated {
+                        return Err("Practice set by an instructor hides the template paragraphs; tick that first.".into());
+                    }
+                    if pass.chars().count() < 4 {
+                        return Err("Choose a passphrase of at least 4 characters.".into());
+                    }
+                    let salt = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(7) % (1u64 << 53);
+                    entry["locked"] = json!({ "salt": salt, "print": lock_print(salt, pass) % (1u64 << 53), "by": "instructor" });
+                }
+                self.record("record_settings", entry)?;
                 self.record_view()
             }
             "reproduce" => self.reproduce(),
@@ -137,10 +179,25 @@ impl Session {
     pub(crate) fn record_view(&self) -> Result<Value, String> {
         let p = self.project()?;
         let mut hide = false;
+        let mut locked = false;
         let mut entries = Vec::new();
         for op in &p.operations {
             match op.command.as_str() {
-                "record_settings" => hide = op.args["hide_generated"].as_bool().unwrap_or(false),
+                "record_settings" => {
+                    hide = op.args["hide_generated"].as_bool().unwrap_or(false);
+                    locked = op.args["locked"].is_object();
+                }
+                "assignment" => {
+                    let text = match op.args["title"].as_str() {
+                        Some(t) => format!("The instructor set the assignment “{t}”"),
+                        None => "The instructor removed the assignment".to_string(),
+                    };
+                    entries.push(json!({ "seq": op.seq, "kind": "step", "by": "instructor", "text": text, "command": "assignment", "results": [] }));
+                }
+                "answer" => {
+                    let verdict = if op.args["correct"].as_bool() == Some(true) { "within the tolerance" } else { "not within the tolerance" };
+                    entries.push(json!({ "seq": op.seq, "kind": "step", "by": "student", "text": format!("Question {}: answered {} ({verdict})", op.args["question"].as_str().unwrap_or("?"), op.args["value"]), "command": "answer", "results": [] }));
+                }
                 "note" => {
                     let mut e = op.args.clone();
                     e["seq"] = json!(op.seq);
@@ -152,8 +209,15 @@ impl Session {
                 c => {
                     let results: Vec<Value> = p.results.iter().filter(|r| r.operation == op.seq).map(|r| json!({ "id": r.id, "title": r.bundle.title })).collect();
                     let what = match c {
+                        "import" if op.args["pasted"].as_bool() == Some(true) => "Pasted data from the clipboard".to_string(),
                         "import" => format!("Opened {}", op.args["file_name"].as_str().unwrap_or("the data")),
+                        "new_dataset" => "Started a new dataset".to_string(),
+                        "impute_missing" => format!("Imputed missing values in {} ({} datasets, seed {})", op.args["from"].as_str().unwrap_or("the data"), op.args["imputations"], op.args["seed"]),
                         "open_example" => "Opened example data".to_string(),
+                        "practice_data" => match op.args["student"].as_str() {
+                            Some(who) => format!("Made practice data for {who} (seed {})", op.args["random"]["seed"]),
+                            None => format!("Made practice data (seed {})", op.args["random"]["seed"]),
+                        },
                         _ => match crate::undo::label(c) {
                             Some(l) => l.to_string(),
                             None if !results.is_empty() => results[0]["title"].as_str().unwrap_or(c).to_string(),
@@ -167,7 +231,7 @@ impl Session {
         }
         // Which results the student has interpreted, so generated paragraphs can stay hidden until then.
         let interpreted: Vec<u64> = entries.iter().filter(|e| e["kind"] == "interpretation" && e["by"] == "student").filter_map(|e| e["result"].as_u64()).collect();
-        Ok(json!({ "entries": entries, "hide_generated": hide, "interpreted": interpreted, "review": self.review }))
+        Ok(json!({ "entries": entries, "hide_generated": hide, "locked": locked, "interpreted": interpreted, "review": self.review }))
     }
 
     /// Runs every result's analysis again on the data it was made from, and compares the new numbers with the stored
@@ -197,6 +261,11 @@ impl Session {
                 }
             };
             let Some(op) = p.operations.iter().find(|o| o.seq == r.operation) else { continue };
+            // R code from a project is never run by a check: only by the user's own Run again.
+            if op.command == "r_run" {
+                rows.push(json!({ "id": r.id, "title": title, "outcome": "not_compared", "detail": "It was computed outside PrismStatistics, by R; Check the numbers doesn't run R code. Run it again yourself to repeat it." }));
+                continue;
+            }
             let made = match crate::run_job(&data, &op.command, &op.args) {
                 Ok(m) => m,
                 Err(e) => {

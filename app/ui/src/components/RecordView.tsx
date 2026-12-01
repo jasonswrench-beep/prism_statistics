@@ -24,7 +24,10 @@ interface Check {
 
 export function RecordView({ results, review, record, onChanged, onExport }: { results: OutputItem[]; review: string | null; record: RecordState | null; onChanged: () => void; onExport: (format: 'docx' | 'html' | 'pdf') => void }) {
   const me: 'student' | 'instructor' = review ? 'instructor' : 'student';
-  const kinds = review ? ['comment'] : ['question', 'reason', 'diagnostics', 'interpretation', 'reflection'];
+  const kinds = review ? ['comment'] : ['question', 'prediction', 'reason', 'diagnostics', 'interpretation', 'reflection'];
+  // Interpretation practice set by an instructor (TEACH-02): the passphrase that sets or changes it.
+  const [pass, setPass] = useState('');
+  const [practiceOpen, setPracticeOpen] = useState(false);
   const [kind, setKind] = useState(kinds[0]);
   const [about, setAbout] = useState<string>('');
   const [text, setText] = useState('');
@@ -59,6 +62,12 @@ export function RecordView({ results, review, record, onChanged, onExport }: { r
     }
   };
   const needsResult = kind === 'reason' || kind === 'diagnostics' || kind === 'interpretation';
+  // The analysis plan (GUIDE-05), when one was recorded.
+  type Plan = { plans: { seq: number; text: string; at: string | null; amended: boolean; reason: string | null; results_before: number }[]; results: { id: number; title: string; status: string; words: string }[] };
+  const [plan, setPlan] = useState<Plan | null>(null);
+  useEffect(() => {
+    call<Plan>('plan_get').then(setPlan, () => setPlan(null));
+  }, [record]);
 
   return (
     <div className="recordview">
@@ -99,10 +108,49 @@ export function RecordView({ results, review, record, onChanged, onExport }: { r
       )}
       {!review && (
         <label className="check">
-          <input type="checkbox" checked={!!record?.hide_generated} onChange={(e) => act('record_settings', { hide_generated: e.target.checked })} /> Hide each template paragraph until its interpretation has been written here
+          <input type="checkbox" checked={!!record?.hide_generated} disabled={!!record?.locked} onChange={(e) => act('record_settings', { hide_generated: e.target.checked })} /> Hide each template paragraph until its interpretation has been written here
+          {record?.locked && <span className="fieldhint"> (set by your instructor)</span>}
         </label>
       )}
+      <details className="practice" open={practiceOpen} onToggle={(e) => setPracticeOpen((e.target as HTMLDetailsElement).open)}>
+        <summary>For instructors: interpretation practice</summary>
+        <p className="fieldhint">
+          Set practice on before handing the project out: each template paragraph stays hidden until the student has written their own interpretation of that result (and, if you ask, a prediction before running it). The numbers stay visible. Only your passphrase turns it off. The passphrase keeps it on in PrismStatistics; it isn’t a security control.
+        </p>
+        <span className="acknote">
+          <input type="password" aria-label="Instructor passphrase" placeholder="Passphrase" value={pass} onChange={(e) => setPass(e.target.value)} autoComplete="off" />
+          {record?.locked ? (
+            <button type="button" className="btn" disabled={!pass} onClick={async () => (await act('record_settings', { hide_generated: false, unlock: pass })) && setPass('')}>
+              Turn practice off
+            </button>
+          ) : (
+            <button type="button" className="btn" disabled={pass.trim().length < 4} onClick={async () => (await act('record_settings', { hide_generated: true, lock: pass })) && setPass('')}>
+              Set practice on, with this passphrase
+            </button>
+          )}
+        </span>
+      </details>
 
+      {plan && plan.plans.length > 0 && (
+        <section className="planview" aria-labelledby="planHead">
+          <h3 id="planHead">Analysis plan</h3>
+          {plan.plans.map((p) => (
+            <div key={p.seq}>
+              <p className="fieldhint">
+                {p.amended ? `Amended${p.at ? ` ${p.at}` : ''}: ${p.reason ?? ''}` : `Recorded${p.at ? ` ${p.at}` : ''}, with ${p.results_before} result${p.results_before === 1 ? '' : 's'} in the output then.`}
+              </p>
+              <pre className="plantext">{p.text}</pre>
+            </div>
+          ))}
+          <ul>
+            {plan.results.map((r) => (
+              <li key={r.id}>
+                <b>{r.title}</b>: {r.words}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
       <ol className="recordlist">
         {(record?.entries ?? []).map((e) => (
           <li key={e.seq} className={`rec ${e.by}`}>

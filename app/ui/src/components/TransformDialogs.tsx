@@ -1,8 +1,9 @@
 // Transform › Compute Variable…, Recode…, and Scale Score…: changes that make new variables from old ones. Each is
 // recorded like any other change, so results that used the old values are marked out of date.
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { call } from '../bridge';
+import { drawsRandom, FUNCTIONS, type FormulaFunction } from '../formulas';
 import type { DatasetInfo } from '../types';
 import { Modal } from './Modal';
 
@@ -60,19 +61,65 @@ export function useRun(onDone: Done, onClose: () => void) {
   return { error, running, run };
 }
 
+type ComputePreview = { rows: { row: number; old: string | null; new: string | null }[]; cases: number; valid: number; missing: number; changed: number | null; exists: boolean; text: boolean; seed: number | null };
+
+/** A seed for random draws, chosen when a formula first draws; below 2^53 so it survives JSON and scripts. */
+const freshSeed = () => Math.floor(Math.random() * 2 ** 31) * 1000 + Math.floor(Math.random() * 1000);
+
 export function ComputeDialog({ dataset, onClose, onDone, onPaste }: { dataset: DatasetInfo; onClose: () => void; onDone: Done; onPaste?: (command: string, args: unknown) => void }) {
   const [target, setTarget] = useState('');
   const [formula, setFormula] = useState('');
   const [label, setLabel] = useState('');
   const [replace, setReplace] = useState(false);
+  const [group, setGroup] = useState<FormulaFunction['group']>('Arithmetic');
+  const [picked, setPicked] = useState<string>('abs');
+  const [seedText, setSeedText] = useState(() => String(freshSeed()));
+  const [preview, setPreview] = useState<ComputePreview | null>(null);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  const formulaRef = useRef<HTMLTextAreaElement>(null);
   const { error, running, run } = useRun(onDone, onClose);
   const exists = dataset.variables.some((v) => v.name === target.trim());
-  const args = { target: target.trim(), formula, label: label || null, replace };
+  const random = drawsRandom(formula);
+  const seedOk = /^\d{1,15}$/.test(seedText.trim());
+  const seed = random && seedOk ? Number(seedText.trim()) : null;
+  const args = { target: target.trim(), formula, label: label || null, replace, ...(seed !== null ? { seed } : {}) };
+  // The preview follows the formula as it is typed: the first cases' new values, before anything changes (SCR04).
+  useEffect(() => {
+    setPreview(null);
+    setPreviewError(null);
+    if (!formula.trim() || !target.trim() || (random && !seedOk)) return;
+    let live = true;
+    const t = window.setTimeout(() => {
+      call<ComputePreview>('compute_preview', args).then(
+        (p) => live && setPreview(p),
+        (e: Error) => live && setPreviewError(e.message),
+      );
+    }, 300);
+    return () => {
+      live = false;
+      window.clearTimeout(t);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [formula, target, replace, seedText]);
+  /** Puts text into the formula where the cursor is. */
+  const insert = (text: string) => {
+    const el = formulaRef.current;
+    const at = el ? el.selectionStart : formula.length;
+    const to = el ? el.selectionEnd : formula.length;
+    const next = formula.slice(0, at) + text + formula.slice(to);
+    setFormula(next);
+    window.setTimeout(() => {
+      el?.focus();
+      el?.setSelectionRange(at + text.length, at + text.length);
+    }, 0);
+  };
+  const fn = FUNCTIONS.find((f) => f.name === picked);
+  const groups = [...new Set(FUNCTIONS.map((f) => f.group))];
   return (
     <Modal
       title="Compute Variable"
       onClose={onClose}
-      width={640}
+      width={820}
       footer={
         <>
           {onPaste && (
@@ -80,30 +127,130 @@ export function ComputeDialog({ dataset, onClose, onDone, onPaste }: { dataset: 
               Paste
             </button>
           )}
-          <Footer onClose={onClose} onRun={() => run('compute_variable', args)} disabled={!target.trim() || !formula.trim() || (exists && !replace)} running={running} action={exists ? 'Replace values' : 'Compute'} />
+          <Footer onClose={onClose} onRun={() => run('compute_variable', args)} disabled={!target.trim() || !formula.trim() || (exists && !replace) || (random && !seedOk) || !!previewError} running={running} action={exists ? 'Replace values' : 'Compute'} />
         </>
       }
     >
-      <label className="fieldlabel" htmlFor="cTarget">
-        Target variable
-      </label>
-      <input id="cTarget" className="textinput" autoFocus value={target} onChange={(e) => setTarget(e.target.value)} />
-      {exists && (
-        <label className="check">
-          <input type="checkbox" checked={replace} onChange={(e) => setReplace(e.target.checked)} /> {target.trim()} exists: replace its values
-        </label>
-      )}
-      <label className="fieldlabel" htmlFor="cFormula">
-        Formula <span className="fieldhint">R’s syntax: (pre + post) / 2, log(income + 1), ifelse(age &gt;= 18, 1, 0), rowmean(i1, i2, i3)</span>
-      </label>
-      <textarea id="cFormula" className="textinput" rows={3} value={formula} onChange={(e) => setFormula(e.target.value)} style={{ fontFamily: 'var(--mono, monospace)' }} />
-      <div className="fieldhint">
-        Variables: {dataset.variables.map((v) => v.name).join(', ')}. User-missing codes count as missing; a missing value makes the result missing. True and false become 1 and 0.
+      <div className="computegrid">
+        <div>
+          <label className="fieldlabel" htmlFor="cTarget">
+            Target variable
+          </label>
+          <input id="cTarget" className="textinput" autoFocus value={target} onChange={(e) => setTarget(e.target.value)} />
+          {exists && (
+            <label className="check">
+              <input type="checkbox" checked={replace} onChange={(e) => setReplace(e.target.checked)} /> {target.trim()} exists: replace its values
+            </label>
+          )}
+          <label className="fieldlabel" htmlFor="cFormula">
+            Formula <span className="fieldhint">R’s syntax: (pre + post) / 2, log(income + 1), ifelse(age &gt;= 18, 1, 0)</span>
+          </label>
+          <textarea id="cFormula" ref={formulaRef} className="textinput" rows={3} value={formula} onChange={(e) => setFormula(e.target.value)} style={{ fontFamily: 'var(--mono, monospace)' }} aria-describedby="cFormulaRules" />
+          <div className="fieldhint" id="cFormulaRules">
+            User-missing codes count as missing, and a missing value makes the result missing (except in the row functions and is.na). True and false become 1 and 0. A name with spaces goes in backticks: `my score`.
+          </div>
+          <label className="fieldlabel" htmlFor="cVars">
+            Variables <span className="fieldhint">double-click to add one</span>
+          </label>
+          <select id="cVars" className="listbox" size={5} onDoubleClick={(e) => insert((e.target as HTMLSelectElement).value)} onKeyDown={(e) => e.key === 'Enter' && insert((e.target as HTMLSelectElement).value)}>
+            {dataset.variables.map((v) => (
+              <option key={v.id} value={/^[\p{L}][\p{L}\p{N}_.]*$/u.test(v.name) ? v.name : `\`${v.name}\``}>
+                {v.name}
+                {v.label ? ` (${v.label})` : ''}
+              </option>
+            ))}
+          </select>
+          {random && (
+            <div className="field" style={{ marginTop: 8 }}>
+              <label className="fieldlabel" htmlFor="cSeed">
+                Random seed <span className="fieldhint">kept with the change, so the same draws come again</span>
+              </label>
+              <span style={{ display: 'flex', gap: 8 }}>
+                <input id="cSeed" className="textinput" inputMode="numeric" value={seedText} onChange={(e) => setSeedText(e.target.value)} aria-invalid={!seedOk} style={{ width: 200 }} />
+                <button type="button" className="btn" onClick={() => setSeedText(String(freshSeed()))}>
+                  New seed
+                </button>
+              </span>
+              {!seedOk && <div className="inline-err">A seed is a whole number of up to 15 digits.</div>}
+              <p className="fieldhint">Drawn by SplitMix64 (PrismStatistics random draws, version 1). R's generators give other numbers, so the R script doesn't draw them again.</p>
+            </div>
+          )}
+          <label className="fieldlabel" htmlFor="cLabel">
+            Label <span className="fieldhint">optional</span>
+          </label>
+          <input id="cLabel" className="textinput" value={label} onChange={(e) => setLabel(e.target.value)} />
+        </div>
+        <div className="functions" role="group" aria-label="Functions">
+          <label className="fieldlabel" htmlFor="cGroup">
+            Functions
+          </label>
+          <select id="cGroup" value={group} onChange={(e) => (setGroup(e.target.value as FormulaFunction['group']), setPicked(FUNCTIONS.find((f) => f.group === e.target.value)?.name ?? ''))}>
+            {groups.map((g) => (
+              <option key={g}>{g}</option>
+            ))}
+          </select>
+          <select className="listbox" size={7} aria-label={`${group} functions`} value={picked} onChange={(e) => setPicked(e.target.value)} onDoubleClick={() => fn && insert(`${fn.name}(`)}>
+            {FUNCTIONS.filter((f) => f.group === group).map((f) => (
+              <option key={f.name} value={f.name}>
+                {f.usage}
+              </option>
+            ))}
+          </select>
+          {fn && (
+            <div className="fnhelp" aria-live="polite">
+              <b>{fn.usage}</b>
+              <p>{fn.does}</p>
+              <p>
+                Example: <code>{fn.example}</code>
+              </p>
+              <span style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                <button type="button" className="btn" onClick={() => insert(`${fn.name}(`)}>
+                  Insert {fn.name}(
+                </button>
+                <button type="button" className="btn ghost" onClick={() => setFormula(fn.example)}>
+                  Use the example
+                </button>
+              </span>
+            </div>
+          )}
+        </div>
       </div>
-      <label className="fieldlabel" htmlFor="cLabel">
-        Label <span className="fieldhint">optional</span>
-      </label>
-      <input id="cLabel" className="textinput" value={label} onChange={(e) => setLabel(e.target.value)} />
+      <h3 className="previewhead">Preview</h3>
+      {previewError && (
+        <div className="errbox" role="alert">
+          {previewError} Nothing has changed.
+        </div>
+      )}
+      {!preview && !previewError && <p className="fieldhint">Give a target and a formula to see the first cases' new values here before anything changes.</p>}
+      {preview && (
+        <>
+          <p className="fieldhint" aria-live="polite">
+            {preview.valid.toLocaleString()} of {preview.cases.toLocaleString()} cases get a value{preview.missing ? `; ${preview.missing.toLocaleString()} stay missing` : ''}
+            {preview.changed !== null ? `; ${preview.changed.toLocaleString()} change from what ${target.trim()} holds now` : ''}. {preview.text ? 'The result is text.' : 'The result is numeric.'}
+          </p>
+          <div className="previewtable">
+            <table className="designtable">
+              <caption className="sr-only">The first cases: their values now and after the change</caption>
+              <thead>
+                <tr>
+                  <th scope="col">Case</th>
+                  {preview.exists && <th scope="col">{target.trim()} now</th>}
+                  <th scope="col">{preview.exists ? 'After' : target.trim()}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {preview.rows.map((r) => (
+                  <tr key={r.row} className={preview.exists && r.old !== r.new ? 'changed' : undefined}>
+                    <td>{r.row + 1}</td>
+                    {preview.exists && <td className={r.old === null ? 'miss' : undefined}>{r.old ?? 'missing'}</td>}
+                    <td className={r.new === null ? 'miss' : undefined}>{r.new ?? 'missing'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
       {error && <div className="errbox" role="alert">{error}</div>}
     </Modal>
   );

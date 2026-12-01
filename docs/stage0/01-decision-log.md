@@ -38,6 +38,7 @@ Draft 1 · November 10, 2026 · Mirrors the *Decisions* sheet of the tracker; th
   `tools/check_shared_stats.py` reports a newer tag or untagged changes in the core. PrismQDA, being public, keeps its
   own copy until the core repository is public.
 - **Status:** Proposed (recommendation changed 2026-11-11) · **Decision record:** —
+- **Approved (2026-11-30, product owner):** the shared statistics crate from openstage-core on Rust + Tauri 2 + React, as built, with the stack reviewed again at each yearly (major-version) planning.
 
 ## D04 Distribution and source licensing
 - **Before gate:** G0 · **Owner:** Product owner · **Spec:** §1, §17
@@ -56,6 +57,10 @@ Draft 1 · November 10, 2026 · Mirrors the *Decisions* sheet of the tracker; th
 - **Proposal:** Publish a version and metadata matrix before claiming SAV/DTA support. Starting target: SAV (uncompressed and bytecode-compressed; ZSAV as stretch), DTA formats 117–119. Fixtures cover value labels, user-missing ranges and discrete values, long strings, Unicode, dates, and `.dta` extended missing values (.a–.z).
 - **Status:** Direction set · **Decision record:** 2026-11-11, product owner: the first import set also includes **`.sas7bdat` data files**, **`.jasp` files (data only; the analyses inside them aren't carried over)** and **online spreadsheets**. **Online spreadsheets, decided 2026-11-11 by the product owner: shared link, no sign-in.** The user pastes the link of a sheet shared as "Anyone with the link"; PrismStatistics downloads it once as `.xlsx` and reads it like any workbook. No account, no sign-in, and nothing but the request for that sheet is sent, so private data stays private and the local-first rule (D04) holds apart from that one download. Private sheets can't be opened; a downloaded `.xlsx`/`.csv` always works offline.
 - **Built (2026-11-11):** `.sav`/`.zsav`, `.dta`, `.sas7bdat` (value labels from catalog files not yet read), `.jasp` data (JASP 0.17 and later) and online spreadsheet links. Checked against R's haven and, for JASP, the product owner's 118-file JASP data library.
+- **Matrix published (2026-11-30):** the version and metadata matrix is `docs/compatibility.md` (what each format's
+  versions keep and lose, read and written), with the test suites that check each line. Remaining for approval: the
+  product owner's sign-off.
+- **Approved (2026-11-30, product owner; condition met 2026-12-01):** the matrix in `docs/compatibility.md`, signed off once a `.dta` file with extended missing values (.a to .z) was checked against R (`dta_extended_reference.rs`). That check found labels on extended codes arriving as labels on large numbers; they are now left out.
 
 ## D07 Scripting and external execution
 - **Before gate:** G0 · **Owner:** Technical + statistical leads · **Spec:** §15
@@ -67,6 +72,7 @@ Draft 1 · November 10, 2026 · Mirrors the *Decisions* sheet of the tracker; th
 - **Proposal:** The defaults table in [05-v1-scope-and-defaults.md](05-v1-scope-and-defaults.md) §3. Key items: 95% intervals; two-sided tests; Welch t by default; listwise deletion per procedure; reference category chosen and stored by code; Type II sums of squares for additive models, with an **open question** on the interaction-model default; explicit multiplicity families; quantile type stated.
 - **To close:** each line is checked by reference runs, and the product owner signs it.
 - **Status:** Partly decided · **Decision record:** 2026-11-10, product owner preference: **Type III sums of squares (sum-to-zero contrasts) for two-way models with an interaction**, labeled in output with Type II one click away. 2026-11-11, product owner: **there is no separate statistical reviewer**; methods and defaults are validated by running the same data in R and the other reference packages the product owner has, and the product owner signs each line.
+- **Approved (2026-11-30, product owner):** every line of the defaults table, as the reference tests check it.
 
 ## D09 PDF export readiness
 - **Before gate:** G3 · **Owner:** Reporting + accessibility leads · **Spec:** OUT-04
@@ -85,6 +91,7 @@ Draft 1 · November 10, 2026 · Mirrors the *Decisions* sheet of the tracker; th
   **Done (2026-11-15, second round):** PSTAT-1 revision 1.1 has it (section 7.3, `PrismQDA case table 1`, with the part
   `case-table.json`). PrismStatistics recognises it on opening and keeps the part when saving; PrismQDA writes it.
 - **Conflict found (2026-11-11), needs the product owner:** PrismQDA's own roadmap puts t tests, one-way ANOVA, correlation, linear regression and the rank tests in *its* 1.0, and its `prismqda-stats` crate already computes them. If both apps share one statistics crate (D03), the "one implementation" goal holds even if PrismQDA keeps running tests. Either PrismQDA's roadmap changes to match this decision, or this decision changes to "shared engine, both apps may run tests".
+- **Decided (2026-11-30, product owner):** shared engine, both apps may run tests, always through the one shared statistics crate, so each test still has one implementation. This replaces "PrismQDA stays descriptive"; PrismQDA's roadmap stands.
 
 ## D11 Naming and visual identity
 - **Before gate:** G0 · **Owner:** Product owner + design lead · **Spec:** §1, §8
@@ -95,6 +102,7 @@ Draft 1 · November 10, 2026 · Mirrors the *Decisions* sheet of the tracker; th
 - **Before gate:** G1 · **Owner:** Product owner · **Spec:** §21
 - **Proposal:** No dates until G1 evidence exists.
 - **Status:** Partly decided · **Decision record:** 2026-11-11, product owner: the team is **the product owner and the AI assistant only**. No separate statistical reviewer (see D08). Major accessibility review is **deferred to the end**; simple accessibility questions go to the product owner. The product owner is the APA evaluator (D14). **Calendar:** the product owner wants to **use the product in spring 2027**, with both a Windows and a macOS (or web) version by then; the current focus is Windows only. This is far sooner than the full stage plan allows, so a reduced spring release has to be defined (see PLAN.md, *Spring 2027 target*).
+- **Decided (2026-11-30, product owner):** the spring 2027 release is the signed Windows release; macOS follows when the owner starts the Mac builds. No web version for spring.
 
 ## D13 Shared Prism look and feel *(new, not in spec v0.1)*
 - **Before gate:** G0 · **Owner:** Product owner + design lead
@@ -108,6 +116,7 @@ Draft 1 · November 10, 2026 · Mirrors the *Decisions* sheet of the tracker; th
 - **Release rule:** ships in 1.0 only if the evaluation in 10 §7 passes; otherwise it moves to a 1.x update without delaying 1.0.
 - **To close:** approve the contract; choose candidate models after the licence check under D04.
 - **Status:** Proposed (licence rule and evaluator decided) · **Decision record:** 2026-11-10, product owner: candidate models must have **permissive licences only (MIT or Apache-2.0 weights)**. 2026-11-11: the **product owner is the APA evaluator**. Contract approval is still open. **Built as an experimental feature, 2026-11-11** (Tools › AI writing; llama.cpp runtime, about 15–45 s per paragraph on the development PC; Qwen3-4B Apache-2.0, constrained to slots, checks from 10 §5, review before export; see 10 §6 for the spike results). The release decision under §7 is still open. 2026-11-11, product owner: the AI also drafts **methods and participant descriptions** from descriptive results (10 §3a), and it is **off by default but any user can turn it on** in one step; no instructor control is needed.
+- **Decided (2026-11-30, product owner):** the first release ships AI writing off by default and labeled Experimental; the evaluation in 10 §7 is run before it is called finished.
 
 ## D15 Connection for AI assistants (MCP) *(new, not in spec v0.1)*
 - **Before gate:** G0 (direction) · **Owner:** Product owner + technical lead · **Spec:** SEC-01, OUT-03

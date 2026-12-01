@@ -1,0 +1,384 @@
+//! Competing risks (`surv.competing`): when another event can happen first and prevent the one studied (death from
+//! another cause before relapse), Kaplan-Meier treats it as censoring and overstates the event's probability.
+//!
+//! * **Cumulative incidence** of the event, and of the competing events, overall or by group: the Aalen-Johansen
+//!   estimate, F_k(t) = Σ_{t_j ≤ t} S(t_j−) d_kj / n_j with S the Kaplan-Meier estimate of being free of every event, as
+//!   R's survfit gives for a multi-state status (its `pstate`).
+//! * **Fine-Gray regression** of the subdistribution hazard (when predictors are given): a Cox model in which a case
+//!   that had a competing event stays in the risk set, weighted by G(t−)/G(T_i−), G the Kaplan-Meier estimate of
+//!   remaining uncensored (censoring after events at tied times), as R's survival::finegray builds it; Efron's
+//!   handling of ties, and the robust (sandwich) variance clustered by case, as coxph(..., cluster = id) on those data.
+//!   exp(b) is the subdistribution hazard ratio.
+//!
+//! Not built: Gray's test (cmprsk) and intervals for the cumulative incidence.
+
+use prismqda_stats::dist::{norm_quantile, norm_two_sided};
+use serde::{Deserialize, Serialize};
+
+use super::common::{self, *};
+use super::linalg::{invert, Mat};
+use super::regression::{self, Factor};
+use crate::apa;
+use crate::chart::{self, Chart};
+use crate::error::{Error, Result};
+use crate::model::Dataset;
+use crate::result::{Cell, ResultBundle, Table};
+
+pub const METHOD_ID: &str = "surv.competing";
+pub const METHOD_VERSION: u32 = 1;
+
+fn d_level() -> f64 {
+    0.95
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Spec {
+    pub time: String,
+    pub status: String,
+    /// The status codes of the event studied.
+    pub events: Vec<f64>,
+    /// The status codes of the competing events. Any other code is censoring.
+    pub competing: Vec<f64>,
+    /// Cumulative incidence by the categories of this variable.
+    #[serde(default)]
+    pub group: Option<String>,
+    /// Fine-Gray predictors.
+    #[serde(default)]
+    pub covariates: Vec<String>,
+    #[serde(default)]
+    pub factors: Vec<Factor>,
+    #[serde(default = "d_level")]
+    pub level: f64,
+}
+
+/// 0 censored, 1 the event, 2 a competing event.
+type Obs = (f64, u8);
+
+/// Aalen-Johansen cumulative incidence at each distinct event time: (time, at risk, events, competing, F1, F2).
+pub fn cumulative_incidence(d: &[Obs]) -> Vec<(f64, usize, usize, usize, f64, f64)> {
+    let mut times: Vec<f64> = d.iter().filter(|o| o.1 > 0).map(|o| o.0).collect();
+    times.sort_by(f64::total_cmp);
+    times.dedup();
+    let (mut s, mut f1, mut f2) = (1.0, 0.0, 0.0);
+    let mut out = Vec::new();
+    for t in times {
+        let n = d.iter().filter(|o| o.0 >= t).count();
+        let d1 = d.iter().filter(|o| o.0 == t && o.1 == 1).count();
+        let d2 = d.iter().filter(|o| o.0 == t && o.1 == 2).count();
+        f1 += s * d1 as f64 / n as f64;
+        f2 += s * d2 as f64 / n as f64;
+        s *= 1.0 - (d1 + d2) as f64 / n as f64;
+        out.push((t, n, d1, d2, f1, f2));
+    }
+    out
+}
+
+/// The censoring distribution G(t) as a step function: (time, G just after it), censoring counted after events at
+/// tied times.
+fn censoring_km(d: &[Obs]) -> Vec<(f64, f64)> {
+    let mut times: Vec<f64> = d.iter().filter(|o| o.1 == 0).map(|o| o.0).collect();
+    times.sort_by(f64::total_cmp);
+    times.dedup();
+    let mut g = 1.0;
+    let mut out = Vec::new();
+    for t in times {
+        let at_risk = d.iter().filter(|o| o.0 > t || (o.0 == t && o.1 == 0)).count();
+        let c = d.iter().filter(|o| o.0 == t && o.1 == 0).count();
+        if at_risk > 0 {
+            g *= 1.0 - c as f64 / at_risk as f64;
+        }
+        out.push((t, g));
+    }
+    out
+}
+
+/// G(t−): the censoring survival just before t.
+fn g_before(g: &[(f64, f64)], t: f64) -> f64 {
+    g.iter().take_while(|(s, _)| *s < t).last().map_or(1.0, |x| x.1)
+}
+
+pub(crate) struct FineGray {
+    pub beta: Vec<f64>,
+    pub naive: Mat,
+    pub robust: Mat,
+    pub loglik: f64,
+}
+
+/// Fine-Gray by Newton's method on the weighted Efron partial likelihood; `x[j][i]` is predictor j of case i.
+pub(crate) fn fine_gray(d: &[Obs], x: &[Vec<f64>]) -> Option<FineGray> {
+    let n = d.len();
+    let p = x.len();
+    let g = censoring_km(d);
+    let last = d.iter().map(|o| o.0).fold(f64::NEG_INFINITY, f64::max);
+    let mut times: Vec<f64> = d.iter().filter(|o| o.1 == 1).map(|o| o.0).collect();
+    times.sort_by(f64::total_cmp);
+    times.dedup();
+    // Each case's weight in the risk set at time t, or 0 when it isn't in it.
+    let weight = |i: usize, t: f64| -> f64 {
+        let (ti, s) = d[i];
+        if ti >= t {
+            1.0
+        } else if s == 2 && t <= last {
+            g_before(&g, t) / g_before(&g, ti)
+        } else {
+            0.0
+        }
+    };
+    let wt: Vec<Vec<f64>> = times.iter().map(|&t| (0..n).map(|i| weight(i, t)).collect()).collect();
+    let eval = |beta: &[f64], resid: bool| -> (f64, Vec<f64>, Mat, Vec<Vec<f64>>) {
+        let r: Vec<f64> = (0..n).map(|i| (0..p).map(|j| beta[j] * x[j][i]).sum::<f64>().exp()).collect();
+        let mut ll = 0.0;
+        let mut gr = vec![0.0; p];
+        let mut h = vec![vec![0.0; p]; p];
+        let mut res = vec![vec![0.0; p]; if resid { n } else { 0 }];
+        for (k, &t) in times.iter().enumerate() {
+            let w = &wt[k];
+            let dead: Vec<usize> = (0..n).filter(|&i| d[i].0 == t && d[i].1 == 1).collect();
+            let dd = dead.len() as f64;
+            let risk: Vec<usize> = (0..n).filter(|&i| w[i] > 0.0).collect();
+            let s0r: f64 = risk.iter().map(|&i| w[i] * r[i]).sum();
+            let s0d: f64 = dead.iter().map(|&i| w[i] * r[i]).sum();
+            let s1r: Vec<f64> = (0..p).map(|j| risk.iter().map(|&i| w[i] * r[i] * x[j][i]).sum()).collect();
+            let s1d: Vec<f64> = (0..p).map(|j| dead.iter().map(|&i| w[i] * r[i] * x[j][i]).sum()).collect();
+            let s2r: Mat = (0..p).map(|a| (0..p).map(|c| risk.iter().map(|&i| w[i] * r[i] * x[a][i] * x[c][i]).sum()).collect()).collect();
+            let s2d: Mat = (0..p).map(|a| (0..p).map(|c| dead.iter().map(|&i| w[i] * r[i] * x[a][i] * x[c][i]).sum()).collect()).collect();
+            for &i in &dead {
+                ll += r[i].ln();
+                for j in 0..p {
+                    gr[j] += x[j][i];
+                }
+            }
+            let mut xbars = Vec::new();
+            for l in 0..dead.len() {
+                let f = l as f64 / dd;
+                let den = s0r - f * s0d;
+                ll -= den.ln();
+                let a: Vec<f64> = (0..p).map(|j| (s1r[j] - f * s1d[j]) / den).collect();
+                for j in 0..p {
+                    gr[j] -= a[j];
+                    for c in 0..p {
+                        h[j][c] -= (s2r[j][c] - f * s2d[j][c]) / den - a[j] * a[c];
+                    }
+                }
+                xbars.push((f, den, a));
+            }
+            if resid {
+                // Score residuals as coxph computes them for Efron's method, each times the case's weight at t.
+                let mean_xbar: Vec<f64> = (0..p).map(|j| xbars.iter().map(|xb| xb.2[j]).sum::<f64>() / dd).collect();
+                for &i in &risk {
+                    let is_dead = d[i].0 == t && d[i].1 == 1;
+                    for j in 0..p {
+                        let mut v = 0.0;
+                        if is_dead {
+                            v += x[j][i] - mean_xbar[j];
+                        }
+                        for (f, den, a) in &xbars {
+                            let haz = 1.0 / den;
+                            let share = if is_dead { 1.0 - f } else { 1.0 };
+                            v -= r[i] * share * haz * (x[j][i] - a[j]);
+                        }
+                        res[i][j] += w[i] * v;
+                    }
+                }
+            }
+        }
+        (ll, gr, h, res)
+    };
+    let mut beta = vec![0.0; p];
+    let (mut ll, _, _, _) = eval(&beta, false);
+    for _ in 0..100 {
+        let (_, gr, h, _) = eval(&beta, false);
+        let info: Mat = h.iter().map(|row| row.iter().map(|v| -v).collect()).collect();
+        let inv = invert(&info)?;
+        let step: Vec<f64> = (0..p).map(|a| (0..p).map(|c| inv[a][c] * gr[c]).sum()).collect();
+        let mut t = 1.0;
+        let mut moved = false;
+        while t > 1e-8 {
+            let nb: Vec<f64> = beta.iter().zip(&step).map(|(b, s)| b + t * s).collect();
+            let (nl, _, _, _) = eval(&nb, false);
+            if nl.is_finite() && nl >= ll - 1e-12 {
+                let small = step.iter().all(|s| (t * s).abs() < 1e-10);
+                beta = nb;
+                ll = nl;
+                moved = true;
+                if small {
+                    t = 0.0;
+                }
+                break;
+            }
+            t /= 2.0;
+        }
+        if !moved || t == 0.0 {
+            break;
+        }
+    }
+    let (ll, _, h, res) = eval(&beta, true);
+    let info: Mat = h.iter().map(|row| row.iter().map(|v| -v).collect()).collect();
+    let naive = invert(&info)?;
+    let meat: Mat = (0..p).map(|a| (0..p).map(|c| res.iter().map(|r| r[a] * r[c]).sum()).collect()).collect();
+    let robust: Mat = (0..p).map(|a| (0..p).map(|c| (0..p).map(|k| (0..p).map(|m| naive[a][k] * meat[k][m] * naive[m][c]).sum::<f64>()).sum()).collect()).collect();
+    Some(FineGray { beta, naive, robust, loglik: ll })
+}
+
+pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
+    check_level(spec.level)?;
+    if spec.events.is_empty() || spec.competing.is_empty() {
+        return Err(Error::Invalid("Give the status codes of the event studied and of the competing events.".into()));
+    }
+    if spec.events.iter().any(|e| spec.competing.contains(e)) {
+        return Err(Error::Invalid("A status code can't be both the event and a competing event.".into()));
+    }
+    let has_x = !spec.covariates.is_empty() || !spec.factors.is_empty();
+    // Cases: time and status valid (and the predictors, when given), time not negative.
+    let reg = regression::Spec { dependent: spec.time.clone(), covariates: spec.covariates.clone(), factors: spec.factors.clone(), level: spec.level, blocks: Vec::new(), interactions: Vec::new(), center: false, plots: false, robust: None, bayes: false, prior_scale: None };
+    let (used, cols, names, mut tally, total, t_label) = if has_x {
+        let pr = regression::prepare(ds, &reg)?;
+        (pr.used, pr.columns, pr.names, pr.tally, pr.total, pr.y_label)
+    } else {
+        let ts = numeric(ds, &spec.time)?;
+        let mut t = Tally::default();
+        let used: Vec<usize> = (0..ts.len()).filter(|&r| !t.check(&ts[r], "time")).collect();
+        (used, Vec::new(), Vec::new(), t, ts.len(), ds.variable(&spec.time)?.display_name().to_string())
+    };
+    let ss = numeric(ds, &spec.status)?;
+    let ts = numeric(ds, &spec.time)?;
+    let groups = spec.group.as_ref().map(|g| categories(ds, g)).transpose()?;
+    let mut keep = Vec::new();
+    for (k, &r) in used.iter().enumerate() {
+        if tally.check(&ss[r], "status") {
+            continue;
+        }
+        if let Some((gs, _)) = &groups {
+            if tally.check(&gs[r], "group") {
+                continue;
+            }
+        }
+        if ts[r].value().expect("checked") < 0.0 {
+            tally.add("negative time");
+            continue;
+        }
+        keep.push((k, r));
+    }
+    let obs: Vec<Obs> = keep
+        .iter()
+        .map(|&(_, r)| {
+            let s = ss[r].value().expect("checked");
+            (ts[r].value().expect("checked"), if spec.events.contains(&s) { 1 } else if spec.competing.contains(&s) { 2 } else { 0 })
+        })
+        .collect();
+    let n = obs.len();
+    let lv = level_text(spec.level);
+    let note = format!(
+        "Competing risks: cumulative incidence by the Aalen-Johansen estimator (as R's survfit with a multi-state status){}. Status codes other than the event's and the competing events' are censoring. Cases were used when time, status{} had valid values. Computed by PrismStatistics.",
+        if has_x { format!("; Fine-Gray regression of the subdistribution hazard, with the censoring weights of R's survival::finegray, Efron's method for ties and the robust variance clustered by case, with {lv} intervals") } else { String::new() },
+        if has_x { ", every predictor" } else { "" }
+    );
+    let mut b = common::bundle(METHOD_ID, METHOD_VERSION, format!("Competing Risks: {t_label}"), serde_json::to_value(spec).expect("a spec always serializes"), tally.accounting(total, n), note);
+    set(&mut b, "n", n as f64);
+    set(&mut b, "level", spec.level);
+    let n1 = obs.iter().filter(|o| o.1 == 1).count();
+    let n2 = obs.iter().filter(|o| o.1 == 2).count();
+    set(&mut b, "events", n1 as f64);
+    set(&mut b, "competing", n2 as f64);
+    if n1 == 0 {
+        fail(&mut b, "No case had the event studied.");
+        return Ok(b);
+    }
+    // Cumulative incidence, overall or by group.
+    let parts: Vec<(String, String, Vec<Obs>)> = match &groups {
+        Some((gs, levels)) => levels
+            .iter()
+            .enumerate()
+            .map(|(li, lv)| (lv.label.clone(), lv.key(), keep.iter().zip(&obs).filter(|((_, r), _)| gs[*r].value() == Some(li)).map(|(_, o)| *o).collect::<Vec<_>>()))
+            .filter(|p| !p.2.is_empty())
+            .collect(),
+        None => vec![("All cases".into(), "all".into(), obs.clone())],
+    };
+    let mut curves = Vec::new();
+    let mut rows = Vec::new();
+    for (label, key, part) in &parts {
+        let ci = cumulative_incidence(part);
+        let at_end = ci.last().map_or((0.0, 0.0), |c| (c.4, c.5));
+        set(&mut b, format!("cif.{key}.event"), at_end.0);
+        set(&mut b, format!("cif.{key}.competing"), at_end.1);
+        for (j, c) in ci.iter().enumerate() {
+            set(&mut b, format!("cif.{key}.{j}.time"), c.0);
+            set(&mut b, format!("cif.{key}.{j}.event"), c.4);
+            set(&mut b, format!("cif.{key}.{j}.competing"), c.5);
+        }
+        // A row at each quarter of the follow-up.
+        let tmax = part.iter().map(|o| o.0).fold(0.0, f64::max);
+        for q in [0.25, 0.5, 0.75, 1.0] {
+            let at = tmax * q;
+            let c = ci.iter().take_while(|c| c.0 <= at).last();
+            rows.push(vec![text(label), num(at, 2), count(part.iter().filter(|o| o.0 >= at).count()), num(c.map_or(0.0, |c| c.4), 3), num(c.map_or(0.0, |c| c.5), 3)]);
+        }
+        let mut pts = vec![(0.0, 0.0)];
+        for c in &ci {
+            let prev = pts.last().map_or(0.0, |p| p.1);
+            pts.push((c.0, prev));
+            pts.push((c.0, c.4));
+        }
+        pts.push((tmax, pts.last().map_or(0.0, |p| p.1)));
+        curves.push((label.clone(), pts));
+    }
+    b.tables.push(Table {
+        id: "cif".into(),
+        title: "Cumulative incidence".into(),
+        columns: vec!["Group".into(), t_label.clone(), "At risk".into(), "Event".into(), "Competing events".into()],
+        rows,
+        footnotes: vec![format!("The probability of having had the event (or a competing event) by each time, from the Aalen-Johansen estimator. {n1} cases had the event and {n2} a competing event; the rest were censored. Unlike 1 − Kaplan-Meier, it doesn't count the competing events as censoring.")],
+    });
+    let tmax = obs.iter().map(|o| o.0).fold(0.0, f64::max);
+    let alt = format!("Cumulative incidence of the event over {t_label}{}, ending at {}.", spec.group.as_ref().map_or(String::new(), |_| " by group".into()), parts.iter().zip(&curves).map(|(p, c)| format!("{} {}", p.0, apa::num(c.1.last().map_or(0.0, |x| x.1), 2))).collect::<Vec<_>>().join(", "));
+    b.charts.push(Chart { id: "cif".into(), title: "Cumulative incidence of the event".into(), alt: alt.clone(), svg: chart::scatter_curves(&[(0.0, 0.0), (tmax, 1.0)], &curves, &t_label, "Cumulative incidence", &alt) });
+    if has_x {
+        let x: Vec<Vec<f64>> = cols.iter().map(|c| keep.iter().map(|&(k, _)| c[k]).collect()).collect();
+        let Some(fg) = fine_gray(&obs, &x) else {
+            fail(&mut b, "The Fine-Gray model could not be fitted: the predictors may be collinear, or a predictor separates the cases with the event.");
+            return Ok(b);
+        };
+        let q = norm_quantile(1.0 - (1.0 - spec.level) / 2.0);
+        let mut rows = Vec::new();
+        for (j, name) in names.iter().enumerate() {
+            let (est, se, se0) = (fg.beta[j], fg.robust[j][j].sqrt(), fg.naive[j][j].sqrt());
+            let z = est / se;
+            let pv = norm_two_sided(z);
+            let key = format!("term.{}", j + 1);
+            set_text(&mut b, format!("{key}.label"), name.clone());
+            for (f, v) in [("b", est), ("se", se), ("se.naive", se0), ("z", z), ("p", pv), ("ratio", est.exp()), ("ratio.lower", (est - q * se).exp()), ("ratio.upper", (est + q * se).exp())] {
+                set(&mut b, format!("{key}.{f}"), v);
+            }
+            rows.push(vec![text(name), num(est, 4), num(se, 4), num(z, 3), common::p(pv), num(est.exp(), 3), num((est - q * se).exp(), 3), num((est + q * se).exp(), 3)]);
+        }
+        set(&mut b, "loglik", fg.loglik);
+        b.tables.push(Table {
+            id: "finegray".into(),
+            title: "Fine-Gray regression".into(),
+            columns: vec!["Predictor".into(), "b".into(), "Robust SE".into(), "z".into(), "p".into(), "Subdistribution HR".into(), format!("{lv} CI lower"), format!("{lv} CI upper")],
+            rows,
+            footnotes: vec!["A subdistribution hazard ratio above 1 means the event's cumulative incidence rises faster with the predictor. It describes the incidence in the presence of the competing events, not the event's own (cause-specific) hazard.".into()],
+        });
+        let _ = Cell::Empty;
+    }
+    Ok(b)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_small_example_matches_survfit_and_finegray() {
+        let d: Vec<Obs> = [(1.0, 1), (2.0, 2), (2.0, 0), (3.0, 1), (4.0, 2), (5.0, 1), (5.0, 0), (6.0, 2), (7.0, 1), (8.0, 0)].to_vec();
+        let ci = cumulative_incidence(&d);
+        let want = [(0.1, 0.0), (0.1, 0.1), (0.2142857, 0.1), (0.2142857, 0.2142857), (0.3285714, 0.2142857), (0.3285714, 0.3666667), (0.4809524, 0.3666667)];
+        for (c, w) in ci.iter().zip(want) {
+            assert!((c.4 - w.0).abs() < 1e-6 && (c.5 - w.1).abs() < 1e-6, "{c:?} vs {w:?}");
+        }
+        let x = vec![vec![0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0]];
+        let fg = fine_gray(&d, &x).unwrap();
+        assert!((fg.beta[0] + 0.2315106).abs() < 1e-6, "{}", fg.beta[0]);
+        assert!((fg.naive[0][0].sqrt() - 1.003762).abs() < 1e-5, "{}", fg.naive[0][0].sqrt());
+    }
+}

@@ -30,6 +30,15 @@ pub const ROLLBACK_ENDPOINT: &str = "https://github.com/jasonswrench-beep/prism_
 /// Where installers are fetched from: each release's own files, `<DOWNLOADS>v<version>/<installer>`.
 pub const DOWNLOADS: &str = "https://github.com/jasonswrench-beep/prism_statistics/releases/download/";
 
+/// The teaching channel (TEACH-06): the release a course stays on for its term. The maintainer points the `teaching`
+/// release's `latest.json` at that version and moves it only between terms; a copy on this channel is offered that
+/// version, newer or older than its own, and nothing else.
+pub const TEACHING_ENDPOINT: &str = "https://github.com/jasonswrench-beep/prism_statistics/releases/download/teaching/latest.json";
+
+/// Numerical-defect advisories (T5-03), with the newest release, signed with the update key under the name
+/// `advisories.json`.
+pub const ADVISORIES: &str = "https://github.com/jasonswrench-beep/prism_statistics/releases/latest/download/advisories.json";
+
 /// The public half of the update key (the text of the `.pub` file `tools/make-update-key.ps1` makes). Empty until that is
 /// done, and then the updater is "not set up".
 pub const PUBKEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDQ1OTQ5MDk1MjYxNjRFRkMKUldUOFRoWW1sWkNVUldGdnV6QUMzZUFCV3dBUWg1aUFHN2Vtd3Z5R3Q5L01MWGxaNGMxeTBnYWUK";
@@ -62,6 +71,11 @@ impl Feed {
     /// The feed for Return to the previous version.
     pub fn rollback() -> Feed {
         Feed { endpoint: setting("PRISM_ROLLBACK_ENDPOINT", ROLLBACK_ENDPOINT), pubkey: setting("PRISM_UPDATE_PUBKEY", PUBKEY), downloads: setting("PRISM_UPDATE_DOWNLOADS", DOWNLOADS) }
+    }
+
+    /// The teaching channel's feed.
+    pub fn teaching() -> Feed {
+        Feed { endpoint: setting("PRISM_TEACHING_ENDPOINT", TEACHING_ENDPOINT), pubkey: setting("PRISM_UPDATE_PUBKEY", PUBKEY), downloads: setting("PRISM_UPDATE_DOWNLOADS", DOWNLOADS) }
     }
 
     /// True when both the address and the key are present. Without them nothing is ever requested.
@@ -187,6 +201,36 @@ pub async fn install<R: Runtime>(app: &AppHandle<R>, feed: &Feed, before_exit: i
     .map_err(|e| format!("The update wasn't installed: {e}"))?;
     update.install(bytes).map_err(|e| format!("The update wasn't installed: {e}"))?;
     Ok(json!({ "installed": true, "version": update.version }))
+}
+
+/// The teaching channel: the term's release, whether it is newer than this copy or older. `install` false only says
+/// which; true downloads, checks and installs it as `install` and `rollback` do.
+pub async fn teaching<R: Runtime>(app: &AppHandle<R>, feed: &Feed, install: bool, before_exit: impl Fn() + Send + Sync + 'static) -> Result<Value, String> {
+    if !feed.is_set_up() {
+        return Err(NOT_SET_UP.into());
+    }
+    if let Some(u) = check_update(app, feed).await? {
+        if !install {
+            return Ok(json!({ "available": true, "direction": "newer", "version": u.version, "notes": u.body.clone().unwrap_or_default() }));
+        }
+        return self::install(app, feed, before_exit).await;
+    }
+    let older = rollback(app, feed, install, before_exit).await?;
+    if older["available"] == false {
+        return Ok(json!({ "available": false, "current": true }));
+    }
+    let mut v = older;
+    v["direction"] = json!("older");
+    Ok(v)
+}
+
+/// The advisories file, checked against the update key and the name it was signed under.
+pub fn advisories_checked(bytes: &[u8], signature: &str, pubkey: &str) -> Result<(), String> {
+    let name = signed_name(bytes, signature, pubkey).map_err(|e| format!("The advisories' signature doesn't check out ({e}), so they weren't read."))?;
+    if name != "advisories.json" {
+        return Err(format!("The file was signed as {name}, not as advisories.json, so it wasn't read."));
+    }
+    Ok(())
 }
 
 /// Return to the previous version: `install` false only says which older version is offered; true downloads it,

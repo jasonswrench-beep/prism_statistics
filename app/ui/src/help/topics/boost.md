@@ -20,6 +20,9 @@ Choose **Analyze › Classify › Gradient Boosting**. Move the outcome into **O
 - **Cross-validation folds to choose the trees (0: none)**: 5.
 - **Seed**: 20260101.
 
+## Training and test cases
+Cross-validation estimates how the model does on new data; a test set measures it. Give **Hold out for testing (%)** (such as 25) to keep a random share of the cases out of the fitting altogether, drawn with the **Seed of the split** so the same cases are held out every time; or put a variable in **Test cases** that is 1 for the cases to hold out (any other value is training). The model is fitted, and cross-validated, on the training cases only. **Performance on the test cases** then gives the RMSE, MAE and R² (a numeric outcome) or the accuracy and each class's correct predictions (categories) for cases the model never saw. Use the test set once, at the end: choosing settings by its numbers makes them optimistic again.
+
 ## What you get
 - The number of trees used: chosen by cross-validation when folds are on, which guards against overfitting.
 - Model performance at that number: training and cross-validated RMSE and R² for a numeric outcome, or Bernoulli deviance and accuracy for a two-category one.
@@ -28,3 +31,4 @@ Choose **Analyze › Classify › Gradient Boosting**. Move the outcome into **O
 
 ## Checked against
 R's gbm.
+The test-set scoring was checked against R's predict on the same split (rpart, randomForest, gbm and cv.glmnet), each in a setting where both programs are deterministic.

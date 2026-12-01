@@ -8,8 +8,11 @@
 //!
 //! Variances are by linearization with the "ultimate cluster" estimator: each estimate's influence values are summed
 //! within each cluster (PSU), and the PSU totals vary around their stratum mean, V = Σₕ nₕ/(nₕ−1) Σᵢ (zₕᵢ − z̄ₕ)². With no
-//! clusters each case is its own PSU; with no strata there is one stratum. Sampling is treated as with replacement at
-//! the first stage (no finite population correction). Tests use the design's degrees of freedom: PSUs minus strata.
+//! clusters each case is its own PSU; with no strata there is one stratum. Without a finite population correction the
+//! first stage is treated as sampled with replacement. With one (DAT-13), it was sampled without replacement: each
+//! stratum's term is multiplied by (1 − f), f the share of the stratum's PSUs sampled, from the `fpc` variable as a
+//! population size (more than 1: f = PSUs sampled / PSUs in the population) or as the sampling fraction (1 or less), as
+//! R's svydesign takes it. Tests use the design's degrees of freedom: PSUs minus strata.
 
 use prismqda_stats::dist::{norm_quantile, t_quantile, t_two_sided};
 use serde::{Deserialize, Serialize};
@@ -37,6 +40,10 @@ pub struct Design {
     pub strata: Option<String>,
     #[serde(default)]
     pub cluster: Option<String>,
+    /// Finite population correction: the population size of each stratum in PSUs, or the sampling fraction, constant
+    /// within a stratum. None: the first stage was sampled with replacement.
+    #[serde(default)]
+    pub fpc: Option<String>,
 }
 
 /// Each case's weight, stratum and PSU (as category indices), for the cases with them valid.
@@ -47,12 +54,16 @@ struct DesignRows {
     psu: Vec<usize>,
     n_strata: usize,
     n_psu: usize,
+    /// Each case's finite population correction value, when the design has one.
+    fpc: Option<Vec<f64>>,
 }
 
 fn design_rows(ds: &Dataset, d: &Design, tally: &mut Tally, candidates: &[usize]) -> Result<DesignRows> {
     let wc = numeric(ds, &d.weight)?;
     let st = d.strata.as_ref().map(|s| categories(ds, s)).transpose()?;
     let cl = d.cluster.as_ref().map(|c| categories(ds, c)).transpose()?;
+    let fc = d.fpc.as_ref().map(|f| numeric(ds, f)).transpose()?;
+    let mut fpc = Vec::new();
     let (mut rows, mut w, mut stratum, mut psu_raw) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for &r in candidates {
         if tally.check(&wc[r], "weight") {
@@ -81,6 +92,16 @@ fn design_rows(ds: &Dataset, d: &Design, tally: &mut Tally, candidates: &[usize]
             }
             None => None,
         };
+        if let Some(f) = &fc {
+            if tally.check(&f[r], "finite population correction") {
+                continue;
+            }
+            let v = f[r].value().expect("checked");
+            if v <= 0.0 {
+                return Err(Error::Invalid(format!("The finite population correction must be a population size or a sampling fraction above 0; case {} has {}.", r + 1, apa::num(v, 3))));
+            }
+            fpc.push(v);
+        }
         rows.push(r);
         w.push(wv);
         stratum.push(s);
@@ -95,7 +116,16 @@ fn design_rows(ds: &Dataset, d: &Design, tally: &mut Tally, candidates: &[usize]
     let mut strata_used = stratum.clone();
     strata_used.sort_unstable();
     strata_used.dedup();
-    Ok(DesignRows { n_strata: strata_used.len(), n_psu: uniq.len(), rows, w, stratum, psu })
+    // The correction is the stratum's: the same for every case in it.
+    if fc.is_some() {
+        for s in &strata_used {
+            let vals: Vec<f64> = (0..rows.len()).filter(|&i| stratum[i] == *s).map(|i| fpc[i]).collect();
+            if vals.iter().any(|v| (v - vals[0]).abs() > 1e-9 * vals[0].abs().max(1.0)) {
+                return Err(Error::Invalid("The finite population correction must be the same for every case in a stratum.".into()));
+            }
+        }
+    }
+    Ok(DesignRows { n_strata: strata_used.len(), n_psu: uniq.len(), rows, w, stratum, psu, fpc: fc.map(|_| fpc) })
 }
 
 /// The ultimate-cluster covariance of estimators with influence values `z` (cases × parameters).
@@ -104,11 +134,13 @@ fn ultimate_cluster(z: &[Vec<f64>], d: &DesignRows) -> Option<Mat> {
     // PSU totals and each PSU's stratum.
     let mut tot = vec![vec![0.0; k]; d.n_psu];
     let mut psu_stratum = vec![0usize; d.n_psu];
+    let mut psu_fpc = vec![None; d.n_psu];
     for (i, zi) in z.iter().enumerate() {
         for (a, v) in zi.iter().enumerate() {
             tot[d.psu[i]][a] += v;
         }
         psu_stratum[d.psu[i]] = d.stratum[i];
+        psu_fpc[d.psu[i]] = d.fpc.as_ref().map(|f| f[i]);
     }
     let mut strata: Vec<usize> = psu_stratum.clone();
     strata.sort_unstable();
@@ -121,10 +153,16 @@ fn ultimate_cluster(z: &[Vec<f64>], d: &DesignRows) -> Option<Mat> {
             return None;
         }
         let mean: Vec<f64> = (0..k).map(|a| members.iter().map(|&p| tot[p][a]).sum::<f64>() / nh).collect();
+        // Without replacement: (1 - f), f = PSUs sampled / PSUs in the stratum's population, or the fraction given.
+        let keep = match psu_fpc[members[0]] {
+            Some(n) if n > 1.0 => 1.0 - nh / n,
+            Some(f) => 1.0 - f,
+            None => 1.0,
+        };
         for &p in &members {
             for a in 0..k {
                 for c in 0..k {
-                    v[a][c] += nh / (nh - 1.0) * (tot[p][a] - mean[a]) * (tot[p][c] - mean[c]);
+                    v[a][c] += keep * nh / (nh - 1.0) * (tot[p][a] - mean[a]) * (tot[p][c] - mean[c]);
                 }
             }
         }
@@ -134,10 +172,11 @@ fn ultimate_cluster(z: &[Vec<f64>], d: &DesignRows) -> Option<Mat> {
 
 fn describe_design(ds: &Dataset, d: &Design, dr: &DesignRows) -> Result<String> {
     Ok(format!(
-        "Weights: {}{}{}; {} PSUs in {} strat{} (design df = {}).",
+        "Weights: {}{}{}{}; {} PSUs in {} strat{} (design df = {}).",
         ds.variable(&d.weight)?.display_name(),
         d.strata.as_ref().map(|s| ds.variable(s).map(|v| format!("; strata: {}", v.display_name()))).transpose()?.unwrap_or_default(),
         d.cluster.as_ref().map(|c| ds.variable(c).map(|v| format!("; clusters (PSUs): {}", v.display_name()))).transpose()?.unwrap_or_default(),
+        d.fpc.as_ref().map(|f| ds.variable(f).map(|v| format!("; sampled without replacement at the first stage, finite population correction from {}", v.display_name()))).transpose()?.unwrap_or_default(),
         dr.n_psu,
         dr.n_strata,
         if dr.n_strata == 1 { "um" } else { "a" },
@@ -178,7 +217,7 @@ pub fn estimates(ds: &Dataset, spec: &EstimatesSpec) -> Result<ResultBundle> {
     let lv = level_text(spec.level);
     let what = if spec.statistic == Statistic::Mean { "means (and proportions)" } else { "totals" };
     let design_text = describe_design(ds, &spec.design, &dr)?;
-    let note = format!("Design-based {what} with linearization standard errors (ultimate-cluster variance, with replacement at the first stage), as R's survey package; {lv} intervals use the normal distribution, as its confint. {design_text} Each variable uses the cases where it is valid. Computed by PrismStatistics.");
+    let note = format!("Design-based {what} with linearization standard errors (ultimate-cluster variance, {} at the first stage), as R's survey package; {lv} intervals use the normal distribution, as its confint. {design_text} Each variable uses the cases where it is valid. Computed by PrismStatistics.", if spec.design.fpc.is_some() { "without replacement" } else { "with replacement" });
     let mut b = common::bundle(ESTIMATES, METHOD_VERSION, format!("Survey Estimates: {}", spec.variables.join(", ")), serde_json::to_value(spec).expect("a spec always serializes"), tally.accounting(total, dr.rows.len()), note);
     set(&mut b, "level", spec.level);
     set(&mut b, "psu", dr.n_psu as f64);

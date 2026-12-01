@@ -17,6 +17,8 @@ interface UpdateState {
 
 interface UpdateFound {
   available: boolean;
+  /** The teaching channel: whether the term's release is newer or older than this copy. */
+  direction?: 'newer' | 'older';
   version?: string;
   notes?: string;
   date?: string;
@@ -39,6 +41,8 @@ export function UpdatesDialog({ onClose }: { onClose: () => void }) {
   const [percent, setPercent] = useState<number | null>(null);
   const [daily, setDaily] = useState(getSettings().updateDaily);
   const [lastCheck, setLastCheck] = useState(getSettings().updateLastCheck);
+  const [channel, setChannel] = useState(getSettings().updateChannel);
+  const teaching = channel === 'teaching';
 
   useEffect(() => {
     if (!desktop) return;
@@ -55,7 +59,7 @@ export function UpdatesDialog({ onClose }: { onClose: () => void }) {
     setError(null);
     setPhase('checking');
     try {
-      const r = await call<UpdateFound>('update.check');
+      const r = await call<UpdateFound>(teaching ? 'update.teaching_check' : 'update.check');
       checked();
       setFound(r);
       setPhase(r.available ? 'found' : 'current');
@@ -72,7 +76,7 @@ export function UpdatesDialog({ onClose }: { onClose: () => void }) {
     try {
       const { listen } = await import('@tauri-apps/api/event');
       stop = await listen<{ received: number; total: number | null }>('update-progress', (e) => setPercent(progressPercent(e.payload.received, e.payload.total)));
-      const r = await call<{ installed: boolean; version?: string }>(back ? 'update.rollback' : 'update.install');
+      const r = await call<{ installed: boolean; version?: string }>(back ? 'update.rollback' : teaching ? 'update.teaching_install' : 'update.install');
       if (!r.installed) setPhase(back ? 'back_none' : 'current');
     } catch (e) {
       setError((e as Error).message);
@@ -93,6 +97,13 @@ export function UpdatesDialog({ onClose }: { onClose: () => void }) {
       setError((e as Error).message);
       setPhase('failed');
     }
+  };
+
+  const setUpdateChannel = (c: 'latest' | 'teaching') => {
+    setChannel(c);
+    setPhase('idle');
+    setFound(null);
+    saveSettings({ ...getSettings(), updateChannel: c });
   };
 
   const setDailyCheck = (on: boolean) => {
@@ -143,6 +154,18 @@ export function UpdatesDialog({ onClose }: { onClose: () => void }) {
               : 'This copy is not set up to check for updates. Download new versions from the project’s releases page.'}
           </p>
           {state.set_up && (
+            <fieldset>
+              <legend>Which release</legend>
+              <label className="radio">
+                <input type="radio" name="channel" checked={!teaching} onChange={() => setUpdateChannel('latest')} /> The newest release (default)
+              </label>
+              <label className="radio">
+                <input type="radio" name="channel" checked={teaching} onChange={() => setUpdateChannel('teaching')} /> The teaching release
+                <span className="fieldhint"> the version a course stays on for its term, so everyone in a class sees the same screens and numbers. It is offered whether it is newer or older than this copy, and changes only between terms.</span>
+              </label>
+            </fieldset>
+          )}
+          {state.set_up && (
             <>
               <label className="check">
                 <input type="checkbox" checked={daily} onChange={(e) => setDailyCheck(e.target.checked)} /> Check for updates once a day
@@ -151,11 +174,11 @@ export function UpdatesDialog({ onClose }: { onClose: () => void }) {
             </>
           )}
           <div role="status" aria-live="polite">
-            {phase === 'current' && <p>You have the newest version.</p>}
+            {phase === 'current' && <p>{teaching ? 'You have the teaching release.' : 'You have the newest version.'}</p>}
             {phase === 'found' && found && (
               <>
                 <p>
-                  <b>PrismStatistics {found.version}</b> is available{found.date ? ` (published ${found.date.slice(0, 10)})` : ''}. Installing it downloads the installer, checks
+                  <b>PrismStatistics {found.version}</b> {teaching ? `is the teaching release${found.direction === 'older' ? ', older than this copy' : ''}` : 'is available'}{found.date ? ` (published ${found.date.slice(0, 10)})` : ''}. Installing it downloads the installer, checks
                   that it is signed by the maintainer, copies any unsaved work to the recovery folder, then closes PrismStatistics and runs the installer.
                 </p>
                 {found.notes && (

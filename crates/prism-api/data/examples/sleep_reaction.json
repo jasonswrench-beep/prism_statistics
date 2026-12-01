@@ -2,6 +2,14 @@
   "id": "sleep_reaction",
   "rows": 40,
   "title": "Sleep and reaction time",
+  "question": "Does reaction time slow over four days of short sleep, and does caffeine slow the decline?",
+  "design": "Simulated as one group measured on four days (within subjects), split into caffeine and no caffeine (between subjects). Real studies of this kind are small and volunteers aren't a random sample, so results generalize with care. Reaction times are in milliseconds.",
+  "teaching_points": [
+    "The four days are the same people: a repeated-measures design, so the days aren't independent groups.",
+    "Check sphericity in the repeated-measures ANOVA, or use Friedman's test when the times are skewed.",
+    "Caffeine is between subjects and day within: a mixed design, where the interaction says whether caffeine changes the decline.",
+    "Usual sleep was measured before the study and can be a covariate, not an outcome."
+  ],
   "description": "40 volunteers whose sleep was cut to five hours a night for four days. Reaction time was measured each day; half took caffeine each morning. Their usual hours of sleep were recorded beforehand.",
   "try": [
     "Compare reaction times across the four days (repeated-measures ANOVA, Friedman)",
@@ -54,5 +62,11 @@
       "label": "Usual hours of sleep",
       "measure": "scale"
     }
-  ]
+  ],
+  "provenance": {
+    "source": "Simulated by PrismStatistics (tools/make_examples.py) for teaching. No person's data are in it: every case and value was invented.",
+    "generator": "NumPy's default generator (PCG64), seed 2027; running the script again gives the same files.",
+    "licence": "Apache License 2.0, the same as PrismStatistics.",
+    "redistribution": "Free to copy, change and share, with or without PrismStatistics, for any purpose."
+  }
 }

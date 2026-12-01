@@ -20,6 +20,9 @@ Choose **Analyze › Classify › Decision Tree**. Move the outcome into **Outco
 - **Cross-validation folds**: 10.
 - **Seed**: 20260101, for the folds.
 
+## Training and test cases
+Cross-validation estimates how the model does on new data; a test set measures it. Give **Hold out for testing (%)** (such as 25) to keep a random share of the cases out of the fitting altogether, drawn with the **Seed of the split** so the same cases are held out every time; or put a variable in **Test cases** that is 1 for the cases to hold out (any other value is training). The model is fitted, and cross-validated, on the training cases only. **Performance on the test cases** then gives the RMSE, MAE and R² (a numeric outcome) or the accuracy and each class's correct predictions (categories) for cases the model never saw. Use the test set once, at the end: choosing settings by its numbers makes them optimistic again.
+
 ## What you get
 - The tree diagram, and a table of its nodes: each split, the number of cases, the prediction and the error.
 - The complexity table: for each tree size, the relative error in the training data and the cross-validated error with its standard error. This is what pruning uses.
@@ -29,3 +32,4 @@ Choose **Analyze › Classify › Decision Tree**. Move the outcome into **Outco
 
 ## Checked against
 R's rpart.
+The test-set scoring was checked against R's predict on the same split (rpart, randomForest, gbm and cv.glmnet), each in a setting where both programs are deterministic.

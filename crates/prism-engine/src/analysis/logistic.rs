@@ -98,7 +98,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
                 LogisticError::TooFewCases => format!("There are {} cases for {} coefficients; the model needs more cases than coefficients.", y.len(), names.len() + 1),
                 LogisticError::NoVariationInOutcome => format!("Every case used has the same outcome ({}).", if y.iter().all(|v| *v == 1.0) { &ev } else { &nonev }),
                 LogisticError::Collinear(i) => format!("{} is (almost) exactly predicted by the other predictors, so its effect can't be separated from theirs. Remove it or one of the predictors it depends on.", names.get(i).map_or("A predictor", String::as_str)),
-                LogisticError::Separation => "The predictors separate the two outcomes (almost) perfectly, so the coefficients have no finite estimate. This often happens with a category in which every case has the same outcome, or with very few events; combine categories for a substantive reason or use fewer predictors.".to_string(),
+                LogisticError::Separation => "The predictors separate the two outcomes (almost) perfectly, so the coefficients have no finite estimate. This often happens with a category in which every case has the same outcome, or with very few events; combine categories for a substantive reason or use fewer predictors, or use Firth Logistic (Analyze › Regression), whose penalized estimates stay finite.".to_string(),
                 LogisticError::NotBinary | LogisticError::NotFinite => "A value is not a finite number.".to_string(),
             });
             return Ok(b);

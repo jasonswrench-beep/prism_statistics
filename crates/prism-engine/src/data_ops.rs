@@ -72,11 +72,25 @@ pub fn check_formula(text: &str) -> std::result::Result<(), String> {
 
 /// D1: computes `target` from a formula such as `(pre + post) / 2` or `ifelse(age >= 18, 1, 0)`. A formula giving true or
 /// false makes 1 or 0; one giving text makes a text variable.
-pub fn compute(ds: &mut Dataset, target: &str, text: &str, label: Option<&str>, replace: bool) -> Result<Report> {
-    let f = formula::parse(&crate::dates::expand(ds, text)?).map_err(|e| Error::Invalid(format!("The formula can't be read: {}.", e.message)))?;
-    let names: Vec<String> = ds.variables.iter().map(|v| v.name.clone()).collect();
-    let columns: Vec<Vec<Value>> = (0..ds.variables.len()).map(|i| formula_column(ds, i)).collect();
+pub fn compute(ds: &mut Dataset, target: &str, text: &str, label: Option<&str>, replace: bool, seed: Option<u64>) -> Result<Report> {
+    let column = compute_column(ds, target, text, replace, seed)?;
+    let r = report(vec![target.to_string()], &column);
+    put(ds, target, column, label, replace)?;
+    Ok(r)
+}
+
+/// What Compute would make, without changing the data: the column, worked out as [`compute`] works it out.
+pub fn compute_column(ds: &Dataset, target: &str, text: &str, replace: bool, seed: Option<u64>) -> Result<Column> {
     let n = ds.n_rows();
+    // Random draws (random.rs) come in as columns of their own.
+    let (text, draws) = crate::random::expand(text, n, seed)?;
+    let f = formula::parse(&crate::dates::expand(ds, &text)?).map_err(|e| Error::Invalid(format!("The formula can't be read: {}.", e.message)))?;
+    let mut names: Vec<String> = ds.variables.iter().map(|v| v.name.clone()).collect();
+    let mut columns: Vec<Vec<Value>> = (0..ds.variables.len()).map(|i| formula_column(ds, i)).collect();
+    for (name, values) in draws {
+        names.push(name);
+        columns.push(values.into_iter().map(Value::Num).collect());
+    }
     let values = if columns.is_empty() {
         return invalid("Open data before computing a variable.");
     } else {
@@ -108,9 +122,7 @@ pub fn compute(ds: &mut Dataset, target: &str, text: &str, label: Option<&str>, 
             return invalid(format!("{target} holds {} and the formula gives {}; compute into a new variable instead.", if matches!(ds.columns[i], Column::Numeric(_)) { "numbers" } else { "text" }, if texts { "text" } else { "numbers" }));
         }
     }
-    let r = report(vec![target.to_string()], &column);
-    put(ds, target, column, label, replace)?;
-    Ok(r)
+    Ok(column)
 }
 
 /// Which old values a recode rule matches.

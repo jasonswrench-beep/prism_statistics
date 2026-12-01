@@ -24,13 +24,13 @@ test('every worked example opens an example dataset', () => {
 test('every dialog the menus open has a help page', () => {
   const app = read('../App.tsx');
   const ids = new Set([...app.matchAll(/(?:open|setDialog)\('([a-z0-9_]+)'/g)].map((m) => m[1]));
-  const notHelp = new Set(['about', 'ai', 'mcp', 'sheet', 'google']);
-  const missing = [...ids].filter((id) => !notHelp.has(id)).map((id) => (id === 'design' ? 'doe_design' : id)).filter((id) => !topics.includes(id));
+  const notHelp = new Set(['about', 'ai', 'mcp', 'sheet']);
+  const missing = [...ids].filter((id) => !notHelp.has(id)).map((id) => (id === 'design' ? 'doe_design' : id === 'practice_assigned' ? 'practice' : id)).filter((id) => !topics.includes(id));
   assert.deepEqual(missing, []);
 });
 
 test('pages name no proprietary package and link only to pages that exist', () => {
-  const banned = /\b(SPSS|Stata|SAS\b(?!7)|Amos|IBM|Excel|Microsoft|Minitab|JMP|Mplus)/;
+  const banned = /\b(SPSS|Stata|SAS\b(?!7)|Amos|IBM|Excel|Microsoft|Minitab|JMP|Mplus|Google|BitLocker|FileVault|ChatGPT|Word\b(?!-? ?lengths?))/;
   for (const p of pages) {
     const text = read(p);
     assert.ok(/^# .+/m.test(text), `${p} has a title`);
@@ -42,7 +42,7 @@ test('pages name no proprietary package and link only to pages that exist', () =
 
 test('the interface names no proprietary product', () => {
   // File formats (.sav, .sas7bdat, .xlsx, .jasp) are fine; product names are not.
-  const banned = /\b(SPSS|Stata|SAS\b(?!7)|Amos|IBM|Excel|Microsoft|Minitab|JMP|Mplus|Google Sheets)/;
+  const banned = /\b(SPSS|Stata|SAS\b(?!7)|Amos|IBM|Excel|Microsoft|Minitab|JMP|Mplus|Google|BitLocker|FileVault|ChatGPT|Word\b(?!-? ?lengths?))/;
   const files = ['../App.tsx', ...readdirSync(new URL('../components/', here)).filter((f) => f.endsWith('.tsx')).map((f) => `../components/${f}`)];
   assert.ok(files.includes('../components/DataToolDialogs.tsx'));
   for (const f of files) {
@@ -54,7 +54,7 @@ test('the interface names no proprietary product', () => {
 test('the project documents name no proprietary product', () => {
   // File formats, open-source programs and what the code needs (a library's file name, the sign-in command) are fine.
   // validation-report.md is written by tools/validate.py from the tests' own names.
-  const banned = /\b(SPSS|Stata|SAS\b(?!7)|Amos|IBM|Excel|Microsoft|Minitab|JMP|Mplus|Google Sheets|Azure|Claude)\b/;
+  const banned = /\b(SPSS|Stata|SAS\b(?!7)|Amos|IBM|Excel|Microsoft|Minitab|JMP|Mplus|Azure|Claude|Google|BitLocker|FileVault|ChatGPT|Word\b(?!-? ?lengths?))\b/;
   const root = new URL('../../../../', here);
   const docs = ['docs/', 'docs/stage0/'].flatMap((d) => readdirSync(new URL(d, root)).filter((f) => f.endsWith('.md') && f !== 'validation-report.md').map((f) => d + f));
   assert.ok(docs.includes('docs/stage0/08-roles-and-gate-review.md'));

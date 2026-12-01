@@ -101,6 +101,9 @@ pub struct Spec {
     pub x_label: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub y_label: Option<String>,
+    /// Category order, colors, font, size, legend and annotations (CHART-02).
+    #[serde(default, skip_serializing_if = "crate::chart_look::Appearance::is_default")]
+    pub appearance: crate::chart_look::Appearance,
 }
 
 /// Titles: the one asked for, when it isn't blank, or the one made from the labels.
@@ -139,8 +142,32 @@ fn result(spec: &Spec, title: String, cases: crate::result::CaseAccounting, note
     common::bundle(method_id(spec.kind), METHOD_VERSION, title, serde_json::to_value(spec).expect("a spec always serializes"), cases, format!("{note} Drawn by PrismStatistics."))
 }
 
-fn chart(id: &str, title: &str, alt: String, svg: String) -> Chart {
+/// A chart with the appearance asked for (CHART-02) applied; `categories` are the names of the marks it colors.
+fn chart(spec: &Spec, categories: &[String], id: &str, title: &str, alt: String, svg: String) -> Chart {
+    if spec.appearance.is_default() {
+        return Chart { id: id.into(), title: title.into(), alt, svg };
+    }
+    let (svg, said) = crate::chart_look::apply(&svg, &spec.appearance, categories);
+    let alt = if said.is_empty() { alt } else { format!("{alt} {said}") };
     Chart { id: id.into(), title: title.into(), alt, svg }
+}
+
+/// The categories in the order the appearance asks (its labels first, in its order; the rest as they were).
+fn ordered(spec: &Spec, (slots, levels): (Vec<Slot<usize>>, Vec<Level>)) -> (Vec<Slot<usize>>, Vec<Level>) {
+    let order = &spec.appearance.order;
+    if order.is_empty() {
+        return (slots, levels);
+    }
+    let mut idx: Vec<usize> = (0..levels.len()).collect();
+    let rank = |i: usize| order.iter().position(|o| o.trim() == levels[i].label.trim() || levels[i].code.is_some_and(|c| o.trim().parse::<f64>() == Ok(c))).unwrap_or(usize::MAX);
+    idx.sort_by_key(|&i| (rank(i), i));
+    let mut new_of = vec![0usize; levels.len()];
+    for (new, &old) in idx.iter().enumerate() {
+        new_of[old] = new;
+    }
+    let levels2 = idx.iter().map(|&i| levels[i].clone()).collect();
+    let slots2 = slots.into_iter().map(|s| match s { Slot::Valid(i) => Slot::Valid(new_of[i]), other => other }).collect();
+    (slots2, levels2)
 }
 
 /// How a variable can be drawn: as numbers, as dates, or as categories (text, or numbers measured as nominal or
@@ -247,6 +274,7 @@ fn roles_from_variables(spec: &Spec) -> Spec {
 
 pub fn run(ds: &Dataset, spec: &Spec) -> Result<Vec<ResultBundle>> {
     let (resolved, why) = if spec.kind == Kind::Auto { let (s, w) = suggest(ds, spec)?; (s, Some(w)) } else { (roles_from_variables(spec), None) };
+    crate::chart_look::check(&resolved.appearance).map_err(Error::Invalid)?;
     if !(resolved.level > 0.0 && resolved.level < 1.0) {
         return Err(Error::Invalid("The confidence level must be between 0 and 100 percent.".into()));
     }
@@ -317,7 +345,7 @@ fn histogram(ds: &Dataset, spec: &Spec, name: &str) -> Result<ResultBundle> {
     let show = |x: f64| var.date.map_or_else(|| apa::plain(x), |k| crate::dates::format(k, x));
     let edge = |x: f64| var.date.map_or_else(|| num(x, 2), |k| text(crate::dates::format(k, x)));
     let alt = format!("Histogram of {l} for {} cases, with bars from {} to {}{}. The tallest bar holds {} cases.", v.len(), show(raw[0].0), show(raw[raw.len() - 1].1), if normal.is_some() { " and a normal curve" } else { "" }, raw.iter().map(|r| r.2).max().unwrap_or(0));
-    b.charts.push(chart("histogram", &own(&spec.title, &format!("Distribution of {l}")), alt.clone(), chart::histogram_titled(&raw, normal, &own(&spec.x_label, &l), &own(&spec.y_label, "Frequency"), &alt, var.date)));
+    b.charts.push(chart(spec, &[], "histogram", &own(&spec.title, &format!("Distribution of {l}")), alt.clone(), chart::histogram_titled(&raw, normal, &own(&spec.x_label, &l), &own(&spec.y_label, "Frequency"), &alt, var.date)));
     b.tables.push(Table { id: "bins".into(), title: "Bins".into(), columns: vec!["Lower edge".into(), "Upper edge".into(), "Count".into()], rows: bins.iter().map(|x| vec![edge(x.lo), edge(x.hi), count(x.count)]).collect(), footnotes: vec![format!("N = {}, M = {}, SD = {}{}.", v.len(), var.date.map_or_else(|| apa::num(d.mean.unwrap_or(f64::NAN), 2), |k| crate::dates::format(k, d.mean.unwrap_or(f64::NAN))), apa::num(d.sd.unwrap_or(f64::NAN), 2), var.date.map_or(String::new(), |k| format!(" {}", k.unit())))] });
     Ok(b)
 }
@@ -332,7 +360,7 @@ fn qq(ds: &Dataset, spec: &Spec, name: &str) -> Result<ResultBundle> {
     };
     let points: Vec<(f64, f64)> = pts.iter().map(|p| (p.theoretical, p.sample)).collect();
     let alt = format!("Normal Q-Q plot of {l} for {} cases: observed values against normal quantiles, with the reference line through the quartiles.", v.len());
-    b.charts.push(chart("qq", &own(&spec.title, &format!("Normal Q-Q plot of {l}")), alt.clone(), chart::scatter(&points, Some((line.intercept, line.slope)), &own(&spec.x_label, "Normal quantile"), &own(&spec.y_label, &l), &alt)));
+    b.charts.push(chart(spec, &[], "qq", &own(&spec.title, &format!("Normal Q-Q plot of {l}")), alt.clone(), chart::scatter(&points, Some((line.intercept, line.slope)), &own(&spec.x_label, "Normal quantile"), &own(&spec.y_label, &l), &alt)));
     b.tables.push(Table { id: "line".into(), title: "Reference line".into(), columns: vec!["N".into(), "Intercept".into(), "Slope".into()], rows: vec![vec![count(v.len()), num(line.intercept, 3), num(line.slope, 3)]], footnotes: vec!["The intercept and slope estimate the mean and SD when the values are normal.".into()] });
     Ok(b)
 }
@@ -393,12 +421,12 @@ fn boxplot(ds: &Dataset, spec: &Spec) -> Result<Vec<ResultBundle>> {
             return Ok(vec![b]);
         }
         let alt = format!("Box plots of {}.", apa::series(&labels));
-        b.charts.push(chart("boxplot", &own(&spec.title, &format!("Box plots of {}", apa::series(&labels))), alt.clone(), chart::boxplot(&boxes, &own(&spec.x_label, ""), &own(&spec.y_label, if labels.len() == 1 { &labels[0] } else { "Value" }), &alt, first)));
+        b.charts.push(chart(spec, &labels, "boxplot", &own(&spec.title, &format!("Box plots of {}", apa::series(&labels))), alt.clone(), chart::boxplot(&boxes, &own(&spec.x_label, ""), &own(&spec.y_label, if labels.len() == 1 { &labels[0] } else { "Value" }), &alt, first)));
         b.tables.push(box_table(&rows, "Variable", first));
         return Ok(vec![b]);
     };
     let gl = label(ds, g)?;
-    let (gs, levels) = categories(ds, g)?;
+    let (gs, levels) = ordered(spec, categories(ds, g)?);
     spec.variables
         .iter()
         .map(|name| {
@@ -428,7 +456,7 @@ fn boxplot(ds: &Dataset, spec: &Spec) -> Result<Vec<ResultBundle>> {
             }
             let kind = ds.variable(name)?.date;
             let alt = format!("Box plots of {l} for each category of {gl}: {}.", rows.iter().map(|(n, s)| format!("{n}, median {}", kind.map_or_else(|| apa::num(s.median, 2), |k| crate::dates::format(k, s.median)))).collect::<Vec<_>>().join("; "));
-            b.charts.push(chart("boxplot", &own(&spec.title, &format!("{l} by {gl}")), alt.clone(), chart::boxplot(&boxes, &own(&spec.x_label, &gl), &own(&spec.y_label, &l), &alt, kind)));
+            b.charts.push(chart(spec, &boxes.iter().map(|x| x.label.clone()).collect::<Vec<_>>(), "boxplot", &own(&spec.title, &format!("{l} by {gl}")), alt.clone(), chart::boxplot(&boxes, &own(&spec.x_label, &gl), &own(&spec.y_label, &l), &alt, kind)));
             b.tables.push(box_table(&rows, &gl, kind));
             Ok(b)
         })
@@ -438,7 +466,7 @@ fn boxplot(ds: &Dataset, spec: &Spec) -> Result<Vec<ResultBundle>> {
 fn bar(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     let name = spec.variables.first().ok_or(Error::Invalid("Choose the variable whose categories make the bars.".into()))?;
     let l = label(ds, name)?;
-    let (cs, levels) = categories(ds, name)?;
+    let (cs, levels) = ordered(spec, categories(ds, name)?);
     if spec.bar_stat == BarStat::Mean {
         let m = spec.mean_of.as_ref().ok_or(Error::Invalid("Choose the numeric variable to average.".into()))?;
         let ml = label(ds, m)?;
@@ -461,7 +489,7 @@ fn bar(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         }
         let alt = format!("Bar chart of the mean {ml} for each category of {l}{}: {}.", if spec.error == ErrorBars::None { String::new() } else { format!(", with error bars of {long}") }, cats.iter().map(|(n, v)| format!("{n} {}", apa::num(*v, 2))).collect::<Vec<_>>().join(", "));
         let bars = (spec.error != ErrorBars::None).then_some(errs.as_slice());
-        b.charts.push(chart("bar", &own(&spec.title, &format!("Mean {ml} by {l}")), alt.clone(), chart::bars(&cats, bars, &own(&spec.x_label, &l), &own(&spec.y_label, &format!("Mean {ml}")), &alt)));
+        b.charts.push(chart(spec, &cats.iter().map(|c| c.0.clone()).collect::<Vec<_>>(), "bar", &own(&spec.title, &format!("Mean {ml} by {l}")), alt.clone(), chart::bars(&cats, bars, &own(&spec.x_label, &l), &own(&spec.y_label, &format!("Mean {ml}")), &alt)));
         b.tables.push(means_table(&l, rows, spec, &short));
         return Ok(b);
     }
@@ -481,7 +509,7 @@ fn bar(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     let pct = spec.bar_stat == BarStat::Percent;
     let cats: Vec<(String, f64)> = levels.iter().zip(&counts).map(|(lv, c)| (lv.label.clone(), if pct { 100.0 * *c as f64 / n as f64 } else { *c as f64 })).collect();
     let alt = format!("Bar chart of {l} ({} of {n} cases): {}.", if pct { "percentages" } else { "counts" }, cats.iter().map(|(name, v)| format!("{name} {}", if pct { format!("{}%", apa::num(*v, 1)) } else { apa::plain(*v) })).collect::<Vec<_>>().join(", "));
-    b.charts.push(chart("bar", &own(&spec.title, &l), alt.clone(), chart::bars(&cats, None, &own(&spec.x_label, &l), &own(&spec.y_label, if pct { "Percent" } else { "Frequency" }), &alt)));
+    b.charts.push(chart(spec, &cats.iter().map(|c| c.0.clone()).collect::<Vec<_>>(), "bar", &own(&spec.title, &l), alt.clone(), chart::bars(&cats, None, &own(&spec.x_label, &l), &own(&spec.y_label, if pct { "Percent" } else { "Frequency" }), &alt)));
     b.tables.push(Table { id: "counts".into(), title: "Counts".into(), columns: vec![l, "Count".into(), "Percent".into()], rows: levels.iter().zip(&counts).map(|(lv, c)| vec![text(&lv.label), count(*c), num(100.0 * *c as f64 / n as f64, 1)]).collect(), footnotes: Vec::new() });
     Ok(b)
 }
@@ -499,7 +527,7 @@ fn scatter(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     let line = if spec.line { prismqda_stats::charts::least_squares_line(&x, &y) } else { None };
     let alt = format!("Scatterplot of {yl} (vertical) against {xl} (horizontal) for {} cases{}.", x.len(), line.map(|l| format!(", with a fitted line of slope {}", apa::num(l.slope, 2))).unwrap_or_default());
     let (xk, yk) = (ds.variable(xn)?.date, ds.variable(yn)?.date);
-    b.charts.push(chart("scatter", &own(&spec.title, &format!("{yl} by {xl}")), alt.clone(), chart::scatter_dated(&points, line.map(|l| (l.intercept, l.slope)), &own(&spec.x_label, &xl), &own(&spec.y_label, &yl), &alt, (xk, yk))));
+    b.charts.push(chart(spec, &[], "scatter", &own(&spec.title, &format!("{yl} by {xl}")), alt.clone(), chart::scatter_dated(&points, line.map(|l| (l.intercept, l.slope)), &own(&spec.x_label, &xl), &own(&spec.y_label, &yl), &alt, (xk, yk))));
     if let Some(l) = line {
         let r = prismqda_stats::correlation::pearson(&x, &y, 0.95).map_or(f64::NAN, |c| c.r);
         b.tables.push(Table { id: "line".into(), title: "Fitted line".into(), columns: vec!["N".into(), "Intercept".into(), "Slope".into(), "r".into()], rows: vec![vec![count(x.len()), num(l.intercept, 3), num(l.slope, 3), num(r, 3)]], footnotes: Vec::new() });
@@ -640,7 +668,7 @@ fn density_chart(ds: &Dataset, spec: &Spec, name: &str) -> Result<ResultBundle> 
     let peak = points.iter().copied().fold((f64::NAN, f64::NEG_INFINITY), |a, p| if p.1 > a.1 { p } else { a });
     let show = |x: f64| kind.map_or_else(|| apa::num(x, 2), |k| crate::dates::format(k, x));
     let alt = format!("Density curve of {l} for {} cases, highest near {}.", v.len(), show(peak.0));
-    b.charts.push(chart("density", &own(&spec.title, &format!("Density of {l}")), alt.clone(), chart::density(&points, &v, &own(&spec.x_label, &l), &own(&spec.y_label, "Density"), &alt, kind)));
+    b.charts.push(chart(spec, &[], "density", &own(&spec.title, &format!("Density of {l}")), alt.clone(), chart::density(&points, &v, &own(&spec.x_label, &l), &own(&spec.y_label, "Density"), &alt, kind)));
     set(&mut b, "bandwidth", bw);
     set(&mut b, "n", v.len() as f64);
     // The curve at 33 evenly spaced points of the 512 drawn (every 16th, with the last).
@@ -651,14 +679,14 @@ fn density_chart(ds: &Dataset, spec: &Spec, name: &str) -> Result<ResultBundle> 
 }
 
 /// Values grouped by the categories of `group` (or one group of all of them), with the cases left out counted.
-fn grouped(ds: &Dataset, name: &str, group: Option<&str>) -> Result<(Vec<(String, Vec<f64>)>, Tally, usize)> {
+fn grouped(ds: &Dataset, spec: &Spec, name: &str, group: Option<&str>) -> Result<(Vec<(String, Vec<f64>)>, Tally, usize)> {
     let ys = numeric(ds, name)?;
     let mut tally = Tally::default();
     let Some(g) = group else {
         let v: Vec<f64> = ys.iter().filter(|c| !tally.check(*c, name)).map(|c| c.value().expect("checked")).collect();
         return Ok((vec![(String::new(), v)], tally, ys.len()));
     };
-    let (gs, levels) = categories(ds, g)?;
+    let (gs, levels) = ordered(spec, categories(ds, g)?);
     let mut groups: Vec<Vec<f64>> = vec![Vec::new(); levels.len()];
     for (gc, y) in gs.iter().zip(&ys) {
         if tally.check(gc, "grouping variable") || tally.check(y, name) {
@@ -678,7 +706,7 @@ fn strip(ds: &Dataset, spec: &Spec) -> Result<Vec<ResultBundle>> {
         .iter()
         .map(|name| {
             let l = label(ds, name)?;
-            let (groups, tally, total) = grouped(ds, name, spec.group.as_deref())?;
+            let (groups, tally, total) = grouped(ds, spec, name, spec.group.as_deref())?;
             let analyzed = groups.iter().map(|g| g.1.len()).sum();
             let title = gl.as_ref().map_or_else(|| format!("Dot Plot: {l}"), |g| format!("Dot Plot: {l} by {g}"));
             let mut b = result(spec, title, tally.accounting(total, analyzed), "One point for each case; values at the same height are set side by side, as R's stripchart does with method \"stack\", so every case can be seen.".into());
@@ -698,7 +726,7 @@ fn strip(ds: &Dataset, spec: &Spec) -> Result<Vec<ResultBundle>> {
                 Some(g) => format!("Dot plot of {l} for each category of {g}: {}.", groups.iter().map(|(n, v)| format!("{n}, {} cases, median {}", v.len(), word(summary(v).1))).collect::<Vec<_>>().join("; ")),
                 None => format!("Dot plot of {l} for {analyzed} cases, from {} to {}.", word(summary(&groups[0].1).0), word(summary(&groups[0].1).2)),
             };
-            b.charts.push(chart("strip", &own(&spec.title, &gl.as_ref().map_or_else(|| l.clone(), |g| format!("{l} by {g}"))), alt.clone(), chart::strip(&groups, &own(&spec.x_label, gl.as_deref().unwrap_or("")), &own(&spec.y_label, &l), &alt, kind)));
+            b.charts.push(chart(spec, &groups.iter().map(|g| g.0.clone()).collect::<Vec<_>>(), "strip", &own(&spec.title, &gl.as_ref().map_or_else(|| l.clone(), |g| format!("{l} by {g}"))), alt.clone(), chart::strip(&groups, &own(&spec.x_label, gl.as_deref().unwrap_or("")), &own(&spec.y_label, &l), &alt, kind)));
             let at = |x: f64| kind.map_or_else(|| num(x, 2), |k| text(crate::dates::format(k, x)));
             let listed = analyzed <= 200;
             let mut columns = vec![gl.clone().unwrap_or_else(|| "Variable".into()), "N".into(), "Minimum".into(), "Median".into(), "Maximum".into()];
@@ -750,7 +778,7 @@ fn line(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     }
     let alt = format!("Line chart of the mean {yl} at each of {} values of {xl}{}, from {} at {} to {} at {}.", cats.len(), if spec.error == ErrorBars::None { String::new() } else { format!(", with error bars of {long}") }, apa::num(cats[0].1, 2), cats[0].0, apa::num(cats[cats.len() - 1].1, 2), cats[cats.len() - 1].0);
     let bars = (spec.error != ErrorBars::None).then_some(errs.as_slice());
-    b.charts.push(chart("line", &own(&spec.title, &format!("Mean {yl} by {xl}")), alt.clone(), chart::means_line(&cats, bars, &own(&spec.x_label, &xl), &own(&spec.y_label, &format!("Mean {yl}")), &alt)));
+    b.charts.push(chart(spec, &[], "line", &own(&spec.title, &format!("Mean {yl} by {xl}")), alt.clone(), chart::means_line(&cats, bars, &own(&spec.x_label, &xl), &own(&spec.y_label, &format!("Mean {yl}")), &alt)));
     b.tables.push(means_table(&xl, rows, spec, &short));
     Ok(b)
 }
@@ -787,11 +815,102 @@ fn heatmap(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     }
     let strongest = (0..k).flat_map(|i| (i + 1..k).map(move |j| (i, j))).filter(|&(i, j)| r[i][j].is_finite()).max_by(|&(a, b), &(c, d)| r[a][b].abs().total_cmp(&r[c][d].abs()));
     let alt = format!("Correlation heatmap of {} variables ({}){}.", k, apa::series(&labels), strongest.map(|(i, j)| format!("; the strongest correlation is between {} and {}, r = {}", labels[i], labels[j], apa::no_leading_zero(r[i][j], 2))).unwrap_or_default());
-    b.charts.push(chart("heatmap", &own(&spec.title, "Correlations"), alt.clone(), chart::heatmap(&labels, &r, &alt)));
+    b.charts.push(chart(spec, &[], "heatmap", &own(&spec.title, "Correlations"), alt.clone(), chart::heatmap(&labels, &r, &alt)));
     let mut columns = vec![String::new()];
     columns.extend(labels.iter().cloned());
     let fewest = (0..k).flat_map(|i| (0..k).map(move |j| (i, j))).filter(|(i, j)| i != j).map(|(i, j)| n[i][j]).min().unwrap_or(0);
     let most = (0..k).flat_map(|i| (0..k).map(move |j| (i, j))).filter(|(i, j)| i != j).map(|(i, j)| n[i][j]).max().unwrap_or(0);
     b.tables.push(Table { id: "r".into(), title: "Correlations".into(), columns, rows: tbl, footnotes: vec![if fewest == most { format!("Each correlation is from {fewest} cases.") } else { format!("Each correlation is from the cases with both values: {fewest} to {most}.") }] });
     Ok(b)
+}
+
+/// The settings a chart is drawn with once its kind is decided (Suggest resolved, roles from the variables).
+pub fn resolve(ds: &Dataset, spec: &Spec) -> Result<Spec> {
+    Ok(if spec.kind == Kind::Auto { suggest(ds, spec)?.0 } else { roles_from_variables(spec) })
+}
+
+/// Linked selection (CHART-04): the chart's pictures with the selected cases (rows of the data) emphasized, and a
+/// sentence for each one's alternative text. Scatterplots show the selected points in an accent color, larger, over the
+/// rest; histograms and bar charts of counts show the selected cases' share of each bar. Other kinds come back as they
+/// are, with a sentence saying so.
+pub fn highlight(ds: &Dataset, spec: &Spec, selected: &[bool]) -> Result<Vec<(String, String)>> {
+    let r = resolve(ds, spec)?;
+    let bundles = run(ds, spec)?;
+    let accent = "#D55E00";
+    let mut out = Vec::new();
+    let scale = |svg: &str, axis: char| -> Option<[f64; 4]> {
+        let tag = format!("<!--scale:{axis} ");
+        let at = svg.find(&tag)? + tag.len();
+        let end = at + svg[at..].find("-->")?;
+        let v: Vec<f64> = svg[at..end].split(' ').filter_map(|s| s.parse().ok()).collect();
+        (v.len() == 4).then(|| [v[0], v[1], v[2], v[3]])
+    };
+    let map = |s: [f64; 4], v: f64| if s[1] == s[0] { (s[2] + s[3]) / 2.0 } else { s[2] + (v - s[0]) / (s[1] - s[0]) * (s[3] - s[2]) };
+    let count = selected.iter().filter(|s| **s).count();
+    for (bi, b) in bundles.iter().enumerate() {
+        for c in &b.charts {
+            let svg = c.svg.clone();
+            let marks = match (r.kind, c.id.as_str()) {
+                (Kind::Scatter, "scatter") => {
+                    let (xn, yn) = (r.x.as_deref().unwrap_or(""), r.y.as_deref().unwrap_or(""));
+                    let (xs, ys) = (numeric(ds, xn)?, numeric(ds, yn)?);
+                    let (Some(sx), Some(sy)) = (scale(&svg, 'x'), scale(&svg, 'y')) else { out.push((svg, String::new())); continue };
+                    let mut m = String::new();
+                    let mut k = 0;
+                    for i in (0..selected.len()).filter(|&i| selected[i]) {
+                        if let (Some(x), Some(y)) = (xs[i].value(), ys[i].value()) {
+                            m += &format!("<circle cx=\"{:.2}\" cy=\"{:.2}\" r=\"4.5\" fill=\"{accent}\" stroke=\"#000\" stroke-width=\"0.75\"/>", map(sx, x), map(sy, y));
+                            k += 1;
+                        }
+                    }
+                    Some((m, format!("{k} selected cases are drawn larger, in orange.")))
+                }
+                (Kind::Histogram, "histogram") => {
+                    let name = &r.variables[bi.min(r.variables.len() - 1)];
+                    let vals = numeric(ds, name)?;
+                    let all: Vec<f64> = vals.iter().filter_map(|v| v.value()).collect();
+                    let bins = prismqda_stats::charts::histogram(&all);
+                    let (Some(sx), Some(sy)) = (scale(&svg, 'x'), scale(&svg, 'y')) else { out.push((svg, String::new())); continue };
+                    let mut m = String::new();
+                    let mut counts = Vec::new();
+                    for (j, bin) in bins.iter().enumerate() {
+                        // As the bins count them: above the lower edge up to the upper edge (the first includes it).
+                        let n = (0..selected.len()).filter(|&i| selected[i]).filter_map(|i| vals[i].value()).filter(|v| (*v > bin.lo || (j == 0 && *v >= bin.lo)) && *v <= bin.hi).count();
+                        counts.push(n);
+                        if n > 0 {
+                            let (x0, x1, y0, y1) = (map(sx, bin.lo), map(sx, bin.hi), map(sy, n as f64), map(sy, 0.0));
+                            m += &format!("<rect x=\"{:.2}\" y=\"{y0:.2}\" width=\"{:.2}\" height=\"{:.2}\" fill=\"{accent}\" fill-opacity=\"0.85\" stroke=\"#000\" stroke-width=\"0.75\"/>", x0 + 1.0, (x1 - x0 - 2.0).max(0.5), (y1 - y0).max(0.0));
+                        }
+                    }
+                    Some((m, format!("The {} selected cases' share of each bar is shaded orange: {}.", counts.iter().sum::<usize>(), counts.iter().map(|c| c.to_string()).collect::<Vec<_>>().join(", "))))
+                }
+                (Kind::Bar, "bar") if r.bar_stat != BarStat::Mean && r.bar_stat != BarStat::Percent => {
+                    let name = &r.variables[0];
+                    let (cs, levels) = ordered(&r, categories(ds, name)?);
+                    let Some(sy) = scale(&svg, 'y') else { out.push((svg, String::new())); continue };
+                    let k = levels.len().max(1);
+                    let slot = (crate::chart::WIDTH - crate::chart::RIGHT - crate::chart::LEFT) / k as f64;
+                    let half = (slot * 0.32).min(46.0) * 0.6;
+                    let mut m = String::new();
+                    let mut counts = Vec::new();
+                    for (li, _) in levels.iter().enumerate() {
+                        let n = (0..selected.len()).filter(|&i| selected[i] && cs[i].value() == Some(li)).count();
+                        counts.push(n);
+                        if n > 0 {
+                            let c = crate::chart::LEFT + slot * (li as f64 + 0.5);
+                            let (y0, y1) = (map(sy, n as f64), map(sy, 0.0));
+                            m += &format!("<rect x=\"{:.2}\" y=\"{y0:.2}\" width=\"{:.2}\" height=\"{:.2}\" fill=\"{accent}\" stroke=\"#000\" stroke-width=\"0.75\"/>", c - half, 2.0 * half, (y1 - y0).max(0.0));
+                        }
+                    }
+                    Some((m, format!("The selected cases in each category are a narrower orange bar: {}.", levels.iter().zip(&counts).map(|(l, c)| format!("{} {c}", l.label)).collect::<Vec<_>>().join(", "))))
+                }
+                _ => None,
+            };
+            match marks {
+                Some((m, said)) => out.push((svg.replacen("</svg>", &format!("<g class=\"selection\">{m}</g></svg>"), 1), said)),
+                None => out.push((svg, format!("This chart doesn't show the {count} selected cases."))),
+            }
+        }
+    }
+    Ok(out)
 }

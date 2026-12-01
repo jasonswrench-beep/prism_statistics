@@ -18,12 +18,15 @@ export interface RecordEntry {
 export interface RecordState {
   entries: RecordEntry[];
   hide_generated: boolean;
+  /** Interpretation practice set by an instructor with a passphrase: a student can't switch it off. */
+  locked?: boolean;
   interpreted: number[];
 }
 
 /** What each kind of entry is called. */
 export const KIND_WORDS: Record<string, string> = {
   question: 'Research question',
+  prediction: 'Prediction',
   reason: 'Why this analysis',
   diagnostics: 'Review of the checks',
   interpretation: 'Interpretation',

@@ -1,0 +1,19 @@
+{
+  "format": "PrismStatistics extension",
+  "format_version": 1,
+  "id": "org.prismstatistics.bartlett",
+  "name": "Bartlett's Test of Equal Variances",
+  "version": "1.0.0",
+  "author": "PrismStatistics",
+  "license": "MIT",
+  "description": "Bartlett's test that a numeric variable has the same variance in every group, by R's bartlett.test (sensitive to non-normality; Levene's test is in One-Way ANOVA's checks).",
+  "packages": [],
+  "roles": [
+    { "key": "dependent", "label": "Dependent", "kind": "one", "accepts": "numeric" },
+    { "key": "group", "label": "Groups", "kind": "one", "accepts": "any" }
+  ],
+  "options": [
+    { "key": "digits", "label": "Decimals printed", "type": "number", "default": 4 }
+  ],
+  "code": "t <- bartlett.test(d[[{{dependent}}]], factor(d[[{{group}}]]))\nprint(t, digits = {{digits}})\nprism_table(data.frame(`K-squared` = unname(t$statistic), df = unname(t$parameter), p = t$p.value, check.names = FALSE), \"Bartlett's test\")"
+}

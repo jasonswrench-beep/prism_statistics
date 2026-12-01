@@ -6,6 +6,10 @@ import { useEffect, useRef, useState } from 'react';
 
 export interface MenuItem {
   label: string;
+  /** The dialog the item opens, so a procedure search finds its aliases (procedures.ts). */
+  id?: string;
+  /** Left out of the procedure search (Undo, Save and the like). */
+  noSearch?: boolean;
   shortcut?: string;
   onSelect?: () => void;
   disabled?: boolean;

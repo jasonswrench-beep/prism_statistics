@@ -20,20 +20,22 @@ export async function chooseProjectToSave(suggested: string): Promise<string | n
 }
 
 /** Where to save an export. undefined in a browser, where the file is downloaded instead. */
-export async function chooseExportPath(format: 'docx' | 'html' | 'pdf' | 'r', suggested: string): Promise<string | null | undefined> {
+export type ExportFormat = 'docx' | 'html' | 'pdf' | 'r' | 'md' | 'tex' | 'slides';
+
+export async function chooseExportPath(format: ExportFormat, suggested: string): Promise<string | null | undefined> {
   if (!inTauri()) return undefined;
   const { save } = await import('@tauri-apps/plugin-dialog');
-  const name = format === 'docx' ? 'Word document' : format === 'pdf' ? 'PDF (tagged, accessible)' : format === 'r' ? 'R script' : 'Web page';
-  const ext = format === 'r' ? 'R' : format;
+  const name = { docx: 'Document (.docx)', pdf: 'PDF (tagged, accessible)', r: 'R script', html: 'Web page', md: 'Markdown with its figures (zip)', tex: 'LaTeX with its figures (zip)', slides: 'Slides (web page)' }[format];
+  const ext = format === 'r' ? 'R' : format === 'md' || format === 'tex' ? 'zip' : format === 'slides' ? 'html' : format;
   const picked = await save({ defaultPath: `${suggested}.${ext}`, filters: [{ name, extensions: [ext] }] });
   return picked ?? null;
 }
 
 /** Where to save the dataset itself (File › Export › Data). undefined in a browser, where the file is downloaded. */
-export async function chooseDataPath(ext: 'csv' | 'tsv' | 'sav' | 'dta' | 'xlsx', suggested: string): Promise<string | null | undefined> {
+export async function chooseDataPath(ext: 'csv' | 'tsv' | 'sav' | 'dta' | 'xlsx' | 'zip', suggested: string): Promise<string | null | undefined> {
   if (!inTauri()) return undefined;
   const { save } = await import('@tauri-apps/plugin-dialog');
-  const name = { csv: 'CSV data', tsv: 'Tab-separated data', sav: 'SAV data file', dta: 'DTA data file', xlsx: 'Workbook' }[ext];
+  const name = { csv: 'CSV data', tsv: 'Tab-separated data', sav: 'SAV data file', dta: 'DTA data file', xlsx: 'Workbook', zip: 'Zip archive' }[ext];
   const picked = await save({ defaultPath: `${suggested.replace(/[^A-Za-z0-9 \-_]+/g, ' ').replace(/\s+/g, ' ').trim() || 'data'}.${ext}`, filters: [{ name, extensions: [ext] }] });
   return picked ?? null;
 }

@@ -244,7 +244,7 @@ pub fn outline_svg(svg: &str) -> Option<String> {
     Some(chart_tree(svg)?.to_string(&resvg::usvg::WriteOptions::default()))
 }
 
-/// The chart as a PNG at `scale` times its size (2 gives a sharp image in Word at the usual 6-inch width).
+/// The chart as a PNG at `scale` times its size (2 gives a sharp image in a .docx at the usual 6-inch width).
 pub fn chart_png(svg: &str, scale: f32) -> Option<Vec<u8>> {
     let tree = chart_tree(svg)?;
     let scale = scale.clamp(0.1, 4.0);
@@ -318,7 +318,7 @@ mod untrusted_svg_tests {
 
 #[cfg(test)]
 mod diagram_tests {
-    /// A path diagram (markers at both ends, curves, ellipses, a hexagon) draws for Word and PDF.
+    /// A path diagram (markers at both ends, curves, ellipses, a hexagon) draws for .docx and PDF.
     #[test]
     fn path_diagrams_render() {
         use prism_engine::analysis::sem::diagram;

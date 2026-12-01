@@ -46,10 +46,12 @@ typst = "=0.15.1"
 typst-layout = "=0.15.1"
 typst-pdf = "=0.15.1"
 typst-assets = { version = "=0.15.1", features = ["fonts"] }
-# Charts: SVG text to outlines (for the PDF) and SVG to PNG (for Word). The version Typst already uses.
+# Charts: SVG text to outlines (for the PDF) and SVG to PNG (for .docx). The version Typst already uses.
 resvg = "0.47"
 # Chart pictures from project files are rebuilt from an allowlist (prism-engine svg_clean.rs). The version usvg uses.
 roxmltree = "0.21"
+# Checksums in reproduction packages (SHA-256). The version already in the tree.
+sha2 = "0.10"
 
 [profile.release]
 lto = "thin"

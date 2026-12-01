@@ -10,6 +10,7 @@ import { call } from '../bridge';
 import { columnWidth, offsets, visibleColumns, visibleRows } from '../gridwindow';
 import type { CellValue, DatasetInfo, RowsPage, VariableInfo } from '../types';
 import { Modal } from './Modal';
+import { CaseForm } from './CaseForm';
 import { getSettings } from '../settings';
 
 type Change = { row: number; name: string; old: string | null; new: string | null; problem: string | null };
@@ -18,13 +19,41 @@ type PastePlan = { changes: Change[]; new_cases: number; left_out: number; probl
 const PAGE = 500;
 
 /** Edit › Find (Ctrl+F) or Go to Case or Variable (Ctrl+G); n changes on every request so the same one can repeat. */
-export type FindRequest = { mode: 'find' | 'goto'; n: number };
+export type FindRequest = { mode: 'find' | 'goto' | 'replace'; n: number };
+type ReplacePlan = { changes: { row: number; name: string; old: string; new: string }[]; total: number; problems: { row: number; name: string; old: string; why: string }[] };
+
+/** The leading variables to freeze: those whose role is ID, or else a first variable that looks like an identifier. */
+export function leadingIds(vars: VariableInfo[]): number {
+  let n = 0;
+  while (n < vars.length && vars[n].role === 'id') n += 1;
+  if (n) return n;
+  const v = vars[0];
+  return v && v.measure === 'nominal' && (/^(id|case_?id|.+_id)$/i.test(v.name) || /[a-z]ID$/.test(v.name)) ? 1 : 0;
+}
 type Found = { matches: { row: number; name: string }[]; total: number };
 
-export function DataView({ dataset, onEdited, onGrew, request }: { dataset: DatasetInfo; onEdited?: () => void; onGrew?: (message: string) => void; request?: FindRequest | null }) {
+export function DataView({ dataset, onEdited, onGrew, onCopied, request, entering }: { dataset: DatasetInfo; onEdited?: () => void; onGrew?: (message: string) => void; onCopied?: (message: string) => void; request?: FindRequest | null; entering?: boolean }) {
   const [rows, setRows] = useState<CellValue[][]>([]);
   const [labels, setLabels] = useState(() => getSettings().valueLabels);
-  const [browseOnly, setBrowseOnly] = useState(() => getSettings().browseOnly);
+  // A new dataset opens ready for typing (manual entry); other data open as the setting says.
+  const [browseOnly, setBrowseOnly] = useState(() => !entering && getSettings().browseOnly);
+  const [adding, setAdding] = useState(false);
+  // One case at a time, as a form a screen reader reads in order (ACC-03).
+  const [oneCase, setOneCase] = useState(() => getSettings().oneCase);
+  // A range of cells (SCR03): from where the mouse went down (or Shift+arrows began) to where it is now.
+  const [sel, setSel] = useState<{ r0: number; c0: number; r1: number; c1: number } | null>(null);
+  const dragging = useRef(false);
+  useEffect(() => {
+    const up = () => (dragging.current = false);
+    window.addEventListener('mouseup', up);
+    return () => window.removeEventListener('mouseup', up);
+  }, []);
+  // Columns frozen at the left: identifiers by default (a leading variable whose role is ID, or that looks like one).
+  const [frozen, setFrozen] = useState(() => leadingIds(dataset.variables));
+  // Replace, beside Find (Edit › Replace, Ctrl+H).
+  const [replacing, setReplacing] = useState(false);
+  const [withText, setWithText] = useState('');
+  const [replacePlan, setReplacePlan] = useState<ReplacePlan | null>(null);
   const [editing, setEditing] = useState<{ row: number; col: number; text: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [focus, setFocus] = useState<{ row: number; col: number } | null>(null);
@@ -54,6 +83,19 @@ export function DataView({ dataset, onEdited, onGrew, request }: { dataset: Data
   const widths = useMemo(() => dataset.variables.map((v, j) => columnWidth(v, rows.map((r) => r[j]))), [dataset, sampled]); // eslint-disable-line react-hooks/exhaustive-deps
   const edges = useMemo(() => offsets(widths), [widths]);
   const [c0, c1] = visibleColumns(edges, view.left, Math.max(0, view.width - sizes.rn));
+  // The columns drawn, left to right: the frozen ones, then those in view; a negative number is a spacer that wide.
+  const fz = Math.min(frozen, dataset.variables.length);
+  const drawn: number[] = (() => {
+    const from = Math.max(c0, fz);
+    const to = Math.max(c1, fz);
+    const out: number[] = [];
+    for (let j = 0; j < fz; j++) out.push(j);
+    if (from > fz) out.push(-(edges[from] - edges[fz]));
+    for (let j = from; j < to; j++) out.push(j);
+    if (to < widths.length) out.push(-(edges[widths.length] - edges[to]));
+    return out;
+  })();
+  const inSel = (i: number, j: number) => !!sel && i >= Math.min(sel.r0, sel.r1) && i <= Math.max(sel.r0, sel.r1) && j >= Math.min(sel.c0, sel.c1) && j <= Math.max(sel.c0, sel.c1);
   const [r0, r1] = visibleRows(rows.length, sizes.row, view.top, Math.max(0, view.height - sizes.head));
   /** Scrolls so the cell is drawn and in view (centred when it was out of view). */
   const reveal = (row: number, col: number) => {
@@ -79,8 +121,10 @@ export function DataView({ dataset, onEdited, onGrew, request }: { dataset: Data
     const m = (e.target as HTMLElement).closest?.('td[data-cell]')?.getAttribute('data-cell')?.split('-');
     return m ? { row: Number(m[0]), col: Number(m[1]) } : null;
   };
+  // While editing, with every case loaded, a blank row after the last case takes a new one.
+  const entryRow = !browseOnly && dataset.variables.length > 0 && rows.length === dataset.rows;
   const moveTo = (row: number, col: number) => {
-    if (row < 0 || col < 0 || row >= rows.length || col >= dataset.variables.length) return;
+    if (row < 0 || col < 0 || row >= rows.length + (entryRow ? 1 : 0) || col >= dataset.variables.length) return;
     setFocus({ row, col });
     const el = scrollRef.current?.querySelector<HTMLElement>(`[data-cell="${row}-${col}"]`);
     if (el) el.focus();
@@ -116,19 +160,42 @@ export function DataView({ dataset, onEdited, onGrew, request }: { dataset: Data
     const c = cellAt(e);
     if (browseOnly || editing || !c) return;
     const step: Record<string, [number, number]> = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] };
-    if (e.key === 'Enter') {
+    if (step[e.key] && e.shiftKey) {
+      e.preventDefault();
+      const r = Math.max(0, Math.min(rows.length - 1, (sel?.r1 ?? c.row) + step[e.key][0]));
+      const k = Math.max(0, Math.min(dataset.variables.length - 1, (sel?.c1 ?? c.col) + step[e.key][1]));
+      setSel((s) => ({ r0: s?.r0 ?? c.row, c0: s?.c0 ?? c.col, r1: r, c1: k }));
+      return;
+    }
+    if ((e.key === 'Delete' || e.key === 'Backspace') && c.row < rows.length) {
+      e.preventDefault();
+      clearRange(sel ?? { r0: c.row, c0: c.col, r1: c.row, c1: c.col });
+      return;
+    }
+    if (e.key === 'Escape' && sel) {
+      setSel(null);
+      return;
+    }
+    if (e.key === 'Enter' || e.key === 'F2') {
       e.preventDefault();
       startEdit(c.row, c.col);
+    } else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      // Typing on a cell starts editing it with what was typed, as in a spreadsheet.
+      e.preventDefault();
+      setError(null);
+      setEditing({ row: c.row, col: c.col, text: e.key });
     } else if (step[e.key]) {
       e.preventDefault();
+      setSel(null);
       moveTo(c.row + step[e.key][0], c.col + step[e.key][1]);
     }
   };
 
   useEffect(() => {
     if (!request) return;
-    setBar(request.mode);
-    window.setTimeout(() => (request.mode === 'find' ? findRef : gotoRef).current?.focus(), 0);
+    setBar(request.mode === 'goto' ? 'goto' : 'find');
+    if (request.mode === 'replace') setReplacing(true);
+    window.setTimeout(() => (request.mode === 'goto' ? gotoRef : findRef).current?.focus(), 0);
   }, [request]);
   useEffect(() => {
     setFound(null);
@@ -185,6 +252,7 @@ export function DataView({ dataset, onEdited, onGrew, request }: { dataset: Data
   const closeBar = () => {
     setBar(null);
     setTarget(null);
+    setReplacing(false);
   };
 
   useEffect(() => {
@@ -206,24 +274,119 @@ export function DataView({ dataset, onEdited, onGrew, request }: { dataset: Data
     }
   };
 
-  const raw = (c: CellValue) => (c === null ? '' : typeof c === 'object' ? (c.text ?? String(c.missing)) : String(c));
+  const raw = (c: CellValue | undefined) => (c === null || c === undefined ? '' : typeof c === 'object' ? (c.text ?? String(c.missing)) : String(c));
   const startEdit = (row: number, col: number) => {
     if (browseOnly) return;
     setError(null);
-    setEditing({ row, col, text: raw(rows[row][col]) });
+    setEditing({ row, col, text: raw(rows[row]?.[col]) });
   };
   const commit = async () => {
     if (!editing) return;
     const { row, col, text } = editing;
     setEditing(null);
-    if (text === raw(rows[row][col])) return;
+    if (text === raw(rows[row]?.[col])) return;
     try {
       const p = await call<RowsPage>('set_cell', { row, name: dataset.variables[col].name, value: text });
-      setRows((r) => r.map((x, i) => (i === row ? p.rows[0] : x)));
-      onEdited?.();
+      if (row >= rows.length) {
+        // A new case: the grid reloads with it, and the focus stays in its row for the next value.
+        focusNext.current = col + 1 < dataset.variables.length ? { row, col: col + 1 } : { row: row + 1, col: 0 };
+        setRows((r) => [...r, p.rows[0]]);
+        onGrew?.(`Case ${row + 1} added.`);
+      } else {
+        // The focus moves down a row, as in a spreadsheet.
+        focusNext.current = { row: Math.min(row + 1, rows.length - (entryRow ? 0 : 1)), col };
+        setRows((r) => r.map((x, i) => (i === row ? p.rows[0] : x)));
+        onEdited?.();
+      }
     } catch (e) {
       setError((e as Error).message);
     }
+  };
+  /** Ctrl+C: the range as tab-separated text, as shown (codes or labels), loading any cases not loaded yet. */
+  const copyRange = async (e: React.ClipboardEvent) => {
+    if (!sel || editing) return;
+    e.preventDefault();
+    const [a, b] = [Math.min(sel.r0, sel.r1), Math.max(sel.r0, sel.r1)];
+    const [p, q] = [Math.min(sel.c0, sel.c1), Math.max(sel.c0, sel.c1)];
+    try {
+      let have = rows;
+      if (b >= rows.length) {
+        const page = await call<RowsPage>('rows', { start: rows.length, count: b - rows.length + 1 });
+        have = [...rows, ...page.rows];
+      }
+      const lines: string[] = [];
+      for (let i = a; i <= b && i < have.length; i++) {
+        const cells: string[] = [];
+        for (let j = p; j <= q; j++) cells.push(show(dataset.variables[j], have[i][j]).text);
+        lines.push(cells.join('\t'));
+      }
+      await navigator.clipboard.writeText(lines.join('\n'));
+      const n = (b - a + 1) * (q - p + 1);
+      onCopied?.(`Copied ${n.toLocaleString()} cell${n === 1 ? '' : 's'}.`);
+    } catch (err) {
+      setError(`The cells could not be copied: ${(err as Error).message}`);
+    }
+  };
+  /** Delete: the range made empty (missing), shown in the paste preview first, like any paste. */
+  const clearRange = async (r: { r0: number; c0: number; r1: number; c1: number }) => {
+    if (browseOnly) return;
+    const [a, b] = [Math.min(r.r0, r.r1), Math.min(Math.max(r.r0, r.r1), dataset.rows - 1)];
+    const [p, q] = [Math.min(r.c0, r.c1), Math.max(r.c0, r.c1)];
+    const text = Array.from({ length: b - a + 1 }, () => Array.from({ length: q - p + 1 }, () => '').join('\t')).join('\n') + '\n';
+    const name = dataset.variables[p].name;
+    try {
+      const res = await call<{ plan: PastePlan }>('paste_cells', { row: a, name, text });
+      if (!res.plan.changes.length) return;
+      setPending({ row: a, name, text, plan: res.plan });
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  };
+  const previewReplace = async () => {
+    setError(null);
+    try {
+      setReplacePlan(await call<ReplacePlan>('replace_values', { text: query, with: withText, variable: within || null, whole }));
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
+  const replaceOne = async () => {
+    const m = found?.matches[at];
+    if (!m) return runFind();
+    setError(null);
+    try {
+      await call('replace_values', { text: query, with: withText, whole, only: [m.row, m.name], apply: true });
+      onEdited?.();
+      const p = await call<RowsPage>('rows', { start: m.row, count: 1 });
+      setRows((r) => r.map((x, i) => (i === m.row ? p.rows[0] : x)));
+      // On to the next match, found afresh since this one may no longer match.
+      const f = await call<Found>('find', { text: query, variable: within || null, whole, labels: false });
+      setFound(f);
+      const next = f.matches.findIndex((x) => x.row > m.row || (x.row === m.row && colOf(x.name) > colOf(m.name)));
+      const k = next < 0 ? 0 : next;
+      setAt(k);
+      if (f.matches.length) await showCell(f.matches[k].row, colOf(f.matches[k].name));
+      else setTarget(null);
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
+  const replaceAll = async () => {
+    setError(null);
+    try {
+      const r = await call<{ replaced: number }>('replace_values', { text: query, with: withText, variable: within || null, whole, apply: true });
+      setReplacePlan(null);
+      setFound(null);
+      setTarget(null);
+      onGrew?.(`Replaced ${r.replaced.toLocaleString()} cell${r.replaced === 1 ? '' : 's'}.`);
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
+  const addVariable = async (name: string, text: boolean, label: string) => {
+    await call<DatasetInfo>('add_variable', { name, text, label: label || null });
+    setAdding(false);
+    onGrew?.(`Added ${name}. Type its values in Data View, or set its details in Variable View.`);
   };
 
   // Paste (browse-only off): a preview of every cell it changes, then Apply.
@@ -287,10 +450,46 @@ export function DataView({ dataset, onEdited, onGrew, request }: { dataset: Data
           <input type="checkbox" checked={browseOnly} onChange={(e) => (setBrowseOnly(e.target.checked), setEditing(null))} />
           Browse only
         </label>
+        <label className="switch" title="A form showing one case: each variable, its value and whether it is missing">
+          <input type="checkbox" checked={oneCase} onChange={(e) => setOneCase(e.target.checked)} />
+          One case at a time
+        </label>
+        <button type="button" className="btn" onClick={() => setAdding(true)}>
+          Add variable…
+        </button>
+        {dataset.variables.length > 1 && !oneCase && (
+          <label className="field inline">
+            <span>Freeze</span>
+            <select value={fz} onChange={(e) => setFrozen(Number(e.target.value))} title="Keep the first columns in view while scrolling right">
+              <option value={0}>No columns</option>
+              {dataset.variables.slice(0, Math.min(6, dataset.variables.length - 1)).map((v, i) => (
+                <option key={v.id} value={i + 1}>
+                  {i === 0 ? v.name : `${dataset.variables[0].name} to ${v.name}`}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        {sel && (
+          <span className="muted" aria-live="polite">
+            {Math.abs(sel.r1 - sel.r0) + 1} × {Math.abs(sel.c1 - sel.c0) + 1} selected · Ctrl+C copies{browseOnly ? '' : ', Delete empties'}
+          </span>
+        )}
         <span className="muted">
           {dataset.rows.toLocaleString()} cases · {dataset.variables.length} variables · empty cells are blank; <i>italic amber</i> values are user-missing codes
+          {entryRow ? ' · type in the last row to add a case' : ''}
         </span>
       </div>
+      {dataset.variables.length === 0 && (
+        <div className="empty-state">
+          <h2>No variables yet</h2>
+          <p className="muted">Add a variable for each thing you measured, then type a case in each row.</p>
+          <button type="button" className="btn primary" onClick={() => setAdding(true)}>
+            Add a variable…
+          </button>
+        </div>
+      )}
+      {adding && <AddVariableDialog taken={dataset.variables.map((v) => v.name)} onAdd={addVariable} onClose={() => setAdding(false)} />}
       {bar && (
         <div className="findbar" role="search" aria-label={bar === 'find' ? 'Find in Data View' : 'Go to case or variable'} onKeyDown={(e) => e.key === 'Escape' && closeBar()}>
           {bar === 'find' ? (
@@ -316,6 +515,17 @@ export function DataView({ dataset, onEdited, onGrew, request }: { dataset: Data
               <button type="submit" className="btn">
                 Find
               </button>
+              {replacing && (
+                <>
+                  <input type="text" aria-label="Replace with" placeholder="Replace with (empty: missing)" value={withText} onChange={(e) => setWithText(e.target.value)} />
+                  <button type="button" className="btn" disabled={!query.trim()} onClick={replaceOne} title="Replace the cell found, then find the next">
+                    Replace
+                  </button>
+                  <button type="button" className="btn" disabled={!query.trim()} onClick={previewReplace} title="Every cell found, shown first">
+                    Replace all…
+                  </button>
+                </>
+              )}
               {found && (
                 <>
                   <span className="muted" aria-live="polite">
@@ -352,6 +562,11 @@ export function DataView({ dataset, onEdited, onGrew, request }: { dataset: Data
               </button>
             </form>
           )}
+          {bar === 'find' && !replacing && (
+            <button type="button" className="btn" onClick={() => setReplacing(true)}>
+              Replace…
+            </button>
+          )}
           <button type="button" className="btn" onClick={() => setBar(bar === 'find' ? 'goto' : 'find')}>
             {bar === 'find' ? 'Go to…' : 'Find…'}
           </button>
@@ -361,38 +576,50 @@ export function DataView({ dataset, onEdited, onGrew, request }: { dataset: Data
         </div>
       )}
       {error && <div className="errbox" role="alert">{error}</div>}
-      <div className="gridscroll" onPaste={onPaste} ref={scrollRef} onScroll={(e) => {
+      {oneCase && dataset.variables.length > 0 && <CaseForm dataset={dataset} browseOnly={browseOnly} onEdited={onEdited} />}
+      <div className="gridscroll" hidden={dataset.variables.length === 0 || oneCase} onPaste={onPaste} onCopy={copyRange} ref={scrollRef} onScroll={(e) => {
         const sc = e.currentTarget;
         setView((v) => (v.top === sc.scrollTop && v.left === sc.scrollLeft ? v : { ...v, top: sc.scrollTop, left: sc.scrollLeft }));
       }}>
-        <table className="dg" aria-label="Data View" aria-rowcount={dataset.rows + 1} aria-colcount={dataset.variables.length + 1} style={{ width: sizes.rn + edges[edges.length - 1] }}>
+        <table className="dg" aria-label="Data View" aria-multiselectable="true" aria-rowcount={dataset.rows + 1 + (entryRow ? 1 : 0)} aria-colcount={dataset.variables.length + 1} style={{ width: sizes.rn + edges[edges.length - 1] }}>
           <colgroup>
             <col style={{ width: sizes.rn }} />
-            {c0 > 0 && <col style={{ width: edges[c0] }} />}
-            {widths.slice(c0, c1).map((w, k) => (
-              <col key={c0 + k} style={{ width: w }} />
-            ))}
-            {c1 < widths.length && <col style={{ width: edges[widths.length] - edges[c1] }} />}
+            {drawn.map((j, k) =>
+              j < 0 ? <col key={`sp${k}`} style={{ width: -j }} /> : <col key={j} style={{ width: widths[j] }} />,
+            )}
           </colgroup>
           <thead>
             <tr aria-rowindex={1}>
               <th className="rn" scope="col">
                 #
               </th>
-              {c0 > 0 && <th className="sp" aria-hidden="true" />}
-              {dataset.variables.slice(c0, c1).map((v, k) => (
-                <th key={v.id} scope="col" title={v.label || v.name} aria-colindex={c0 + k + 2}>
-                  {v.name}
-                  <small>{v.label || ' '}</small>
-                </th>
-              ))}
-              {c1 < widths.length && <th className="sp" aria-hidden="true" />}
+              {drawn.map((j, k) =>
+                j < 0 ? (
+                  <th key={`sp${k}`} className="sp" aria-hidden="true" />
+                ) : (
+                  <th key={dataset.variables[j].id} scope="col" title={dataset.variables[j].label || dataset.variables[j].name} aria-colindex={j + 2} className={j < frozen ? 'frozen' : undefined} style={j < frozen ? { left: sizes.rn + edges[j] } : undefined}>
+                    {dataset.variables[j].name}
+                    <small>{dataset.variables[j].label || ' '}</small>
+                  </th>
+                ),
+              )}
             </tr>
           </thead>
           <tbody
             onFocus={(e) => {
               const c = cellAt(e);
               if (c && !browseOnly) setFocus(c);
+            }}
+            onMouseDown={(e) => {
+              const c = cellAt(e);
+              if (!c || e.button !== 0) return;
+              dragging.current = true;
+              setSel((s) => (e.shiftKey && s ? { ...s, r1: c.row, c1: c.col } : { r0: c.row, c0: c.col, r1: c.row, c1: c.col }));
+            }}
+            onMouseOver={(e) => {
+              if (!dragging.current) return;
+              const c = cellAt(e);
+              if (c) setSel((s) => (s ? { ...s, r1: c.row, c1: c.col } : s));
             }}
             onDoubleClick={(e) => {
               const c = cellAt(e);
@@ -402,23 +629,80 @@ export function DataView({ dataset, onEdited, onGrew, request }: { dataset: Data
           >
             {r0 > 0 && (
               <tr className="sp" aria-hidden="true" style={{ height: r0 * sizes.row }}>
-                <td colSpan={c1 - c0 + 3} />
+                <td colSpan={drawn.length + 1} />
               </tr>
             )}
-            {rows.slice(r0, r1).map((r, k) => { const i = r0 + k; return (
-              <tr key={i} className="r" aria-rowindex={i + 2}>
-                <th className="rn" scope="row">
-                  {i + 1}
+            {rows.slice(r0, r1).map((r, k) => {
+              const i = r0 + k;
+              return (
+                <tr key={i} className="r" aria-rowindex={i + 2}>
+                  <th className="rn" scope="row">
+                    {i + 1}
+                  </th>
+                  {drawn.map((j, n) => {
+                    if (j < 0) return <td key={`sp${n}`} className="sp" aria-hidden="true" />;
+                    const fz = j < frozen ? { left: sizes.rn + edges[j] } : undefined;
+                    if (editing && editing.row === i && editing.col === j) {
+                      return (
+                        <td key={j} className={`editing${j < frozen ? ' frozen' : ''}`} style={fz} aria-colindex={j + 2}>
+                          <input
+                            autoFocus
+                            className="cellinput"
+                            aria-label={`Case ${i + 1}, ${dataset.variables[j].name}`}
+                            value={editing.text}
+                            onChange={(e) => setEditing({ ...editing, text: e.target.value })}
+                            onBlur={commit}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') commit();
+                              if (e.key === 'Escape') setEditing(null);
+                            }}
+                          />
+                        </td>
+                      );
+                    }
+                    const s = show(dataset.variables[j], r[j]);
+                    const picked = inSel(i, j);
+                    const here = target && target.row === i && target.col === j;
+                    return (
+                      <td
+                        key={j}
+                        data-cell={`${i}-${j}`}
+                        aria-colindex={j + 2}
+                        aria-current={here ? 'true' : undefined}
+                        aria-selected={sel ? picked : undefined}
+                        className={s.cls + (browseOnly ? '' : ' editable') + (here ? ' found' : '') + (picked ? ' sel' : '') + (j < frozen ? ' frozen' : '')}
+                        style={fz}
+                        tabIndex={browseOnly ? undefined : stopAt.row === i && stopAt.col === j ? 0 : -1}
+                      >
+                        {s.text}
+                      </td>
+                    );
+                  })}
+                </tr>
+              );
+            })}
+            {r1 < rows.length && (
+              <tr className="sp" aria-hidden="true" style={{ height: (rows.length - r1) * sizes.row }}>
+                <td colSpan={drawn.length + 1} />
+              </tr>
+            )}
+            {entryRow && (
+              <tr className="r entry" aria-rowindex={rows.length + 2}>
+                <th className="rn" scope="row" title="Type here to add a case">
+                  +
                 </th>
-                {c0 > 0 && <td className="sp" aria-hidden="true" />}
-                {r.slice(c0, c1).map((c, m) => { const j = c0 + m;
+                {drawn.map((j, n) => {
+                  if (j < 0) return <td key={`sp${n}`} className="sp" aria-hidden="true" />;
+                  const v = dataset.variables[j];
+                  const i = rows.length;
+                  const fz = j < frozen ? { left: sizes.rn + edges[j] } : undefined;
                   if (editing && editing.row === i && editing.col === j) {
                     return (
-                      <td key={j} className="editing" aria-colindex={j + 2}>
+                      <td key={j} className={`editing${j < frozen ? ' frozen' : ''}`} style={fz} aria-colindex={j + 2}>
                         <input
                           autoFocus
                           className="cellinput"
-                          aria-label={`Case ${i + 1}, ${dataset.variables[j].name}`}
+                          aria-label={`New case ${i + 1}, ${v.name}`}
                           value={editing.text}
                           onChange={(e) => setEditing({ ...editing, text: e.target.value })}
                           onBlur={commit}
@@ -430,26 +714,8 @@ export function DataView({ dataset, onEdited, onGrew, request }: { dataset: Data
                       </td>
                     );
                   }
-                  const s = show(dataset.variables[j], c);
-                  return (
-                    <td
-                      key={j}
-                      data-cell={`${i}-${j}`}
-                      aria-colindex={j + 2}
-                      aria-current={target && target.row === i && target.col === j ? 'true' : undefined}
-                      className={s.cls + (browseOnly ? '' : ' editable') + (target && target.row === i && target.col === j ? ' found' : '')}
-                      tabIndex={browseOnly ? undefined : stopAt.row === i && stopAt.col === j ? 0 : -1}
-                    >
-                      {s.text}
-                    </td>
-                  );
+                  return <td key={j} data-cell={`${i}-${j}`} aria-colindex={j + 2} aria-label={`New case, ${v.name}: type to add`} className={`editable miss${j < frozen ? ' frozen' : ''}`} style={fz} tabIndex={stopAt.row === i && stopAt.col === j ? 0 : -1} />;
                 })}
-                {c1 < widths.length && <td className="sp" aria-hidden="true" />}
-              </tr>
-            ); })}
-            {r1 < rows.length && (
-              <tr className="sp" aria-hidden="true" style={{ height: (rows.length - r1) * sizes.row }}>
-                <td colSpan={c1 - c0 + 3} />
               </tr>
             )}
           </tbody>
@@ -462,6 +728,60 @@ export function DataView({ dataset, onEdited, onGrew, request }: { dataset: Data
           </div>
         )}
       </div>
+      {replacePlan && (
+        <Modal
+          title="Replace all"
+          onClose={() => setReplacePlan(null)}
+          width={640}
+          footer={
+            <>
+              <button type="button" className="btn" onClick={() => setReplacePlan(null)}>
+                Cancel
+              </button>
+              <button type="button" className="btn primary" disabled={!replacePlan.total} onClick={replaceAll}>
+                Replace {replacePlan.total.toLocaleString()}
+              </button>
+            </>
+          }
+        >
+          <p>
+            {replacePlan.total === 0 ? 'No cell can be replaced.' : `${replacePlan.total.toLocaleString()} cell${replacePlan.total === 1 ? '' : 's'} will change.`}
+            {replacePlan.problems.length > 0 && ` ${replacePlan.problems.length} cell${replacePlan.problems.length === 1 ? ' matches but stays' : 's match but stay'} as ${replacePlan.problems.length === 1 ? 'it is' : 'they are'}: the new value doesn't fit the variable.`}
+          </p>
+          <div style={{ maxHeight: 300, overflow: 'auto' }}>
+            <table className="designtable">
+              <thead>
+                <tr>
+                  <th>Case</th>
+                  <th>Variable</th>
+                  <th>Now</th>
+                  <th>After</th>
+                </tr>
+              </thead>
+              <tbody>
+                {replacePlan.changes.slice(0, 200).map((c, k) => (
+                  <tr key={k}>
+                    <td>{c.row + 1}</td>
+                    <td>{c.name}</td>
+                    <td>{c.old}</td>
+                    <td>{c.new === '' ? <i>missing</i> : c.new}</td>
+                  </tr>
+                ))}
+                {replacePlan.problems.slice(0, 50).map((c, k) => (
+                  <tr key={`p${k}`} className="pasteproblem">
+                    <td>{c.row + 1}</td>
+                    <td>{c.name}</td>
+                    <td>{c.old}</td>
+                    <td className="fieldhint">stays: {c.why}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {replacePlan.changes.length > 200 && <p className="fieldhint">The first 200 of {replacePlan.total.toLocaleString()} are listed.</p>}
+          <p className="fieldhint">In a text variable the matching part is replaced wherever it appears, ignoring capitals. In a numeric or date variable only a whole value is replaced (9 replaces 9, not the 9 in 99). Undo takes the whole replacement back.</p>
+        </Modal>
+      )}
       {pending && (
         <Modal
           title="Paste preview"
@@ -513,5 +833,83 @@ export function DataView({ dataset, onEdited, onGrew, request }: { dataset: Data
         </Modal>
       )}
     </div>
+  );
+}
+
+/** Data › Add variable: a new, empty variable at the end, numeric or text (manual entry). */
+export function AddVariableDialog({ taken, onAdd, onClose }: { taken: string[]; onAdd: (name: string, text: boolean, label: string) => Promise<void>; onClose: () => void }) {
+  const [name, setName] = useState(() => {
+    let k = taken.length + 1;
+    while (taken.includes(`var${k}`)) k += 1;
+    return `var${k}`;
+  });
+  const [text, setText] = useState(false);
+  const [label, setLabel] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const valid = /^\p{L}[\p{L}\p{N}_]{0,63}$/u.test(name.trim());
+  const add = async () => {
+    try {
+      await onAdd(name.trim(), text, label.trim());
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
+  return (
+    <Modal
+      title="Add a variable"
+      onClose={onClose}
+      footer={
+        <>
+          <button type="button" className="btn" onClick={onClose}>
+            Cancel
+          </button>
+          <button type="button" className="btn primary" disabled={!valid} onClick={add}>
+            Add
+          </button>
+        </>
+      }
+    >
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (valid) add();
+        }}
+        onKeyDown={(e) => {
+          // Enter in either text box adds the variable (a form with two text boxes doesn't submit on its own).
+          if (e.key === 'Enter' && (e.target as HTMLElement).tagName === 'INPUT' && (e.target as HTMLInputElement).type !== 'radio') {
+            e.preventDefault();
+            if (valid) add();
+          }
+        }}
+      >
+        <label className="field">
+          <span>Name</span>
+          <input autoFocus value={name} onChange={(e) => setName(e.target.value)} aria-invalid={!valid} aria-describedby="addvarhint" />
+        </label>
+        <p className="fieldhint" id="addvarhint">
+          Start with a letter, then letters, digits and _ (at most 64).
+        </p>
+        <label className="field">
+          <span>Label (optional)</span>
+          <input value={label} onChange={(e) => setLabel(e.target.value)} />
+        </label>
+        <fieldset>
+          <legend>It holds</legend>
+          <label className="radio">
+            <input type="radio" name="addvartype" checked={!text} onChange={() => setText(false)} />
+            Numbers (codes like 1 and 2 count as numbers)
+          </label>
+          <label className="radio">
+            <input type="radio" name="addvartype" checked={text} onChange={() => setText(true)} />
+            Text
+          </label>
+        </fieldset>
+        {error && (
+          <div className="errbox" role="alert">
+            {error}
+          </div>
+        )}
+      </form>
+    </Modal>
   );
 }

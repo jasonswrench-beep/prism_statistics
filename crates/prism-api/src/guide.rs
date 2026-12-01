@@ -1,0 +1,456 @@
+//! Guidance across analyses (GUIDE-03 to GUIDE-05): an analysis plan recorded before the results, testing families
+//! adjusted together, and sensitivity analyses that run a check's suggested remedy beside the original.
+//!
+//! Like the process record's entries, these are operations of their own in the project's record (PSTAT-1 section 6),
+//! never data changes: scripts, the R export and Undo leave them out.
+//!
+//! * **Plan** (`plan`): analyses written as script lines, with when they were recorded. Each result made after a plan is
+//!   *planned* (its command and settings are a line of the plan), *amended* (a line of an amended plan, or the same
+//!   analysis with other settings) or *exploratory* (not in the plan); one made before any plan is *before the plan*.
+//! * **Testing family** (`family`): a name, an adjustment (Holm, Bonferroni, Hochberg, or Benjamini and Hochberg's false
+//!   discovery rate, as R's p.adjust) and the tests in it, each a result and one of its p values. The last `family`
+//!   operation with a name is that family; one with no tests removes it.
+//! * **Sensitivity** (`sensitivity`): a result's check needed review, its remedy (a rank test for a shape, Welch for
+//!   unequal spread, trimmed means, robust standard errors) ran as its own analysis, placed right after the original.
+
+use prism_engine::project::{Project, StoredResult};
+use prism_engine::adjust::{p_adjust, Adjustment};
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+use crate::{parse, Session};
+
+/// The commands of this module, which change no data.
+pub(crate) fn is_guide(command: &str) -> bool {
+    matches!(command, "plan" | "family" | "sensitivity")
+}
+
+/// Settings that don't make an analysis another one (the cases' settings are recorded with it but the plan names the
+/// analysis itself).
+fn core(args: &Value) -> Value {
+    let mut a = args.clone();
+    if let Some(o) = a.as_object_mut() {
+        o.remove("data");
+    }
+    a
+}
+
+/// Where a result stands against the plan, when there is one.
+pub(crate) fn plan_status(p: &Project, r: &StoredResult) -> Option<&'static str> {
+    let plans: Vec<&prism_engine::project::Operation> = p.operations.iter().filter(|o| o.command == "plan").collect();
+    if plans.is_empty() {
+        return None;
+    }
+    let op = p.operations.iter().find(|o| o.seq == r.operation)?;
+    let before: Vec<&&prism_engine::project::Operation> = plans.iter().filter(|o| o.seq < op.seq).collect();
+    if before.is_empty() {
+        return Some("before_plan");
+    }
+    let lines = |plan: &prism_engine::project::Operation| crate::script::parse(plan.args["text"].as_str().unwrap_or("")).unwrap_or_default();
+    let mine = core(&op.args);
+    // The first plan, and any amendments after it.
+    let first = before[0];
+    if lines(first).iter().any(|l| l.command == op.command && core(&l.args) == mine) {
+        return Some("planned");
+    }
+    let amended = before[1..].iter().any(|plan| lines(plan).iter().any(|l| l.command == op.command && core(&l.args) == mine));
+    let same_kind = before.iter().any(|plan| lines(plan).iter().any(|l| l.command == op.command));
+    Some(if amended || same_kind { "amended" } else { "exploratory" })
+}
+
+/// The words for a plan status.
+pub(crate) fn plan_words(s: &str) -> &'static str {
+    match s {
+        "planned" => "Planned analysis",
+        "amended" => "Amended: not as first planned",
+        "exploratory" => "Exploratory: not in the plan",
+        _ => "Run before the plan was recorded",
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Method {
+    #[default]
+    Holm,
+    Bonferroni,
+    Hochberg,
+    Bh,
+}
+
+impl Method {
+    fn words(self) -> &'static str {
+        match self {
+            Method::Holm => "Holm",
+            Method::Bonferroni => "Bonferroni",
+            Method::Hochberg => "Hochberg",
+            Method::Bh => "Benjamini-Hochberg false discovery rate",
+        }
+    }
+}
+
+/// p values adjusted together, as R's p.adjust: Holm, Bonferroni and Benjamini-Hochberg from the shared core, and
+/// Hochberg's step-up method here.
+pub fn adjust(p: &[f64], method: Method) -> Vec<f64> {
+    match method {
+        Method::Holm => p_adjust(p, Adjustment::Holm),
+        Method::Bonferroni => p_adjust(p, Adjustment::Bonferroni),
+        Method::Bh => p_adjust(p, Adjustment::BenjaminiHochberg),
+        Method::Hochberg => {
+            let n = p.len();
+            let mut order: Vec<usize> = (0..n).collect();
+            order.sort_by(|&a, &b| p[b].total_cmp(&p[a]));
+            let mut out = vec![0.0; n];
+            let mut run = f64::INFINITY;
+            for (i, &k) in order.iter().enumerate() {
+                // From the largest p down: (i + 1) is n - rank + 1 for the ascending rank.
+                run = run.min((i + 1) as f64 * p[k]);
+                out[k] = run.min(1.0);
+            }
+            out
+        }
+    }
+}
+
+/// A result's p values a family can take: each key ending in "p", with a label for it.
+fn p_fields(r: &StoredResult) -> Vec<(String, String, f64)> {
+    let mut out = Vec::new();
+    for (k, v) in &r.bundle.fields {
+        let prism_engine::result::Field::Number(p) = v else { continue };
+        if !(k == "p" || k.ends_with(".p")) || !p.is_finite() {
+            continue;
+        }
+        let prefix = k.strip_suffix(".p").unwrap_or("");
+        let label = match r.bundle.fields.get(&format!("{prefix}.label")) {
+            Some(prism_engine::result::Field::Text(t)) if !prefix.is_empty() => format!("{}: {t}", r.bundle.title),
+            _ if prefix.is_empty() => r.bundle.title.clone(),
+            _ => format!("{}: {prefix}", r.bundle.title),
+        };
+        out.push((k.clone(), label, *p));
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
+/// One family as it stands: its tests with their p values and adjusted p values.
+fn family_view(p: &Project, args: &Value) -> Value {
+    let method: Method = serde_json::from_value(args["method"].clone()).unwrap_or_default();
+    let mut members = Vec::new();
+    for m in args["members"].as_array().into_iter().flatten() {
+        let (id, field) = (m[0].as_u64().unwrap_or(0) as u32, m[1].as_str().unwrap_or("p"));
+        let found = p.results.iter().find(|r| r.id == id).and_then(|r| p_fields(r).into_iter().find(|(k, _, _)| k == field).map(|(_, label, pv)| (label, pv)));
+        members.push(match found {
+            Some((label, pv)) => json!({ "result": id, "field": field, "label": label, "p": pv }),
+            None => json!({ "result": id, "field": field, "label": "a result no longer in the output", "p": null }),
+        });
+    }
+    let ps: Vec<f64> = members.iter().map(|m| m["p"].as_f64().unwrap_or(f64::NAN)).collect();
+    let adj = adjust(&ps, method);
+    for (m, a) in members.iter_mut().zip(adj) {
+        m["adjusted"] = if a.is_finite() { json!(a) } else { Value::Null };
+    }
+    json!({ "name": args["name"], "method": method, "method_words": method.words(), "members": members })
+}
+
+/// Every family, the last version of each, without those removed.
+pub(crate) fn families(p: &Project) -> Vec<Value> {
+    let mut names: Vec<String> = Vec::new();
+    for o in p.operations.iter().filter(|o| o.command == "family") {
+        let n = o.args["name"].as_str().unwrap_or("").to_string();
+        names.retain(|x| *x != n);
+        names.push(n);
+    }
+    names
+        .iter()
+        .filter_map(|n| {
+            let last = p.operations.iter().rev().find(|o| o.command == "family" && o.args["name"].as_str() == Some(n.as_str()))?;
+            (last.args["members"].as_array().is_some_and(|m| !m.is_empty())).then(|| family_view(p, &last.args))
+        })
+        .collect()
+}
+
+/// The lines an export or the Output screen adds about a result: its place in the plan, its families, and whether it
+/// is a sensitivity analysis.
+pub(crate) fn notes_for(p: &Project, r: &StoredResult) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(s) = plan_status(p, r) {
+        out.push(format!("{}.", plan_words(s)));
+    }
+    for f in families(p) {
+        for m in f["members"].as_array().into_iter().flatten().filter(|m| m["result"].as_u64() == Some(u64::from(r.id))) {
+            if let (Some(pv), Some(a)) = (m["p"].as_f64(), m["adjusted"].as_f64()) {
+                out.push(format!("In the testing family \"{}\" ({} tests, {}): {}, *p* {}, adjusted *p* {}.", f["name"].as_str().unwrap_or(""), f["members"].as_array().map_or(0, Vec::len), f["method_words"].as_str().unwrap_or(""), m["label"].as_str().unwrap_or(""), prism_engine::apa::p_clause(pv), prism_engine::apa::p_clause(a)));
+            }
+        }
+    }
+    if let Some(o) = p.operations.iter().find(|o| o.command == "sensitivity" && o.args["made"].as_array().is_some_and(|m| m.iter().any(|x| x.as_u64() == Some(u64::from(r.id))))) {
+        out.push(format!("Sensitivity analysis for result {}: {}", o.args["original"], o.args["reason"].as_str().unwrap_or("")));
+    }
+    out
+}
+
+/// A remedy for a check that needs review: what to run instead, and why.
+struct Remedy {
+    key: &'static str,
+    label: &'static str,
+    reason: String,
+    command: &'static str,
+    args: Value,
+}
+
+fn remedies(p: &Project, r: &StoredResult) -> Vec<Remedy> {
+    use prism_engine::result::DiagnosticState::{NotAssessed, ReviewNeeded};
+    let Some(op) = p.operations.iter().find(|o| o.seq == r.operation) else { return Vec::new() };
+    let a = &op.args;
+    // An analysis that makes one result per variable: this result's variable.
+    let k = p.results.iter().filter(|x| x.operation == r.operation).position(|x| x.id == r.id).unwrap_or(0);
+    let nth = |key: &str| a[key].as_array().and_then(|v| v.get(k).or(v.first())).cloned().unwrap_or(Value::Null);
+    // A check that needed review, by its title.
+    let flagged = |id: &str| r.bundle.diagnostics.iter().find(|d| d.id == id && d.state == ReviewNeeded).map(|d| format!("the check \"{}\" needed review", d.title));
+    // Shape is worth a sensitivity analysis also when it wasn't checked automatically.
+    let shape = || r.bundle.diagnostics.iter().find(|d| d.id == "shape" && matches!(d.state, ReviewNeeded | NotAssessed)).map(|d| if d.state == ReviewNeeded { format!("the check \"{}\" needed review", d.title) } else { format!("\"{}\" wasn't checked automatically", d.title) });
+    let mut out = Vec::new();
+    let with_data = |mut v: Value| {
+        if let Some(d) = a.get("data") {
+            v["data"] = d.clone();
+        }
+        v
+    };
+    match op.command.as_str() {
+        "ttest_independent" => {
+            let base = json!({ "test_variables": [nth("test_variables")], "grouping_variable": a["grouping_variable"], "groups": a["groups"] });
+            if let Some(t) = shape() {
+                out.push(Remedy { key: "mann_whitney", label: "Mann-Whitney U test", reason: format!("{t}; a rank test doesn't assume normal shapes"), command: "mann_whitney", args: with_data(base.clone()) });
+                let mut y = base.clone();
+                y["trim"] = json!(0.2);
+                out.push(Remedy { key: "yuen", label: "Yuen's test of 20% trimmed means", reason: format!("{t}; trimmed means resist long tails and outliers"), command: "yuen", args: with_data(y) });
+            }
+            if let Some(t) = flagged("variances").filter(|_| a["estimator"].as_str() == Some("student")) {
+                let mut w = a.clone();
+                w["estimator"] = json!("welch");
+                w["test_variables"] = json!([nth("test_variables")]);
+                out.push(Remedy { key: "welch", label: "Welch's t test", reason: format!("{t}; Welch's test doesn't assume equal spread"), command: "ttest_independent", args: w });
+            }
+        }
+        "ttest_paired" => {
+            if let Some(t) = shape() {
+                out.push(Remedy { key: "wilcoxon", label: "Wilcoxon signed-rank test", reason: format!("{t}; a rank test doesn't assume normal differences"), command: "wilcoxon", args: with_data(json!({ "pairs": a["pairs"] })) });
+            }
+        }
+        "anova_oneway" => {
+            let base = json!({ "dependent": [nth("dependent")], "factor": a["factor"] });
+            if let Some(t) = shape() {
+                out.push(Remedy { key: "kruskal", label: "Kruskal-Wallis test", reason: format!("{t}; a rank test doesn't assume normal shapes"), command: "kruskal", args: with_data(base.clone()) });
+                let mut tr = base.clone();
+                tr["trim"] = json!(0.2);
+                out.push(Remedy { key: "trimmed_anova", label: "ANOVA of 20% trimmed means", reason: format!("{t}; trimmed means resist long tails and outliers"), command: "trimmed_anova", args: with_data(tr) });
+            }
+            if let Some(t) = flagged("variances").filter(|_| a["estimator"].as_str() != Some("welch")) {
+                let mut w = a.clone();
+                w["estimator"] = json!("welch");
+                w["dependent"] = json!([nth("dependent")]);
+                out.push(Remedy { key: "welch", label: "Welch's ANOVA", reason: format!("{t}; Welch's test doesn't assume equal spread"), command: "anova_oneway", args: w });
+            }
+        }
+        "regression" => {
+            if let Some(t) = flagged("variance").filter(|_| a["robust"].is_null()) {
+                let mut h = a.clone();
+                h["robust"] = json!("hc3");
+                out.push(Remedy { key: "hc3", label: "Regression with HC3 robust standard errors", reason: format!("{t}; HC3 standard errors don't assume equal error variance"), command: "regression", args: h });
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+impl Session {
+    pub(crate) fn guide_command(&mut self, command: &str, args: Value) -> Result<Value, String> {
+        match command {
+            "plan_set" => {
+                #[derive(Deserialize)]
+                struct A {
+                    text: String,
+                    #[serde(default)]
+                    at: Option<String>,
+                    /// Why the plan changed, for a plan after the first.
+                    #[serde(default)]
+                    reason: Option<String>,
+                }
+                let a: A = parse(args)?;
+                let lines = crate::script::parse(&a.text).map_err(|(n, m)| format!("Line {n} of the plan: {m}"))?;
+                if !lines.iter().any(|l| crate::ANALYSES.contains(&l.command.as_str())) {
+                    return Err("A plan names at least one analysis. Paste them from their dialogs into the Script screen, then record the script as the plan.".into());
+                }
+                let p = self.project()?;
+                let first = !p.operations.iter().any(|o| o.command == "plan");
+                if !first && a.reason.as_deref().is_none_or(|r| r.trim().is_empty()) {
+                    return Err("Say why the plan changes: an amended plan keeps the first one and records the reason.".into());
+                }
+                let results_before = p.results.len();
+                self.record("plan", json!({ "text": a.text, "at": a.at, "amended": !first, "reason": a.reason, "results_before": results_before, "by": "student" }))?;
+                self.plan_view()
+            }
+            "plan_get" => self.plan_view(),
+            "family_save" => {
+                #[derive(Deserialize)]
+                struct A {
+                    name: String,
+                    #[serde(default)]
+                    method: Method,
+                    members: Vec<(u32, String)>,
+                }
+                let a: A = parse(args)?;
+                let name = a.name.trim().to_string();
+                if name.is_empty() {
+                    return Err("Give the family a name.".into());
+                }
+                let p = self.project()?;
+                for (id, field) in &a.members {
+                    let r = p.results.iter().find(|r| r.id == *id).ok_or_else(|| format!("Result {id} is no longer in the output."))?;
+                    if !p_fields(r).iter().any(|(k, _, _)| k == field) {
+                        return Err(format!("Result {id} has no p value \"{field}\"."));
+                    }
+                }
+                if a.members.len() == 1 {
+                    return Err("A family needs at least two tests to adjust together.".into());
+                }
+                self.record("family", json!({ "name": name, "method": a.method, "members": a.members }))?;
+                Ok(json!(families(self.project()?)))
+            }
+            "families" => Ok(json!(families(self.project()?))),
+            "p_values" => {
+                #[derive(Deserialize)]
+                struct A {
+                    id: u32,
+                }
+                let a: A = parse(args)?;
+                let p = self.project()?;
+                let r = p.results.iter().find(|r| r.id == a.id).ok_or("That result is no longer in the output.")?;
+                Ok(json!(p_fields(r).into_iter().map(|(k, label, pv)| json!({ "field": k, "label": label, "p": pv })).collect::<Vec<_>>()))
+            }
+            "remedies" => {
+                #[derive(Deserialize)]
+                struct A {
+                    id: u32,
+                }
+                let a: A = parse(args)?;
+                let p = self.project()?;
+                let r = p.results.iter().find(|r| r.id == a.id).ok_or("That result is no longer in the output.")?;
+                Ok(json!(remedies(p, r).into_iter().map(|m| json!({ "key": m.key, "label": m.label, "reason": m.reason })).collect::<Vec<_>>()))
+            }
+            "sensitivity" => {
+                #[derive(Deserialize)]
+                struct A {
+                    id: u32,
+                    remedy: String,
+                }
+                let a: A = parse(args)?;
+                let p = self.project()?;
+                let r = p.results.iter().find(|r| r.id == a.id).ok_or("That result is no longer in the output.")?;
+                let m = remedies(p, r).into_iter().find(|m| m.key == a.remedy).ok_or("That check no longer needs a remedy here.")?;
+                let made = self.handle(m.command, m.args.clone())?;
+                let ids: Vec<u32> = made.as_array().into_iter().flatten().filter_map(|o| o["id"].as_u64().map(|v| v as u32)).collect();
+                // The sensitivity analysis sits right after the original.
+                let p = self.project_mut()?;
+                let moved: Vec<StoredResult> = p.results.iter().filter(|x| ids.contains(&x.id)).cloned().collect();
+                p.results.retain(|x| !ids.contains(&x.id));
+                let at = p.results.iter().position(|x| x.id == a.id).map_or(p.results.len(), |i| i + 1);
+                p.results.splice(at..at, moved);
+                self.record("sensitivity", json!({ "original": a.id, "made": ids, "remedy": m.key, "label": m.label, "reason": m.reason }))?;
+                Ok(json!({ "ids": ids, "results": self.outputs() }))
+            }
+            _ => Err(format!("Unknown command \"{command}\".")),
+        }
+    }
+
+    fn plan_view(&self) -> Result<Value, String> {
+        let p = self.project()?;
+        let plans: Vec<Value> = p.operations.iter().filter(|o| o.command == "plan").map(|o| json!({ "seq": o.seq, "text": o.args["text"], "at": o.args["at"], "amended": o.args["amended"], "reason": o.args["reason"], "results_before": o.args["results_before"] })).collect();
+        let status: Vec<Value> = p.results.iter().filter_map(|r| plan_status(p, r).map(|s| json!({ "id": r.id, "title": r.bundle.title, "status": s, "words": plan_words(s) }))).collect();
+        Ok(json!({ "plans": plans, "results": status }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adjustments_match_r() {
+        let p = [0.01, 0.04, 0.03, 0.005, 0.2, 0.04];
+        let r = |m: Method| adjust(&p, m).iter().map(|x| (x * 1e12).round() / 1e12).collect::<Vec<_>>();
+        assert_eq!(r(Method::Holm), [0.05, 0.12, 0.12, 0.03, 0.2, 0.12]);
+        assert_eq!(r(Method::Bonferroni), [0.06, 0.24, 0.18, 0.03, 1.0, 0.24]);
+        assert_eq!(r(Method::Hochberg), [0.05, 0.08, 0.08, 0.03, 0.2, 0.08]);
+        assert_eq!(r(Method::Bh), [0.03, 0.048, 0.048, 0.03, 0.2, 0.048]);
+    }
+
+    fn session() -> Session {
+        let mut s = Session::new();
+        s.handle("open_text", json!({ "name": "g.csv", "text": "g,y,z\n1,3,1\n1,4,2\n1,6,2\n1,5,4\n2,5,3\n2,7,5\n2,9,4\n2,30,6\n3,8,5\n3,6,6\n3,9,7\n3,7,6\n" })).unwrap();
+        s.handle("update_variable", json!({ "name": "g", "measure": "nominal" })).unwrap();
+        s
+    }
+
+    #[test]
+    fn results_are_labeled_against_the_plan() {
+        let mut s = session();
+        let early = s.handle("descriptives", json!({ "variables": ["y"] })).unwrap()[0]["id"].as_u64().unwrap();
+        let t = r#"ttest_independent {"test_variables": ["y"], "grouping_variable": "g", "groups": [1, 2]}"#;
+        assert!(s.handle("plan_set", json!({ "text": "# nothing\n" })).unwrap_err().contains("at least one analysis"));
+        s.handle("plan_set", json!({ "text": t })).unwrap();
+        let planned = s.handle("ttest_independent", json!({ "test_variables": ["y"], "grouping_variable": "g", "groups": [1, 2] })).unwrap()[0]["id"].as_u64().unwrap();
+        let other = s.handle("ttest_independent", json!({ "test_variables": ["z"], "grouping_variable": "g", "groups": [1, 2] })).unwrap()[0]["id"].as_u64().unwrap();
+        let explore = s.handle("frequencies", json!({ "variables": ["g"] })).unwrap()[0]["id"].as_u64().unwrap();
+        assert!(s.handle("plan_set", json!({ "text": "frequencies {\"variables\": [\"g\"]}" })).unwrap_err().contains("why"));
+        s.handle("plan_set", json!({ "text": "correlation {\"variables\": [\"y\", \"z\"]}", "reason": "The reviewer asked for it." })).unwrap();
+        let later = s.handle("correlation", json!({ "variables": ["y", "z"] })).unwrap()[0]["id"].as_u64().unwrap();
+        let v = s.handle("plan_get", json!({})).unwrap();
+        let status = |id: u64| v["results"].as_array().unwrap().iter().find(|r| r["id"] == id).unwrap()["status"].as_str().unwrap().to_string();
+        assert_eq!((status(early), status(planned), status(other), status(explore), status(later)), ("before_plan".into(), "planned".into(), "amended".into(), "exploratory".into(), "amended".into()));
+        assert_eq!(v["plans"].as_array().unwrap().len(), 2);
+        // The plan isn't a data change: the history script leaves it out, and the export says it.
+        assert!(!crate::script::from_history(&s).unwrap().contains("plan "));
+        let html = s.handle("export", json!({ "format": "html" })).unwrap();
+        use base64::Engine as _;
+        let text = String::from_utf8(base64::engine::general_purpose::STANDARD.decode(html["base64"].as_str().unwrap()).unwrap()).unwrap();
+        assert!(text.contains("Exploratory: not in the plan") && text.contains("Planned analysis"), "the export labels the results");
+    }
+
+    #[test]
+    fn a_family_adjusts_tests_from_several_results() {
+        let mut s = session();
+        let a = s.handle("ttest_independent", json!({ "test_variables": ["y"], "grouping_variable": "g", "groups": [1, 2] })).unwrap()[0]["id"].as_u64().unwrap();
+        let b = s.handle("ttest_independent", json!({ "test_variables": ["z"], "grouping_variable": "g", "groups": [1, 3] })).unwrap()[0]["id"].as_u64().unwrap();
+        let fields = s.handle("p_values", json!({ "id": a })).unwrap();
+        assert!(fields.as_array().unwrap().iter().any(|f| f["field"] == "p"), "{fields}");
+        assert!(s.handle("family_save", json!({ "name": "Primary", "members": [[a, "p"]] })).unwrap_err().contains("at least two"));
+        let f = s.handle("family_save", json!({ "name": "Primary", "method": "holm", "members": [[a, "p"], [b, "p"]] })).unwrap();
+        let m = &f[0]["members"];
+        let (pa, pb) = (m[0]["p"].as_f64().unwrap(), m[1]["p"].as_f64().unwrap());
+        let want = adjust(&[pa, pb], Method::Holm);
+        assert_eq!((m[0]["adjusted"].as_f64().unwrap(), m[1]["adjusted"].as_f64().unwrap()), (want[0], want[1]));
+        // Removing every test removes the family.
+        s.handle("family_save", json!({ "name": "Primary", "members": [] })).unwrap();
+        assert!(s.handle("families", json!({})).unwrap().as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_remedy_runs_beside_the_original() {
+        let mut s = session();
+        // Group 2 holds an outlier (30), so the shape check needs review.
+        let id = s.handle("ttest_independent", json!({ "test_variables": ["y"], "grouping_variable": "g", "groups": [1, 2] })).unwrap()[0]["id"].as_u64().unwrap();
+        s.handle("frequencies", json!({ "variables": ["g"] })).unwrap();
+        let rem = s.handle("remedies", json!({ "id": id })).unwrap();
+        let keys: Vec<&str> = rem.as_array().unwrap().iter().filter_map(|r| r["key"].as_str()).collect();
+        assert!(keys.contains(&"mann_whitney") && keys.contains(&"yuen"), "{keys:?}");
+        let r = s.handle("sensitivity", json!({ "id": id, "remedy": "mann_whitney" })).unwrap();
+        let order: Vec<u64> = r["results"].as_array().unwrap().iter().map(|o| o["id"].as_u64().unwrap()).collect();
+        let made = r["ids"][0].as_u64().unwrap();
+        assert_eq!(order[1], made, "right after the original: {order:?}");
+        let p = s.project().unwrap();
+        let res = p.results.iter().find(|x| u64::from(x.id) == made).unwrap();
+        assert!(notes_for(p, res).iter().any(|n| n.starts_with("Sensitivity analysis for result")));
+    }
+}

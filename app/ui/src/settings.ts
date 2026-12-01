@@ -17,9 +17,15 @@ export interface Settings {
   updateDaily: boolean;
   /** When the last check was made (ISO time), or '' for never. */
   updateLastCheck: string;
+  /** Help › Check for Updates' channel: the newest release, or the release a course stays on for its term (TEACH-06). */
+  updateChannel: 'latest' | 'teaching';
+  /** The program opens on the welcome screen (FAM-01); off, it opens on Data View. */
+  showWelcome: boolean;
+  /** Data View shows one case at a time, as a form (ACC-03), rather than the grid. */
+  oneCase: boolean;
 }
 
-export const DEFAULTS: Settings = { textSize: 100, valueLabels: false, browseOnly: true, level: 95, updateDaily: false, updateLastCheck: '' };
+export const DEFAULTS: Settings = { textSize: 100, valueLabels: false, browseOnly: true, level: 95, updateDaily: false, updateLastCheck: '', updateChannel: 'latest', showWelcome: true, oneCase: false };
 
 const KEY = 'prismstatistics.settings';
 
@@ -41,6 +47,9 @@ export function parseSettings(text: string | null): Settings {
     level,
     updateDaily: raw.updateDaily === true,
     updateLastCheck: typeof raw.updateLastCheck === 'string' && !Number.isNaN(Date.parse(raw.updateLastCheck)) ? raw.updateLastCheck : '',
+    updateChannel: raw.updateChannel === 'teaching' ? 'teaching' : 'latest',
+    showWelcome: raw.showWelcome !== false,
+    oneCase: raw.oneCase === true,
   };
 }
 

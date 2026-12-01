@@ -18,7 +18,26 @@ When a number from PrismStatistics differs from one in another program, the caus
 | Confidence level | 95% | 95% | Each dialog's **Confidence interval (%)**, or **Tools › Settings** for every dialog |
 | Tests | Two-sided | Two-sided | One-sided tests where the dialog offers them |
 
-Other programs differ in several of these. For example, some print both rows of the t test, use Type III sums of squares, define percentiles differently (type 6 is common), or use another reference category. Their documentation says which.
+## Other programs' defaults
+
+The table sets PrismStatistics beside four programs people often move from: the menu-driven package whose files are .sav, the command-driven package whose files are .dta, JASP and PSPP. These are their usual defaults as their manuals describe them for recent versions. A default can change between versions, and some depend on the procedure, so check the version you have; where a default isn't clear-cut, the table says to look there.
+
+| Setting | PrismStatistics | Menu-driven (.sav) | Command-driven (.dta) | JASP | PSPP |
+|---|---|---|---|---|---|
+| Independent-samples t test | Welch's test | Both rows: equal variances assumed (Student) and not assumed (Welch), with Levene's test | Student's test; the `unequal` option gives Welch's | Student's test; Welch's is a tick box | Both rows, as the menu-driven package |
+| Sums of squares in a two-way ANOVA | Type III | Type III | Partial sums of squares (the same as Type III when no cell is empty) | Type III | Type III |
+| Reference category of a categorical predictor in a regression | The lowest code | The last category (in logistic regression) | The lowest value (the base level) | The first level | See its documentation |
+| Event in a logistic regression | The higher code | The higher code | Any value other than 0 | The second level | See its documentation |
+| Correlations with missing values | Listwise | Pairwise | Listwise for `correlate`; pairwise for `pwcorr` | Pairwise | Pairwise |
+| Chi-square for a 2 × 2 table | Pearson, without the continuity correction | Pearson and the continuity-corrected test, both printed, with Fisher's exact test | Pearson only; Fisher's on request | Pearson; the continuity correction is a tick box | Pearson and the continuity-corrected test, both printed |
+| Mann-Whitney p value | Exact for small samples without ties, else the normal approximation | The normal approximation; exact tests on request | The normal approximation with a tie correction; exact on request in recent versions | As R's `wilcox.test` (exact for small samples without ties) | The normal approximation |
+| Percentiles | Type 7 | Weighted average (type 6) | Type 2 for `summarize` and `_pctile`; type 6 for `centile` | See its documentation | Weighted average (type 6) |
+| Standard deviation | n − 1 | n − 1 | n − 1 | n − 1 | n − 1 |
+| Codes such as −99 meant as missing | Missing once set in Variable View (and as the .sav file declares) | Missing when declared | Not missing unless recoded to a missing value (`.`, `.a`, …) | Missing when listed in its missing-value settings | Missing when declared |
+| Confidence level | 95% | 95% | 95% | 95% | 95% |
+| Tests | Two-sided | Two-sided | Two-sided | Two-sided | Two-sided |
+
+To reproduce another program's result here, match its row of the table first: in the t test dialog choose **Student, pooled variance**, in Crosstabs tick **Continuity correction**, set the reference category in the regression dialog, and so on. The **Switching** guides take each background through the rest.
 
 ## Checking a number against R
 

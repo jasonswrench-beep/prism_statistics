@@ -172,3 +172,45 @@ a text column whose member is missing, or any of whose values isn't one, as text
 
 Asked: name the member in the variable table (optional, text columns only) and add a reader case with it.
 **Done when:** it is in PSTAT-1 and the reader check has the case. Nothing here waits on it.
+
+## R8. Role, units and notes members for PSTAT-1 variables (spec change, S)
+
+Variable View now has Role, Units and Notes (spec DAT-02, SCR03). In a `.pstat` file each is an optional member of its
+variable: `"role"` (one of `"outcome"`, `"predictor"`, `"factor"`, `"id"`, `"weight"`, `"cluster"`, `"time"`,
+`"unused"`), `"units"` (a string) and `"notes"` (a string), left out when unset. A role is a hint, so a tool that drops
+it loses nothing the user would miss; units and notes are the user's own words, so to keep section 3's rule each change
+is also in the operation record (`update_variable` and `add_variable` carry the same members), and PrismStatistics puts
+them back from there when a file arrives without them.
+
+Asked: name the three members in the variable table (all optional, any column type), with the role list, and add a
+reader case with them.
+**Done when:** they are in PSTAT-1 and the reader check has the case. Nothing here waits on it.
+
+## R9. Encrypted projects (spec change, M; SEC-03)
+
+The specification asks for projects that can be encrypted with a passphrase, for data that must not sit readable on a
+laptop or a shared drive (spec SEC-03, gated separately from version 1). A `.pstat` file is a zip that PSTAT-1 defines
+and the core owns, so PrismStatistics does not invent its own wrapper: a file only PrismStatistics could open would
+break the other tools' readers, and a second, private format is what the shared format exists to avoid.
+
+Asked, for the core to decide and specify:
+
+- **The container.** Either an encrypted PSTAT-1 variant (say, `project.json` and every other entry inside one
+  authenticated-encryption envelope, with a small clear header naming the format, the version and the key derivation),
+  or an outer envelope around an ordinary `.pstat` file with its own extension. A reader that can't decrypt should say
+  so, never treat the file as damaged.
+- **The cryptography.** An AEAD cipher (AES-256-GCM or XChaCha20-Poly1305) with a per-file random nonce, the key from the
+  passphrase by Argon2id with stated parameters stored in the header, and a check that tells a wrong passphrase from a
+  damaged file. No home-made primitives: the core names the reviewed crates (and the JavaScript equivalents for
+  `@openstage/pstat`).
+- **What stays in the clear.** Probably nothing but the header; the file name is the user's.
+- **Recovery.** Whether a recovery key is offered, or a lost passphrase loses the data (and the words each tool shows
+  before encrypting, so users understand which).
+- **Autosave and recovery copies.** PrismStatistics keeps unsaved work in a recovery folder; for an encrypted project
+  those copies must be encrypted with the same key or not written. The format should say which.
+- **A reader case** in the PSTAT-1 checks: one encrypted file with its passphrase, and one with a wrong one.
+
+PrismStatistics will then add File › Save Encrypted… and a passphrase prompt on open, keep the key only in memory,
+encrypt its recovery copies, and say in the open file's title that it is encrypted.
+**Done when:** the variant is in PSTAT-1 with its reader cases. Until then PrismStatistics doesn't encrypt projects
+(build list item 42); a whole-disk or folder encryption tool is the answer for now, and the help says so.

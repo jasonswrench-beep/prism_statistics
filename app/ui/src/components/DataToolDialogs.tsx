@@ -1,7 +1,7 @@
 // Data › Merge Files (Add Cases…, Add Variables…), Data › Aggregate…, and Data › Restructure…: changes to the shape of
 // the data. Each is recorded like any other change, so results that used the old data are marked out of date.
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { call } from '../bridge';
 import { fileToBase64 } from '../files';
 import type { DatasetInfo } from '../types';
@@ -138,12 +138,27 @@ export function AddVariablesDialog({ dataset, onClose, onDone }: { dataset: Data
   });
   const there = other?.variables.map((v) => lower(v.name)) ?? [];
   const candidates = dataset.variables.filter((v) => there.includes(lower(v.name)));
+  // What the merge would do, worked out before it is run (INT-01–03).
+  const [preview, setPreview] = useState<MergePreview | null>(null);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  useEffect(() => {
+    setPreview(null);
+    setPreviewError(null);
+    if (!other || keys.length === 0) return;
+    let live = true;
+    call<MergePreview>('merge_preview', { file_name: other.file_name, base64: other.base64, keys })
+      .then((p) => live && setPreview(p))
+      .catch((e) => live && setPreviewError((e as Error).message));
+    return () => {
+      live = false;
+    };
+  }, [other, keys]);
   return (
     <Modal
       title="Add Variables (Merge)"
       onClose={onClose}
       width={640}
-      footer={<Footer onClose={onClose} onRun={() => other && run('merge_variables', { file_name: other.file_name, base64: other.base64, keys, join })} disabled={!other || keys.length === 0} running={running} action="Merge" />}
+      footer={<Footer onClose={onClose} onRun={() => other && run('merge_variables', { file_name: other.file_name, base64: other.base64, keys, join })} disabled={!other || keys.length === 0 || !!preview?.many_to_many} running={running} action="Merge" />}
     >
       <p className="fieldhint">Adds another file’s variables, matching cases on key variables that both files share (such as an ID). A key can repeat in one file (one-to-many) but not in both.</p>
       <OtherFile other={other} setOther={setOther} setError={setError} />
@@ -175,8 +190,95 @@ export function AddVariablesDialog({ dataset, onClose, onDone }: { dataset: Data
           </label>
         ))}
       </fieldset>
+      {previewError && <div className="errbox" role="alert">{previewError}</div>}
+      {preview && <MergePreviewView p={preview} join={join} otherName={other?.file_name ?? 'the other file'} />}
       {error && <div className="errbox" role="alert">{error}</div>}
     </Modal>
+  );
+}
+
+interface IdList {
+  count: number;
+  ids: string[];
+}
+
+interface MergePreview {
+  rows_here: number;
+  rows_other: number;
+  matched: number;
+  unmatched_here: IdList;
+  unmatched_other: IdList;
+  duplicates_here: [string, number][];
+  duplicates_here_total: number;
+  duplicates_other: [string, number][];
+  duplicates_other_total: number;
+  missing_key_here: number;
+  missing_key_other: number;
+  many_to_many: boolean;
+  rows_left: number;
+  rows_inner: number;
+  rows_all: number;
+  added: string[];
+  renamed: [string, string][];
+}
+
+const ids = (l: IdList) => (l.ids.length ? `${l.ids.join(', ')}${l.count > l.ids.length ? `, … (${l.count - l.ids.length} more)` : ''}` : '');
+const dups = (d: [string, number][], total: number) => `${d.map(([id, n]) => `${id} (${n}×)`).join(', ')}${total > d.length ? `, … (${total - d.length} more)` : ''}`;
+
+/** The merge preview: matched, unmatched and repeated IDs in each file, and the cases the chosen join keeps. */
+function MergePreviewView({ p, join, otherName }: { p: MergePreview; join: 'left' | 'inner' | 'all'; otherName: string }) {
+  const rows = join === 'left' ? p.rows_left : join === 'inner' ? p.rows_inner : p.rows_all;
+  return (
+    <section className="mergepreview" aria-label="Before merging" aria-live="polite">
+      <h3>Before merging</h3>
+      <table>
+        <tbody>
+          <tr>
+            <th scope="row">Cases here with a match</th>
+            <td>
+              {p.matched} of {p.rows_here}
+            </td>
+          </tr>
+          <tr>
+            <th scope="row">Here, without a match</th>
+            <td>
+              {p.unmatched_here.count}
+              {p.unmatched_here.ids.length > 0 && <span className="fieldhint"> IDs {ids(p.unmatched_here)}</span>}
+              {p.missing_key_here > 0 && <span className="fieldhint"> ({p.missing_key_here} with no ID)</span>}
+            </td>
+          </tr>
+          <tr>
+            <th scope="row">In {otherName}, without a match</th>
+            <td>
+              {p.unmatched_other.count} of {p.rows_other}
+              {p.unmatched_other.ids.length > 0 && <span className="fieldhint"> IDs {ids(p.unmatched_other)}</span>}
+              {p.missing_key_other > 0 && <span className="fieldhint"> ({p.missing_key_other} with no ID)</span>}
+            </td>
+          </tr>
+          <tr>
+            <th scope="row">IDs repeated here</th>
+            <td>{p.duplicates_here_total ? dups(p.duplicates_here, p.duplicates_here_total) : 'none'}</td>
+          </tr>
+          <tr>
+            <th scope="row">IDs repeated in {otherName}</th>
+            <td>{p.duplicates_other_total ? dups(p.duplicates_other, p.duplicates_other_total) : 'none'}</td>
+          </tr>
+          <tr>
+            <th scope="row">Cases after the merge</th>
+            <td>{p.many_to_many ? '—' : rows}</td>
+          </tr>
+          <tr>
+            <th scope="row">Variables added</th>
+            <td>
+              {p.added.length}
+              {p.renamed.length > 0 && <span className="fieldhint"> renamed: {p.renamed.map(([a, b]) => `${a} → ${b}`).join(', ')}</span>}
+            </td>
+          </tr>
+        </tbody>
+      </table>
+      {p.many_to_many && <div className="errbox">Some IDs repeat in both files, so cases can’t be matched one to one. Make the IDs unique in one file first.</div>}
+      {!p.many_to_many && p.duplicates_other_total > 0 && <div className="fieldhint">A case here whose ID repeats in {otherName} becomes one case for each repeat.</div>}
+    </section>
   );
 }
 

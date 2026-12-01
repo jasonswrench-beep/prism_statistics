@@ -16,8 +16,9 @@ serde.workspace = true
 serde_json.workspace = true
 base64.workspace = true
 ureq.workspace = true
+sha2.workspace = true
+zip.workspace = true
 
 [dev-dependencies]
-zip.workspace = true
 # The core's accessibility rules (A11Y-1), held to the reports this program exports.
 openstage-a11y = { git = "https://github.com/jasonswrench-beep/openstage-core", tag = "a11y-v0.1.0" }

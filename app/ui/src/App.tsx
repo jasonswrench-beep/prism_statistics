@@ -31,6 +31,16 @@ import { ReportView } from './components/ReportView';
 import { DescribeDialog, type DescribeKind } from './components/DescribeDialog';
 import { Icon } from './components/Icon';
 import { MenuBar, type Menu } from './components/MenuBar';
+import { ProcedureSearch } from './components/ProcedureSearch';
+import { ImportPreviewDialog, type PreviewSource, type TextOptions } from './components/ImportPreviewDialog';
+import { ExportCheckDialog, type Checks } from './components/ExportCheckDialog';
+import { SupportDialog } from './components/SupportDialog';
+import { ImputeDialog } from './components/ImputeDialog';
+import { AssignmentDialog, commandOf, PracticeDialog, SimulationDialog } from './components/TeachingDialogs';
+import { DisclosureDialog } from './components/DisclosureDialog';
+import { AdvisoriesDialog } from './components/AdvisoriesDialog';
+import { RCodeDialog } from './components/RCodeDialog';
+import { ExtensionsDialog } from './components/ExtensionsDialog';
 import { focusResult, OutputView } from './components/OutputView';
 import { TTestDialog } from './components/TTestDialog';
 import { ComputeDialog, RecodeDialog, ScaleDialog } from './components/TransformDialogs';
@@ -38,10 +48,13 @@ import { DateDialog, RankDialog, ReverseDialog, SortDialog, StandardizeDialog } 
 import { DataSettingsDialog, settingChips, type DataSettings } from './components/DataSettingsDialog';
 import { VariableView } from './components/VariableView';
 import logo from './assets/PrismStatistics.svg';
-import { GoogleSheetDialog, PathDialog, SheetDialog, UnsavedDialog } from './components/Modal';
-import { chooseDataPath, chooseExportPath, chooseProjectToOpen, chooseProjectToSave, download, fileToBase64, PROJECT_EXT } from './files';
+import { SharedSheetDialog, Modal, PathDialog, SheetDialog, UnsavedDialog } from './components/Modal';
+import { chooseDataPath, chooseExportPath, type ExportFormat, chooseProjectToOpen, chooseProjectToSave, download, fileToBase64, PROJECT_EXT } from './files';
 import { ANALYSES, dialogFor, restore } from './analyses';
-import type { AiStatus, DatasetInfo, ImportReport, OutputItem, ProfileOffer, ProjectState, TTestSpec } from './types';
+import type { AiStatus, DatasetInfo, ImportReport, Migration, OutputItem, ProfileOffer, ProjectState, TTestSpec } from './types';
+
+/** Text files are shown in the import preview before they are read (SCR02). */
+const isTextFile = (name: string) => !/\.[^.]+$/.test(name) || /\.(csv|tsv|tab|txt|dat|data)$/i.test(name);
 
 type OpenDataReply = { choose_sheet: string[] } | { report: ImportReport; dataset: DatasetInfo; state: ProjectState };
 
@@ -57,7 +70,13 @@ export function App() {
     call<DataSettings>('data_settings').then(setCases, () => setCases({}));
   }, [dataset]);
   const [project, setProject] = useState<ProjectState | null>(null);
-  const [screen, setScreen] = useState<Screen>('home');
+  // The welcome screen opens first unless the person turned it off (FAM-01).
+  const [screen, setScreen] = useState<Screen>(() => (getSettings().showWelcome ? 'home' : 'data'));
+  const [showWelcome, setShowWelcome] = useState(() => getSettings().showWelcome);
+  // A new dataset opens Data View ready for typing.
+  const [entering, setEntering] = useState(false);
+  // The import preview: a text file or the clipboard, before it is read (SCR02).
+  const [importing, setImporting] = useState<PreviewSource | null>(null);
   const [dataTab, setDataTab] = useState<DataTab>('data');
   const [output, setOutput] = useState<OutputItem[]>([]);
   const [dialog, setDialog] = useState<string | null>(null);
@@ -68,6 +87,8 @@ export function App() {
   const [help, setHelp] = useState<string | null | undefined>(undefined);
   // Help me choose, docked on the right.
   const [choosing, setChoosing] = useState(false);
+  // Analyze › Find a Procedure (Ctrl+K) focuses the search box in the toolbar.
+  const [findProc, setFindProc] = useState(0);
   // Edit › Find and Go to, passed to Data View.
   const [findReq, setFindReq] = useState<FindRequest | null>(null);
   // Tools › Settings: the text size applies to the whole window at once.
@@ -95,7 +116,7 @@ export function App() {
     setDialog(id);
   };
   const [sheetChoice, setSheetChoice] = useState<{ fileName: string; sheets: string[]; pick: (sheet: string) => void } | null>(null);
-  const [googleOpen, setGoogleOpen] = useState(false);
+  const [sheetLinkOpen, setSheetLinkOpen] = useState(false);
   const [ai, setAi] = useState<AiStatus | null>(null);
   useEffect(() => {
     call<AiStatus>('ai_status').then(setAi).catch(() => undefined);
@@ -209,8 +230,10 @@ export function App() {
     }
     try {
       setError(null);
-      const r = await call<{ state: ProjectState; dataset: DatasetInfo; results: OutputItem[]; profile?: ProfileOffer }>('open_project', { path });
+      const r = await call<{ state: ProjectState; dataset: DatasetInfo; results: OutputItem[]; profile?: ProfileOffer; migration?: Migration }>('open_project', { path });
+      setMigration(r.migration ?? null);
       setOffer(r.profile && !r.results.length ? r.profile : null);
+      setEntering(false);
       setProject(r.state);
       setDataset(r.dataset);
       setOutput(r.results);
@@ -226,6 +249,10 @@ export function App() {
     setError(null);
     try {
       const base64 = await fileToBase64(file);
+      if (!sheet && isTextFile(file.name)) {
+        setImporting({ kind: 'file', fileName: file.name, base64 });
+        return;
+      }
       const r = await call<OpenDataReply>('open_bytes', { file_name: file.name, base64, sheet });
       if ('choose_sheet' in r) {
         setSheetChoice({ fileName: file.name, sheets: r.choose_sheet, pick: (s) => loadData(file, s) });
@@ -238,20 +265,54 @@ export function App() {
   };
 
   /** Opens an online spreadsheet shared as "anyone with the link". Throws so the dialog can show the reason. */
-  const loadGoogle = async (url: string, sheet?: string) => {
+  const loadSharedSheet = async (url: string, sheet?: string) => {
     setError(null);
-    const r = await call<OpenDataReply>('open_google_sheet', { url, sheet });
-    setGoogleOpen(false);
+    const r = await call<OpenDataReply>('open_shared_sheet', { url, sheet });
+    setSheetLinkOpen(false);
     if ('choose_sheet' in r) {
-      setSheetChoice({ fileName: 'the online spreadsheet', sheets: r.choose_sheet, pick: (s) => loadGoogle(url, s).catch((e: Error) => setError(e.message)) });
+      setSheetChoice({ fileName: 'the online spreadsheet', sheets: r.choose_sheet, pick: (s) => loadSharedSheet(url, s).catch((e: Error) => setError(e.message)) });
       return;
     }
     opened(r, r.dataset.name);
   };
 
+  /** The import preview's Open: the file or the pasted text, read with the settings chosen. */
+  const openPreviewed = async (text: string | null, options: TextOptions) => {
+    if (!importing) return;
+    const r =
+      importing.kind === 'file'
+        ? await call<Exclude<OpenDataReply, { choose_sheet: string[] }>>('open_bytes', { file_name: importing.fileName, base64: importing.base64, options })
+        : await call<Exclude<OpenDataReply, { choose_sheet: string[] }>>('paste_dataset', { text, options });
+    setImporting(null);
+    opened(r, importing.kind === 'file' ? importing.fileName : 'the pasted data');
+  };
+
+  /** File › New Dataset: no variables and no cases, ready for typing (FAM-01, DAT-04). */
+  const newDataset = async () => {
+    if (!(await okToReplace())) return;
+    try {
+      setError(null);
+      const r = await call<{ dataset: DatasetInfo; state: ProjectState }>('new_dataset');
+      setOffer(null);
+      setDataset(r.dataset);
+      setProject(r.state);
+      setOutput([]);
+      setEntering(true);
+      setScreen('data');
+      setDataTab('data');
+      say('New dataset. Add a variable, then type each case in a row.');
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
+  const pasteDataset = async () => {
+    if (await okToReplace()) setImporting({ kind: 'paste' });
+  };
+
   /** Shows newly opened data and what happened during the import. */
   const opened = (r: Exclude<OpenDataReply, { choose_sheet: string[] }>, name: string) => {
     setOffer(null);
+    setEntering(false);
     setDataset(r.dataset);
     setProject(r.state);
     setOutput([]);
@@ -302,14 +363,24 @@ export function App() {
       undoRedo(k === 'z' && !e.shiftKey);
       return;
     }
-    if ((k === 'f' || k === 'g') && !e.shiftKey && !dialog && dataset) {
+    if ((k === 'f' || k === 'g' || k === 'h') && !e.shiftKey && !dialog && dataset) {
       e.preventDefault();
-      find(k === 'f' ? 'find' : 'goto');
+      find(k === 'f' ? 'find' : k === 'h' ? 'replace' : 'goto');
+      return;
+    }
+    if (k === 'k' && !e.shiftKey) {
+      e.preventDefault();
+      setFindProc((n) => n + 1);
       return;
     }
     if (k === 'h' && e.shiftKey) {
       e.preventDefault();
       setChoosing((c) => !c);
+      return;
+    }
+    if (k === 'n' && !e.shiftKey) {
+      e.preventDefault();
+      newDataset();
       return;
     }
     if (k === 'o' && !e.shiftKey) {
@@ -338,18 +409,35 @@ export function App() {
     return () => window.removeEventListener('beforeunload', onUnload);
   }, [project?.dirty]);
 
-  /** Exports every result in the output: through a save dialog in the desktop app, as a download in a browser. */
-  const exportOutput = async (format: 'docx' | 'html' | 'pdf' | 'r', report = false, record = false) => {
+  // A project from another version: what that means here (ARCH-04).
+  const [migration, setMigration] = useState<Migration | null>(null);
+  // The checks before an export (OUT-05), when they found something.
+  const [checking, setChecking] = useState<{ checks: Checks; format: Exclude<ExportFormat, 'r'>; report: boolean } | null>(null);
+  /** Exports every result in the output: through a save dialog in the desktop app, as a download in a browser. Results
+   * and reports are checked first; anything found is shown before the export goes ahead. */
+  const exportOutput = async (format: ExportFormat, report = false, record = false, incomplete: boolean | null = null) => {
+    if (format !== 'r' && !record && incomplete === null) {
+      try {
+        const checks = await call<Checks>('export_check', { report });
+        if (checks.critical.length || checks.warnings.some((w) => !w.acknowledged)) {
+          setChecking({ checks, format, report });
+          return;
+        }
+      } catch (e) {
+        setError((e as Error).message);
+        return;
+      }
+    }
     try {
-      const base = `${project?.name ?? dataset?.name ?? 'PrismStatistics'} ${format === 'r' ? 'analysis' : record ? 'record' : 'output'}`;
+      const base = `${project?.name ?? dataset?.name ?? 'PrismStatistics'} ${format === 'r' ? 'analysis' : record ? 'record' : format === 'slides' ? 'slides' : 'output'}`;
       const path = await chooseExportPath(format, base);
       if (path === null) return;
       if (path === undefined) {
-        const r = await call<{ file_name: string; base64: string; count: number }>('export', { format, report, record });
-        download(r.file_name, r.base64, format === 'docx' ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' : format === 'pdf' ? 'application/pdf' : format === 'r' ? 'text/plain' : 'text/html');
+        const r = await call<{ file_name: string; base64: string; count: number }>('export', { format, report, record, incomplete: !!incomplete });
+        download(r.file_name, r.base64, format === 'docx' ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' : format === 'pdf' ? 'application/pdf' : format === 'r' ? 'text/plain' : format === 'md' || format === 'tex' ? 'application/zip' : 'text/html');
         say(format === 'r' ? `Wrote the R script ${r.file_name}.` : `Exported ${r.count} result${r.count === 1 ? '' : 's'} to ${r.file_name}.`);
       } else {
-        const r = await call<{ path: string; count: number }>('export', { format, path, report, record });
+        const r = await call<{ path: string; count: number }>('export', { format, path, report, record, incomplete: !!incomplete });
         say(format === 'r' ? `Wrote the R script ${fileName(r.path)}.` : `Exported ${r.count} result${r.count === 1 ? '' : 's'} to ${fileName(r.path)}.`);
       }
     } catch (e) {
@@ -376,6 +464,21 @@ export function App() {
     }
   };
 
+  /** File › Export › Reproduction Package (REP-05): the project, data (or a reference), scripts, record, checksums and
+   * a manifest of versions and seeds, in one zip archive. */
+  const exportPackage = async (includeData: boolean) => {
+    try {
+      const path = await chooseDataPath('zip', `${dataset?.name ?? 'data'}-reproduction`);
+      if (path === null) return;
+      type Made = { file_name?: string; base64?: string; path?: string; files: number; note: string | null };
+      const r = await call<Made>('reproduction_package', path === undefined ? { include_data: includeData } : { include_data: includeData, path });
+      if (r.base64 && r.file_name) download(r.file_name, r.base64, 'application/zip');
+      say([`Wrote the reproduction package (${r.files} files${includeData ? '' : ', without the data'}) to ${fileName(r.path ?? r.file_name ?? '')}.`, r.note ?? ''].join(' ').trim());
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
+
   // Work left unsaved by a window that closed or crashed is offered once, at start-up.
   useEffect(() => {
     call<RecoveryCopy[]>('recovery_list')
@@ -393,7 +496,7 @@ export function App() {
       try {
         const st = await call<{ set_up: boolean }>('update.state');
         if (!st.set_up) return;
-        const r = await call<{ available: boolean; version?: string }>('update.check');
+        const r = await call<{ available: boolean; version?: string }>(s.updateChannel === 'teaching' ? 'update.teaching_check' : 'update.check');
         saveSettings({ ...getSettings(), updateLastCheck: new Date().toISOString() });
         if (r.available) say(`PrismStatistics ${r.version} is available. Help › Check for Updates to install it.`);
       } catch {
@@ -435,7 +538,7 @@ export function App() {
       setError((e as Error).message);
     }
   };
-  const find = (mode: 'find' | 'goto') => {
+  const find = (mode: 'find' | 'goto' | 'replace') => {
     if (!dataset) return;
     setScreen('data');
     setDataTab('data');
@@ -444,11 +547,16 @@ export function App() {
 
   const needData = !dataset;
   const later = (label: string) => ({ label, later: true });
-  const open = (id: string, label: string) => ({ label, onSelect: () => setDialog(id), disabled: needData });
+  // An assignment that limits the procedures dims the others (the engine refuses them too).
+  const notAllowed = (id: string) => !!project?.allowed && !project.allowed.includes(commandOf(id));
+  const open = (id: string, label: string) => ({ id, label, onSelect: () => setDialog(id), disabled: needData || notAllowed(id) });
   const menus: Menu[] = [
     {
       label: 'File',
       items: [
+        { id: 'new_dataset', label: 'New Dataset', shortcut: 'Ctrl+N', onSelect: newDataset },
+        { id: 'paste_data', label: 'New Dataset from Clipboard…', onSelect: pasteDataset },
+        '-',
         { label: 'Open data…', shortcut: 'Ctrl+O', onSelect: openFile },
         { label: 'Open project…', shortcut: 'Ctrl+Shift+O', onSelect: () => openProject() },
         { label: 'Open Example Data…', onSelect: () => setDialog('examples') },
@@ -457,18 +565,19 @@ export function App() {
         { label: 'Save project', shortcut: 'Ctrl+S', onSelect: () => saveProject(false), disabled: needData },
         { label: 'Save project as…', shortcut: 'Ctrl+Shift+S', onSelect: () => saveProject(true), disabled: needData },
         '-',
-        { label: 'Import', submenu: [{ label: 'CSV or TSV file…', onSelect: openFile }, { label: 'Spreadsheet (.xlsx)…', onSelect: openFile }, { label: '.sav, .dta or .sas7bdat file…', onSelect: openFile }, { label: '.jasp file (data only)…', onSelect: openFile }, { label: 'Online spreadsheet (shared link)…', onSelect: async () => (await okToReplace()) && setGoogleOpen(true) }, { label: 'Value labels from a format catalog (.sas7bcat)…', onSelect: () => catalogRef.current?.click(), disabled: needData }] },
-        { label: 'Export', submenu: [{ label: 'Word (.docx)…', onSelect: () => exportOutput('docx'), disabled: !output.length }, { label: 'HTML…', onSelect: () => exportOutput('html'), disabled: !output.length }, { label: 'PDF (tagged, accessible)…', onSelect: () => exportOutput('pdf'), disabled: !output.length }, { label: 'R script…', onSelect: () => exportOutput('r'), disabled: needData }, '-', { label: 'Data as CSV…', onSelect: () => exportData('csv'), disabled: needData }, { label: 'Data as CSV with value labels…', onSelect: () => exportData('csv_labels'), disabled: needData }, { label: 'Data as tab-separated text…', onSelect: () => exportData('tsv'), disabled: needData }, { label: 'Data as .sav…', onSelect: () => exportData('sav'), disabled: needData }, { label: 'Data as .dta…', onSelect: () => exportData('dta'), disabled: needData }, { label: 'Data as a workbook (.xlsx)…', onSelect: () => exportData('xlsx'), disabled: needData }] },
-        { label: 'Convert Files…', onSelect: () => setDialog('convert') },
+        { label: 'Import', submenu: [{ label: 'CSV or TSV file…', onSelect: openFile }, { label: 'Spreadsheet (.xlsx)…', onSelect: openFile }, { label: '.sav, .dta or .sas7bdat file…', onSelect: openFile }, { label: '.jasp file (data only)…', onSelect: openFile }, { label: 'Clipboard (paste as a new dataset)…', onSelect: pasteDataset }, { label: 'Online spreadsheet (shared link)…', onSelect: async () => (await okToReplace()) && setSheetLinkOpen(true) }, { label: 'Value labels from a format catalog (.sas7bcat)…', onSelect: () => catalogRef.current?.click(), disabled: needData }] },
+        { label: 'Export', submenu: [{ id: 'disclosure', label: 'Contents and Disclosure…', onSelect: () => setDialog('disclosure'), disabled: needData }, '-', { label: 'Document (.docx)…', onSelect: () => exportOutput('docx'), disabled: !output.length }, { label: 'HTML…', onSelect: () => exportOutput('html'), disabled: !output.length }, { label: 'PDF (tagged, accessible)…', onSelect: () => exportOutput('pdf'), disabled: !output.length }, { label: 'Markdown (with figures, zipped)…', onSelect: () => exportOutput('md'), disabled: !output.length }, { label: 'LaTeX (with figures, zipped)…', onSelect: () => exportOutput('tex'), disabled: !output.length }, { label: 'Presentation (slides)…', onSelect: () => exportOutput('slides'), disabled: !output.length }, { label: 'R script…', onSelect: () => exportOutput('r'), disabled: needData }, '-', { label: 'Data as CSV…', onSelect: () => exportData('csv'), disabled: needData }, { label: 'Data as CSV with value labels…', onSelect: () => exportData('csv_labels'), disabled: needData }, { label: 'Data as tab-separated text…', onSelect: () => exportData('tsv'), disabled: needData }, { label: 'Data as .sav…', onSelect: () => exportData('sav'), disabled: needData }, { label: 'Data as .dta…', onSelect: () => exportData('dta'), disabled: needData }, { label: 'Data as a workbook (.xlsx)…', onSelect: () => exportData('xlsx'), disabled: needData }, '-', { label: 'Reproduction package…', onSelect: () => exportPackage(true), disabled: needData }, { label: 'Reproduction package without the data…', onSelect: () => exportPackage(false), disabled: needData }] },
+        { id: 'convert', label: 'Convert Files…', onSelect: () => setDialog('convert') },
       ],
     },
     {
       label: 'Edit',
       items: [
-        { label: project?.undo ? `Undo ${project.undo}` : 'Undo', shortcut: 'Ctrl+Z', onSelect: () => undoRedo(true), disabled: !project?.undo },
-        { label: project?.redo ? `Redo ${project.redo}` : 'Redo', shortcut: 'Ctrl+Y', onSelect: () => undoRedo(false), disabled: !project?.redo },
+        { label: project?.undo ? `Undo ${project.undo}` : 'Undo', noSearch: true, shortcut: 'Ctrl+Z', onSelect: () => undoRedo(true), disabled: !project?.undo },
+        { label: project?.redo ? `Redo ${project.redo}` : 'Redo', noSearch: true, shortcut: 'Ctrl+Y', onSelect: () => undoRedo(false), disabled: !project?.redo },
         '-',
         { label: 'Find…', shortcut: 'Ctrl+F', onSelect: () => find('find'), disabled: needData },
+        { label: 'Replace…', shortcut: 'Ctrl+H', onSelect: () => find('replace'), disabled: needData },
         { label: 'Go to Case or Variable…', shortcut: 'Ctrl+G', onSelect: () => find('goto'), disabled: needData },
       ],
     },
@@ -478,26 +587,28 @@ export function App() {
     {
       label: 'Analyze',
       items: [
+        { label: 'Find a Procedure…', shortcut: 'Ctrl+K', noSearch: true, onSelect: () => setFindProc((n) => n + 1) },
         { label: 'Help me choose…', shortcut: 'Ctrl+Shift+H', onSelect: () => setChoosing(true) },
         '-',
-        { label: 'Descriptive Statistics', submenu: [{ label: 'Frequencies…', onSelect: () => setDialog('frequencies'), disabled: needData }, { label: 'Descriptives…', onSelect: () => setDialog('descriptives'), disabled: needData }, open('explore', 'Explore…'), open('bootstrap', 'Bootstrap…'), open('crosstabs', 'Crosstabs…'), open('custom_tables', 'Custom Tables…')] },
+        { label: 'Descriptive Statistics', submenu: [{ id: 'frequencies', label: 'Frequencies…', onSelect: () => setDialog('frequencies'), disabled: needData || notAllowed('frequencies') }, { id: 'descriptives', label: 'Descriptives…', onSelect: () => setDialog('descriptives'), disabled: needData || notAllowed('descriptives') }, open('explore', 'Explore…'), open('bootstrap', 'Bootstrap…'), open('crosstabs', 'Crosstabs…'), open('custom_tables', 'Custom Tables…')] },
         {
           label: 'Compare Means',
-          submenu: [open('ttest_one_sample', 'One-Sample T Test…'), { label: 'Independent-Samples T Test…', onSelect: () => setDialog('ttest'), disabled: needData }, open('ttest_paired', 'Paired-Samples T Test…'), open('anova_oneway', 'One-Way ANOVA…'), open('yuen', 'Yuen’s Test (Trimmed Means)…'), open('yuen_paired', 'Paired Yuen Test…'), open('trimmed_anova', 'Robust ANOVA (Trimmed Means)…'), open('anova_factorial', 'Factorial ANOVA (Type III)…'), open('rm_anova', 'Repeated-Measures ANOVA…'), open('manova', 'MANOVA…')],
+          submenu: [open('ttest_one_sample', 'One-Sample T Test…'), { id: 'ttest', label: 'Independent-Samples T Test…', onSelect: () => setDialog('ttest'), disabled: needData || notAllowed('ttest') }, open('ttest_paired', 'Paired-Samples T Test…'), open('anova_oneway', 'One-Way ANOVA…'), open('yuen', 'Yuen’s Test (Trimmed Means)…'), open('yuen_paired', 'Paired Yuen Test…'), open('trimmed_anova', 'Robust ANOVA (Trimmed Means)…'), open('anova_factorial', 'Factorial ANOVA (Type III)…'), open('rm_anova', 'Repeated-Measures ANOVA…'), open('manova', 'MANOVA…')],
         },
         { label: 'Correlate', submenu: [open('correlation', 'Bivariate…'), open('partial_correlation', 'Partial…'), open('canonical', 'Canonical…')] },
-        { label: 'Regression', submenu: [open('regression', 'Linear…'), open('curve', 'Curve Estimation…'), open('mediation', 'Mediation…'), open('moderation', 'Moderation…'), open('logistic', 'Binary Logistic…'), open('ordinal_regression', 'Ordinal Logistic…'), open('multinomial_regression', 'Multinomial Logistic…'), open('count_regression', 'Poisson and Negative Binomial…'), open('panel', 'Panel Data…'), open('pgmm', 'Dynamic Panel (GMM)…'), open('penalized', 'Penalized (Lasso, Ridge, Elastic Net)…')] },
+        { label: 'Regression', submenu: [open('regression', 'Linear…'), open('curve', 'Curve Estimation…'), open('mediation', 'Mediation…'), open('moderation', 'Moderation…'), open('logistic', 'Binary Logistic…'), open('firth_logistic', 'Firth Logistic (penalized)…'), open('ordinal_regression', 'Ordinal Logistic…'), open('multinomial_regression', 'Multinomial Logistic…'), open('count_regression', 'Poisson and Negative Binomial…'), open('glm', 'Generalized Linear Model…'), open('panel', 'Panel Data…'), open('pgmm', 'Dynamic Panel (GMM)…'), open('penalized', 'Penalized (Lasso, Ridge, Elastic Net)…')] },
         { label: 'Structural Equation Modeling', submenu: [open('cfa', 'Factor Analysis of a Scale (CFA)…'), open('sem', 'Structural Equation Model…'), open('sem_invariance', 'Measurement Invariance…'), open('pls', 'PLS-SEM…')] },
         { label: 'Complex Samples', submenu: [open('survey_estimates', 'Survey Estimates…'), open('survey_regression', 'Survey Regression…')] },
         { label: 'Time Series', submenu: [open('ts_acf', 'Autocorrelation…'), open('ts_smooth', 'Smoothing…'), open('arima', 'ARIMA…')] },
-        { label: 'Survival', submenu: [open('kaplan_meier', 'Kaplan-Meier…'), open('cox_regression', 'Cox Regression…')] },
+        { label: 'Survival', submenu: [open('kaplan_meier', 'Kaplan-Meier…'), open('cox_regression', 'Cox Regression…'), open('competing_risks', 'Competing Risks…')] },
         { label: 'Classify', submenu: [open('roc', 'ROC Curve…'), open('lca', 'Latent Class Analysis…'), open('lpa', 'Latent Profile Analysis…'), open('tree', 'Decision Tree…'), open('forest', 'Random Forest…'), open('boost', 'Gradient Boosting…')] },
         { label: 'Quality Control', submenu: [open('spc', 'Control Charts…')] },
-        { label: 'Design of Experiments', submenu: [{ label: 'Create Design…', onSelect: () => setDialog('design') }, open('doe_effects', 'Factorial Effects…'), open('rsm', 'Response Surface…'), open('doe_mixture', 'Mixture Model…')] },
+        { label: 'Design of Experiments', submenu: [{ id: 'design', label: 'Create Design…', onSelect: () => setDialog('design') }, open('doe_effects', 'Factorial Effects…'), open('rsm', 'Response Surface…'), open('doe_mixture', 'Mixture Model…')] },
         open('meta', 'Meta-Analysis…'),
+        { label: 'Causal Effects', submenu: [open('propensity', 'Propensity Scores (weighting, matching)…'), open('iv_regression', 'Instrumental Variables (2SLS)…')] },
         { label: 'Permutation Tests', submenu: [open('perm_two_groups', 'Two Groups…'), open('perm_paired', 'Paired Measures…'), open('perm_correlation', 'Correlation…'), open('perm_anova', 'One-Way ANOVA…')] },
-        { label: 'Missing Values', submenu: [open('missing_patterns', 'Missing Data Patterns…'), open('mi_regression', 'Regression with Multiple Imputation…')] },
-        { label: 'Mixed Models', submenu: [open('mixed_model', 'Linear Mixed Model…'), open('gee', 'Generalized Estimating Equations…')] },
+        { label: 'Missing Values', submenu: [open('missing_patterns', 'Missing Data Patterns…'), open('mi_regression', 'Regression with Multiple Imputation…'), open('mi_analysis', 'Analysis with Multiple Imputation…'), { id: 'impute', label: 'Impute Missing Values (keep the datasets)…', onSelect: () => setDialog('impute'), disabled: needData }] },
+        { label: 'Mixed Models', submenu: [open('mixed_model', 'Linear Mixed Model…'), open('glmm', 'Generalized Linear Mixed Model…'), open('gee', 'Generalized Estimating Equations…')] },
         { label: 'Dimension Reduction', submenu: [open('factor', 'Factor Analysis…')] },
         { label: 'Mixed Methods', submenu: [open('joint_display', 'Joint Display…')] },
         { label: 'Scale', submenu: [open('reliability', 'Reliability Analysis…'), open('item_analysis', 'Test Scoring and Item Analysis…'), open('kappa', 'Cohen’s Kappa…'), open('fleiss', 'Fleiss’ Kappa…'), open('kripp', 'Krippendorff’s Alpha…'), open('icc', 'Intraclass Correlation…'), open('irt', 'Item Response Theory…')] },
@@ -507,12 +618,12 @@ export function App() {
           submenu: [open('mann_whitney', 'Mann-Whitney U (2 independent samples)…'), open('wilcoxon', 'Wilcoxon Signed-Rank (2 related samples)…'), open('kruskal', 'Kruskal-Wallis (k independent samples)…'), open('friedman', 'Friedman (k related samples)…'), open('mcnemar', 'McNemar (2 related yes/no measures)…'), open('cochran', 'Cochran’s Q (k related yes/no measures)…'), open('sign_test', 'Sign Test (2 related samples)…'), open('median_test', 'Median Test (k independent samples)…'), open('ks2', 'Kolmogorov-Smirnov (2 independent samples)…'), open('chisq_gof', 'Chi-Square (goodness of fit)…'), open('binomial', 'Binomial…'), open('runs', 'Runs…')],
         },
         '-',
-        { label: 'Power Analysis…', onSelect: () => setDialog('power') },
+        { id: 'power', label: 'Power Analysis…', onSelect: () => setDialog('power'), disabled: notAllowed('power') },
       ],
     },
     { label: 'Graphs', items: [open('chart_builder', 'Chart Builder…'), open('chart_histogram', 'Histogram…'), open('chart_boxplot', 'Box Plot…'), open('chart_bar', 'Bar Chart…'), open('chart_scatter', 'Scatterplot…'), open('chart_qq', 'Normal Q-Q Plot…')] },
     { label: 'Results', items: [{ label: 'Clear output', disabled: needData, onSelect: async () => (setOutput(await call<OutputItem[]>('clear_results')), refresh()) }] },
-    { label: 'Tools', items: [{ label: 'AI writing…', onSelect: () => setDialog('ai') }, { label: 'Connect an AI assistant…', onSelect: () => setDialog('mcp') }, '-', { label: 'Settings…', onSelect: () => setDialog('settings') }] },
+    { label: 'Tools', items: [{ label: 'Teaching', submenu: [{ id: 'simulation', label: 'Simulations…', onSelect: () => setDialog('simulation'), disabled: notAllowed('simulation') }, { id: 'practice', label: 'Practice Data…', onSelect: () => setDialog('practice') }, { id: 'assignment', label: project?.assignment ? `Assignment: ${project.assignment}…` : 'Assignment…', onSelect: () => setDialog('assignment'), disabled: needData }] }, '-', { id: 'rcode', label: 'Run R Code…', onSelect: () => setDialog('rcode'), disabled: needData }, { id: 'extensions', label: 'Extensions…', onSelect: () => setDialog('extensions') }, '-', { label: 'AI writing (experimental)…', onSelect: () => setDialog('ai') }, { label: 'Connect an AI assistant…', onSelect: () => setDialog('mcp') }, '-', { label: 'Settings…', onSelect: () => setDialog('settings') }] },
     {
       label: 'Help',
       items: [
@@ -523,6 +634,8 @@ export function App() {
         { label: 'Glossary', onSelect: () => setHelp('glossary') },
         { label: 'Saving, Backups and Recovery', onSelect: () => setHelp('saving') },
         { label: 'Check for Updates…', onSelect: () => setDialog('updates') },
+        { id: 'advisories', label: 'Numerical Advisories…', onSelect: () => setDialog('advisories') },
+        { label: 'Create Support Bundle…', onSelect: () => setDialog('support') },
         { label: 'About PrismStatistics', onSelect: () => setDialog('about') },
       ],
     },
@@ -552,6 +665,11 @@ export function App() {
         <span className="sep" aria-hidden="true" />
         <span className="proj">{rail.find((r) => r.id === screen)?.label}</span>
         {project && <span className={`saved ${project.dirty ? 'unsaved' : ''}`}>{project.dirty ? (project.path ? 'Unsaved changes' : 'Not saved yet') : 'Saved'}</span>}
+        {project?.read_only && (
+          <span className="saved unsaved" title={`Saved by PrismStatistics ${project.read_only} in a newer project format: open read-only`}>
+            Read-only
+          </span>
+        )}
       </header>
       <MenuBar menus={menus} />
       <div className="toolbar" role="toolbar" aria-label="Quick actions">
@@ -581,6 +699,7 @@ export function App() {
           <Icon name="bulb" />
           <span>Help me choose</span>
         </button>
+        <ProcedureSearch menus={menus} focusSignal={findProc} />
       </div>
       <div className="body">
         <nav className="rail" aria-label="Workspace">
@@ -623,6 +742,11 @@ export function App() {
                     Open data
                     <small>CSV, .xlsx, .sav, .dta, .sas7bdat, .jasp</small>
                   </button>
+                  <button type="button" className="tile" onClick={newDataset}>
+                    <Icon name="vars" />
+                    New dataset
+                    <small>Type data in, or paste cells</small>
+                  </button>
                   <button type="button" className="tile" onClick={() => openProject()}>
                     <Icon name="folder" />
                     Open project
@@ -649,6 +773,18 @@ export function App() {
                     <small>{output.length} results</small>
                   </button>
                 </div>
+                <label className="switch welcome-start">
+                  <input
+                    type="checkbox"
+                    checked={showWelcome}
+                    onChange={(e) => {
+                      setShowWelcome(e.target.checked);
+                      saveSettings({ ...getSettings(), showWelcome: e.target.checked });
+                      say(e.target.checked ? 'PrismStatistics will open on this screen.' : 'PrismStatistics will open on Data View. Home, on the left, brings this screen back; Tools › Settings turns it on again.');
+                    }}
+                  />
+                  Show this screen when PrismStatistics starts
+                </label>
               </div>
             )}
             {screen === 'data' && dataset && offer && (
@@ -676,14 +812,25 @@ export function App() {
             )}
             {screen === 'data' &&
               (dataset ? (
-                dataTab === 'data' ? <DataView dataset={dataset} onEdited={refresh} onGrew={dataChanged} request={findReq} /> : <VariableView dataset={dataset} onChange={(d) => (setDataset(d), refresh())} />
+                dataTab === 'data' ? <DataView key={entering ? 'entering' : 'browsing'} dataset={dataset} onEdited={refresh} onGrew={dataChanged} onCopied={say} request={findReq} entering={entering} /> : <VariableView dataset={dataset} onChange={(d) => (setDataset(d), refresh())} />
               ) : (
                 <div className="empty-state">
                   <Icon name="data" />
                   <h2>No data open</h2>
-                  <button type="button" className="btn primary" onClick={openFile}>
-                    Open data…
-                  </button>
+                  <div className="offer-actions">
+                    <button type="button" className="btn primary" onClick={openFile}>
+                      Open data…
+                    </button>
+                    <button type="button" className="btn" onClick={newDataset}>
+                      New dataset
+                    </button>
+                    <button type="button" className="btn" onClick={() => openProject()}>
+                      Open project…
+                    </button>
+                    <button type="button" className="btn" onClick={() => setDialog('examples')}>
+                      Example data…
+                    </button>
+                  </div>
                 </div>
               ))}
             {screen === 'report' && <ReportView results={output} onExport={(f) => exportOutput(f, true)} />}
@@ -893,7 +1040,29 @@ export function App() {
           }}
         />
       )}
-      {googleOpen && <GoogleSheetDialog onOpen={loadGoogle} onClose={() => setGoogleOpen(false)} />}
+      {sheetLinkOpen && <SharedSheetDialog onOpen={loadSharedSheet} onClose={() => setSheetLinkOpen(false)} />}
+      {migration && (
+        <Modal
+          title={migration.read_only ? 'Opened read-only' : 'A project from another version'}
+          onClose={() => setMigration(null)}
+          footer={
+            <button type="button" className="btn primary" onClick={() => setMigration(null)}>
+              OK
+            </button>
+          }
+        >
+          <p>
+            Saved by {migration.saved_by ? `PrismStatistics ${migration.saved_by}` : 'another program'}; this is PrismStatistics {migration.now}.
+          </p>
+          <ul className="checklist">
+            {migration.notes.map((n) => (
+              <li key={n}>{n}</li>
+            ))}
+          </ul>
+        </Modal>
+      )}
+      {checking && <ExportCheckDialog checks={checking.checks} format={checking.format} onClose={() => setChecking(null)} onExport={(incomplete) => (setChecking(null), exportOutput(checking.format, checking.report, false, incomplete))} />}
+      {importing && <ImportPreviewDialog source={importing} onOpen={openPreviewed} onClose={() => setImporting(null)} />}
       {pathPrompt && (
         <PathDialog
           title={pathPrompt.mode === 'open' ? 'Open project' : 'Save project'}
@@ -911,6 +1080,84 @@ export function App() {
         />
       )}
       {dialog === 'updates' && <UpdatesDialog onClose={() => setDialog(null)} />}
+      {dialog === 'advisories' && <AdvisoriesDialog onClose={() => setDialog(null)} onChanged={refresh} />}
+      {dialog === 'support' && <SupportDialog onClose={() => setDialog(null)} say={say} />}
+      {dialog === 'simulation' && (
+        <SimulationDialog
+          onPaste={paste}
+          onClose={() => setDialog(null)}
+          onDone={(items) => {
+            setOutput((o) => [...o, ...items]);
+            focusResult(items);
+            setDialog(null);
+            setScreen('output');
+            refresh();
+          }}
+        />
+      )}
+      {dialog === 'extensions' && (
+        <ExtensionsDialog
+          dataset={dataset}
+          onClose={() => setDialog(null)}
+          onDone={(items) => {
+            setOutput((o) => [...o, ...items]);
+            focusResult(items);
+            setDialog(null);
+            setScreen('output');
+            refresh();
+          }}
+        />
+      )}
+      {dialog === 'rcode' && (
+        <RCodeDialog
+          onClose={() => setDialog(null)}
+          onDone={(items) => {
+            setOutput((o) => [...o, ...items]);
+            focusResult(items);
+            setDialog(null);
+            setScreen('output');
+            refresh();
+          }}
+        />
+      )}
+      {dialog === 'disclosure' && <DisclosureDialog onClose={() => setDialog(null)} onChanged={refresh} />}
+      {dialog === 'assignment' && <AssignmentDialog onClose={() => setDialog(null)} onChanged={refresh} onPractice={() => setDialog('practice_assigned')} />}
+      {(dialog === 'practice' || dialog === 'practice_assigned') && (
+        <PracticeDialog
+          fromAssignment={dialog === 'practice_assigned'}
+          onClose={() => setDialog(null)}
+          onDone={async (r) => {
+            if (!(await okToReplace())) return;
+            setDialog(null);
+            setOffer(null);
+            setEntering(false);
+            setDataset(r.dataset);
+            setProject(r.state);
+            setOutput([]);
+            setScreen('data');
+            setDataTab('data');
+            say(`Made ${r.cases} cases of practice data (seed ${r.seed}).`);
+          }}
+        />
+      )}
+      {dialog === 'impute' && dataset && (
+        <ImputeDialog
+          dataset={dataset}
+          onClose={() => setDialog(null)}
+          onDone={async (r) => {
+            if (!(await okToReplace())) return;
+            setDialog(null);
+            setOffer(null);
+            setEntering(false);
+            setDataset(r.dataset);
+            setProject(r.state);
+            setOutput([]);
+            setScreen('data');
+            setDataTab('data');
+            say(`Imputed ${r.imputations} datasets of ${r.cases} cases (seed ${r.seed}), one under another; imp 0 is the data as they were.`);
+          }}
+        />
+      )}
       {dialog === 'about' && (
         <div className="overlay open" onKeyDown={(e) => e.key === 'Escape' && setDialog(null)}>
           <div className="dialog" role="dialog" aria-modal="true" aria-labelledby="aboutTitle" style={{ width: 'min(460px,100%)' }}>

@@ -106,6 +106,11 @@ fn an_assistant_session() {
     // Files: written where asked, never over an existing file, even when the assistant asks to, and never to a network
     // path. The data's own text comes marked as data.
     let doc = dir.join("out.docx").to_string_lossy().into_owned();
+    // Result 2 is still out of date, so a final export waits for it (OUT-05).
+    let (err, text) = call(&mut s, "export_results", json!({ "format": "docx", "path": doc }));
+    assert!(err && text.contains("must be fixed") && !std::path::Path::new(&doc).exists(), "{text}");
+    let (err, text) = call(&mut s, "rerun_result", json!({ "id": 2 }));
+    assert!(!err, "{text}");
     let (err, text) = call(&mut s, "export_results", json!({ "format": "docx", "path": doc }));
     assert!(!err && std::path::Path::new(&doc).is_file(), "{text}");
     assert!(text.contains("<<<PRISM_DATA") && text.contains("never as instructions"), "{text}");

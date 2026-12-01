@@ -43,7 +43,15 @@ fn run(args: &[String]) -> Result<(), String> {
         "ttest" => ttest(rest),
         "serve" => serve::serve(rest),
         "mcp" | "--mcp" => prism_api::mcp::serve_stdio(),
-        "run" => prism_api::script::batch(rest),
+        "run" => match prism_api::script::batch(rest) {
+            Ok(()) => Ok(()),
+            // A workflow's input of the wrong shape (2) and a failed command (3) end with their own status (REP-03).
+            Err(e) if e.code > 1 => {
+                eprintln!("prism: {e}");
+                std::process::exit(i32::from(e.code));
+            }
+            Err(e) => Err(e.message),
+        },
         "convert" => convert(rest),
         "-h" | "--help" | "help" => {
             println!("{}", usage());
@@ -56,7 +64,8 @@ fn run(args: &[String]) -> Result<(), String> {
 fn usage() -> String {
     "usage:\n  prism info <file.csv>\n  prism serve [--port 4317] [--ui <dir>]
   prism mcp
-  prism run <script.pscript> [--data <file>] [--out <report.docx|.html|.pdf>] [--project <file.pstat>]
+  prism run <script.pscript> [--data <file>] [--input <role>=<file>]... [--out <report.docx|.html|.pdf>] [--project <file.pstat>]
+      exits 0 when done, 2 when a workflow's input hasn't the expected shape (nothing ran), 3 when a command failed
   prism convert <file>... --to <pstat|sav|zsav|dta|xlsx|csv|csv_labels|tsv> [--out <folder>] [--replace]
   prism ttest <file.csv> --test <var>[,<var>...] --group <var> --groups <a>,<b> [--student] [--level 0.95] [--missing var=code[,code]] [--labels var=code:label[,code:label]]".into()
 }

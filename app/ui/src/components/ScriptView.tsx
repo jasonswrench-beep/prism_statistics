@@ -4,7 +4,7 @@
 
 import { useRef, useState } from 'react';
 import { call, inTauri } from '../bridge';
-import { download } from '../files';
+import { download, fileToBase64 } from '../files';
 import type { OutputItem } from '../types';
 import { Icon } from './Icon';
 import { Modal } from './Modal';
@@ -23,7 +23,13 @@ interface RunReply {
   ids: number[];
   error: { line: number; message: string } | null;
   results: OutputItem[];
+  status?: 'validation_failure' | 'computation_failure';
+  problems?: string[];
 }
+
+/** A workflow's declared input (REP-03), and the file chosen for it. */
+type Input = { role: string; line: number; variables: number };
+type Chosen = { path: string; label: string } | { file_name: string; base64: string; label: string };
 
 export function ScriptView({ text, setText, onRan, say }: { text: string; setText: (t: string) => void; onRan: (results: OutputItem[]) => void; say: (msg: string) => void }) {
   const [error, setError] = useState<{ line?: number; message: string } | null>(null);
@@ -33,6 +39,11 @@ export function ScriptView({ text, setText, onRan, say }: { text: string; setTex
   const [replace, setReplace] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
   const areaRef = useRef<HTMLTextAreaElement>(null);
+  // A workflow's inputs, asked for before it runs.
+  const [inputs, setInputs] = useState<Input[] | null>(null);
+  const [chosen, setChosen] = useState<Record<string, Chosen>>({});
+  const [agreed, setAgreed] = useState<string[]>([]);
+  const [problems, setProblems] = useState<string[] | null>(null);
   const commands = text.split('\n').filter((l) => l.trim() && !l.trim().startsWith('#')).length;
 
   /** Run all: when the script writes files, list them first, and replace an existing one only if the user agrees. */
@@ -49,15 +60,54 @@ export function ScriptView({ text, setText, onRan, say }: { text: string; setTex
       setError({ message: (e as Error).message });
       return;
     }
-    await runNow([]);
+    await withInputs([]);
   };
 
-  const runNow = async (agreed: string[]) => {
+  /** A workflow asks for a file for each input first. */
+  const withInputs = async (ok: string[]) => {
     setOutputs(null);
+    try {
+      const need = await call<Input[]>('script_inputs', { text });
+      if (need.length) {
+        setAgreed(ok);
+        setInputs(need);
+        return;
+      }
+    } catch (e) {
+      setError({ message: (e as Error).message });
+      return;
+    }
+    await runNow(ok, {});
+  };
+  const pick = async (role: string) => {
+    if (inTauri()) {
+      const { open } = await import('@tauri-apps/plugin-dialog');
+      const path = await open({ multiple: false, directory: false });
+      if (typeof path === 'string') setChosen((c) => ({ ...c, [role]: { path, label: path.split(/[\\/]/).pop() ?? path } }));
+      return;
+    }
+    const el = document.createElement('input');
+    el.type = 'file';
+    el.onchange = async () => {
+      const f = el.files?.[0];
+      if (f) {
+        const base64 = await fileToBase64(f);
+        setChosen((c) => ({ ...c, [role]: { file_name: f.name, base64, label: f.name } }));
+      }
+    };
+    el.click();
+  };
+
+  const runNow = async (agreed: string[], files: Record<string, Chosen>) => {
+    setOutputs(null);
+    setInputs(null);
+    setProblems(null);
     setRunning(true);
     setError(null);
     try {
-      const r = await call<RunReply>('run_script', { text, replace: agreed });
+      const given = Object.fromEntries(Object.entries(files).map(([k, v]) => [k, 'path' in v ? { path: v.path } : { file_name: v.file_name, base64: v.base64 }]));
+      const r = await call<RunReply>('run_script', { text, replace: agreed, inputs: given });
+      if (r.status === 'validation_failure' && r.problems?.length) setProblems(r.problems);
       onRan(r.results);
       if (r.error) {
         setError(r.error);
@@ -73,6 +123,32 @@ export function ScriptView({ text, setText, onRan, say }: { text: string; setTex
       setError({ message: (e as Error).message });
     } finally {
       setRunning(false);
+    }
+  };
+
+  /** Record the script as the analysis plan (GUIDE-05): later results are labeled planned, amended or exploratory. */
+  const [planReason, setPlanReason] = useState<string | null>(null);
+  const recordPlan = async (reason?: string) => {
+    try {
+      const now = new Date().toISOString().slice(0, 16).replace('T', ' ');
+      await call('plan_set', { text, at: now, reason: reason ?? null });
+      setPlanReason(null);
+      say('Recorded as the analysis plan. Results from now on are labeled planned, amended or exploratory.');
+    } catch (e) {
+      const m = (e as Error).message;
+      if (m.includes('why the plan changes')) setPlanReason('');
+      else setError({ message: m });
+    }
+  };
+
+  /** Save as workflow: the project's steps, with the data as an input checked against their shape (REP-03). */
+  const workflow = async () => {
+    try {
+      const r = await call<{ text: string }>('workflow_script', {});
+      setText(r.text);
+      say('This workflow runs the project’s steps on another file of the same shape. Save it, then run it here or with prismstatistics-app.exe run --input data=<file>.');
+    } catch (e) {
+      setError({ message: (e as Error).message });
     }
   };
 
@@ -133,6 +209,12 @@ export function ScriptView({ text, setText, onRan, say }: { text: string; setTex
         <button type="button" className="btn" onClick={history}>
           Add the project&rsquo;s history
         </button>
+        <button type="button" className="btn" onClick={workflow} title="The project's steps as a workflow: run them again on another file of the same shape">
+          Make a workflow
+        </button>
+        <button type="button" className="btn" onClick={() => recordPlan()} disabled={!commands} title="Record these analyses as the plan, before you see their results">
+          Record as the plan
+        </button>
         <button type="button" className="btn" onClick={open}>
           Open…
         </button>
@@ -170,6 +252,60 @@ export function ScriptView({ text, setText, onRan, say }: { text: string; setTex
           e.target.value = '';
         }}
       />
+      {planReason !== null && (
+        <div className="callout warn" role="alertdialog" aria-label="Amend the plan">
+          <div>
+            A plan is recorded already. An amended plan keeps the first and says why it changed:{' '}
+            <input aria-label="Why the plan changes" value={planReason} onChange={(e) => setPlanReason(e.target.value)} style={{ minWidth: 260 }} />{' '}
+            <button type="button" className="btn" disabled={!planReason.trim()} onClick={() => recordPlan(planReason)}>
+              Record the amended plan
+            </button>{' '}
+            <button type="button" className="btn ghost" onClick={() => setPlanReason(null)}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+      {problems && (
+        <div role="alert" className="errbox">
+          The file doesn&rsquo;t have the shape this workflow expects, so nothing ran:
+          <ul>
+            {problems.map((p) => (
+              <li key={p}>{p}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {inputs && (
+        <Modal
+          title="Files for this workflow"
+          onClose={() => setInputs(null)}
+          width={560}
+          footer={
+            <>
+              <button type="button" className="btn" onClick={() => setInputs(null)}>
+                Cancel
+              </button>
+              <button type="button" className="btn primary" disabled={inputs.some((i) => !chosen[i.role])} onClick={() => runNow(agreed, chosen)}>
+                Check and run
+              </button>
+            </>
+          }
+        >
+          <p>This script is a workflow: choose the data file for each input. It is checked against the variables, types and categories the workflow expects before anything runs.</p>
+          <ul className="outputs">
+            {inputs.map((i) => (
+              <li key={i.role}>
+                <b>{i.role}</b> <span className="fieldhint">line {i.line}, {i.variables} variables checked</span>{' '}
+                <button type="button" className="btn" onClick={() => pick(i.role)}>
+                  {chosen[i.role] ? 'Change…' : 'Choose a file…'}
+                </button>{' '}
+                {chosen[i.role] && <code>{chosen[i.role].label}</code>}
+              </li>
+            ))}
+          </ul>
+        </Modal>
+      )}
       {outputs && (
         <Modal
           title="This script writes files"
@@ -184,7 +320,7 @@ export function ScriptView({ text, setText, onRan, say }: { text: string; setTex
                 type="button"
                 className="btn primary"
                 disabled={outputs.some((o) => o.refused) || (outputs.some((o) => o.exists) && !replace)}
-                onClick={() => runNow(replace ? outputs.filter((o) => o.exists).map((o) => o.path) : [])}
+                onClick={() => withInputs(replace ? outputs.filter((o) => o.exists).map((o) => o.path) : [])}
               >
                 Run all
               </button>

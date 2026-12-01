@@ -97,6 +97,9 @@ pub struct Spec {
     /// Which λ to report: the minimum CV error, or the largest within one standard error of it.
     #[serde(default)]
     pub choice: Choice,
+    /// A training/test split: the path is fitted and cross-validated on the training cases and judged on the test cases.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holdout: Option<Holdout>,
 }
 
 /// Standardized design: columns centered and scaled by their 1/N standard deviations.
@@ -360,6 +363,18 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         pr.columns = pr.columns.iter().map(|c| keep.iter().map(|&i| c[i]).collect()).collect();
         pr.used = keep.iter().map(|&i| pr.used[i]).collect();
     }
+    // The test cases leave the design here, so everything below is the training cases' alone.
+    let mut test_y: Vec<f64> = Vec::new();
+    let mut test_x: Vec<Vec<f64>> = Vec::new();
+    if let Some(h) = &spec.holdout {
+        let mask = h.test_mask(ds, &pr.used)?;
+        let (tr, te): (Vec<usize>, Vec<usize>) = (0..pr.used.len()).partition(|&i| !mask[i]);
+        test_y = te.iter().map(|&i| pr.y[i]).collect();
+        test_x = pr.columns.iter().map(|c| te.iter().map(|&i| c[i]).collect()).collect();
+        pr.y = tr.iter().map(|&i| pr.y[i]).collect();
+        pr.columns = pr.columns.iter().map(|c| tr.iter().map(|&i| c[i]).collect()).collect();
+        pr.used = tr.iter().map(|&i| pr.used[i]).collect();
+    }
     let n = pr.y.len();
     let p = pr.columns.len();
     let alpha = match spec.penalty {
@@ -570,5 +585,12 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         b.diagnostics.push(Diagnostic { id: "folds".into(), title: "Fold size".into(), state: DiagnosticState::ReviewNeeded, message: format!("With {n} cases, each of the {k} folds holds about {} cases, so the CV error is noisy; repeating the cross-validation steadies it.", n / k) });
     }
     b.diagnostics.push(common::size_diagnostic(n, format!("{n} cases")));
+    if let Some(h) = &spec.holdout {
+        let eta: Vec<f64> = (0..test_y.len()).map(|i| predict(&coefs[chosen], &test_x, i)).collect();
+        let classes: Vec<String> = if binary { vec!["the other category".into(), event.clone().unwrap_or_default()] } else { Vec::new() };
+        let preds: Vec<f64> = if binary { eta.iter().map(|e| if *e > 0.0 { 1.0 } else { 0.0 }).collect() } else { eta };
+        common::holdout_report(&mut b, &test_y, &preds, &classes, n, &h.words());
+        b.method_note = format!("{} The path was fitted and cross-validated on the training cases, with {}.", b.method_note, h.words());
+    }
     Ok(b)
 }

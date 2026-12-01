@@ -1,0 +1,16 @@
+{
+  "format": "PrismStatistics extension",
+  "format_version": 1,
+  "id": "org.prismstatistics.shapiro-wilk",
+  "name": "Shapiro-Wilk Test of Normality",
+  "version": "1.0.0",
+  "author": "PrismStatistics",
+  "license": "MIT",
+  "description": "The Shapiro-Wilk test of whether each variable's values could come from a normal distribution, by R's shapiro.test.",
+  "packages": [],
+  "roles": [
+    { "key": "variables", "label": "Variables", "kind": "many", "accepts": "numeric" }
+  ],
+  "options": [],
+  "code": "out <- do.call(rbind, lapply({{variables}}, function(v) {\n  x <- d[[v]]\n  x <- x[!is.na(x)]\n  t <- shapiro.test(x)\n  data.frame(Variable = v, N = length(x), W = unname(t$statistic), p = t$p.value)\n}))\nprint(out)\nprism_table(out, \"Shapiro-Wilk tests\")"
+}

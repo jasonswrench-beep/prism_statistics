@@ -3,12 +3,14 @@
 import { useState } from 'react';
 import { call } from '../bridge';
 import { parseCodes, parseValueLabels } from '../format';
-import type { DatasetInfo, Measure, VariableInfo } from '../types';
+import { ROLES, type DatasetInfo, type Measure, type VariableInfo } from '../types';
 import { Icon } from './Icon';
+import { AddVariableDialog } from './DataView';
 
 export function VariableView({ dataset, onChange }: { dataset: DatasetInfo; onChange: (d: DatasetInfo) => void }) {
   const [editing, setEditing] = useState<VariableInfo | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [adding, setAdding] = useState(false);
 
   const update = async (name: string, patch: Record<string, unknown>) => {
     try {
@@ -21,6 +23,21 @@ export function VariableView({ dataset, onChange }: { dataset: DatasetInfo; onCh
 
   return (
     <div className="gridwrap">
+      <div className="gridbar">
+        <button type="button" className="btn" onClick={() => setAdding(true)}>
+          Add variable…
+        </button>
+      </div>
+      {adding && (
+        <AddVariableDialog
+          taken={dataset.variables.map((v) => v.name)}
+          onClose={() => setAdding(false)}
+          onAdd={async (name, text, label) => {
+            onChange(await call<DatasetInfo>('add_variable', { name, text, label: label || null }));
+            setAdding(false);
+          }}
+        />
+      )}
       {error && <div className="errbox" role="alert">{error}</div>}
       <div className="gridscroll">
         <table className="dg vv" aria-label="Variable View">
@@ -38,6 +55,12 @@ export function VariableView({ dataset, onChange }: { dataset: DatasetInfo; onCh
                 <small id="missingHint"> codes, separated by commas</small>
               </th>
               <th scope="col">Measure</th>
+              <th scope="col">
+                Role
+                <small> a hint for dialogs</small>
+              </th>
+              <th scope="col">Units</th>
+              <th scope="col">Notes</th>
               <th scope="col">Empty cells</th>
             </tr>
           </thead>
@@ -86,6 +109,22 @@ export function VariableView({ dataset, onChange }: { dataset: DatasetInfo; onCh
                       </option>
                     </select>
                   </span>
+                </td>
+                <td>
+                  <select aria-label={`Role for ${v.name}`} value={v.role ?? ''} onChange={(e) => update(v.name, { role: e.target.value })}>
+                    <option value="">None</option>
+                    {ROLES.map(([r, w]) => (
+                      <option key={r} value={r}>
+                        {w}
+                      </option>
+                    ))}
+                  </select>
+                </td>
+                <td>
+                  <input aria-label={`Units for ${v.name}`} placeholder="e.g. cm" style={{ width: 90 }} defaultValue={v.units ?? ''} key={`${v.id}-u-${v.units ?? ''}`} onBlur={(e) => e.target.value.trim() !== (v.units ?? '') && update(v.name, { units: e.target.value })} onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()} />
+                </td>
+                <td style={{ minWidth: 220 }}>
+                  <input aria-label={`Notes for ${v.name}`} title={v.notes || undefined} defaultValue={v.notes ?? ''} key={`${v.id}-n-${v.notes ?? ''}`} onBlur={(e) => e.target.value.trim() !== (v.notes ?? '') && update(v.name, { notes: e.target.value })} onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()} />
                 </td>
                 <td className="num">{v.empty}</td>
               </tr>

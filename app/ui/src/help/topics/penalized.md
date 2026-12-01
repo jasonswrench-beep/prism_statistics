@@ -17,6 +17,9 @@ Choose **Analyze › Regression › Penalized (Lasso, Ridge, Elastic Net)**. Put
 - **Choose λ by**: **One-standard-error rule (default)**, the simplest model about as good as the best, or **Minimum cross-validated error**.
 - **Folds**: default 10. **Repeat the cross-validation**: default 1. **Seed**: default 20260101.
 
+## Training and test cases
+Cross-validation estimates how the model does on new data; a test set measures it. Give **Hold out for testing (%)** (such as 25) to keep a random share of the cases out of the fitting altogether, drawn with the **Seed of the split** so the same cases are held out every time; or put a variable in **Test cases** that is 1 for the cases to hold out (any other value is training). The model is fitted, and cross-validated, on the training cases only. **Performance on the test cases** then gives the RMSE, MAE and R² (a numeric outcome) or the accuracy and each class's correct predictions (categories) for cases the model never saw. Use the test set once, at the end: choosing settings by its numbers makes them optimistic again.
+
 ## What you get
 - **Choice of λ**: λ at the minimum error and by the one-standard-error rule.
 - **Coefficients at** the chosen λ, on the predictors' original scale. Zeros mean the lasso dropped that predictor.
@@ -25,3 +28,4 @@ Choose **Analyze › Regression › Penalized (Lasso, Ridge, Elastic Net)**. Put
 
 ## Checked against
 R's `glmnet::cv.glmnet()`, with pROC for the area under the curve.
+The test-set scoring was checked against R's predict on the same split (rpart, randomForest, gbm and cv.glmnet), each in a setting where both programs are deterministic.

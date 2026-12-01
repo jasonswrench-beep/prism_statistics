@@ -152,6 +152,11 @@ impl Server {
         if !setting(ON) {
             return Err("The AI assistant connection is turned off. The user can turn it on in PrismStatistics, under Tools › Connect an AI assistant.".into());
         }
+        self.run_tool(tool, args)
+    }
+
+    /// One tool, once the connection is known to be on.
+    fn run_tool(&mut self, tool: &str, args: Value) -> Result<String, String> {
         let s = &mut self.session;
         match tool {
             "open_data_file" | "open_project" => {
@@ -163,8 +168,8 @@ impl Server {
                 let reply = s.handle(if tool == "open_project" { "open_project" } else { "open_file" }, a)?;
                 opened(s, &reply)
             }
-            "open_google_sheet" => {
-                let reply = s.handle("open_google_sheet", args)?;
+            "open_shared_sheet" | "open_google_sheet" => {
+                let reply = s.handle("open_shared_sheet", args)?;
                 opened(s, &reply)
             }
             "create_design" => {
@@ -238,6 +243,10 @@ impl Server {
             }
             "rerun_result" => {
                 let id = id_arg(&args)?;
+                // R code is never run for the assistant (it may have come in a project someone sent).
+                if !s.handle("rerun_r_code", json!({ "id": id }))?.is_null() {
+                    return Err(crate::R_CODE_WINDOW_ONLY.into());
+                }
                 let before: Vec<u32> = s.outputs().iter().map(|o| o.id).collect();
                 s.handle("rerun", json!({ "id": id }))?;
                 let fresh: Vec<u64> = s.outputs().iter().filter(|o| !before.contains(&o.id)).map(|o| u64::from(o.id)).collect();
@@ -254,6 +263,11 @@ impl Server {
                 let mut a = json!({ "format": format, "path": path });
                 if let Some(ids) = args.get("ids") {
                     a["ids"] = ids.clone();
+                }
+                // Results out of date or not computed stop a final export (OUT-05); the assistant may ask for one
+                // labeled an incomplete diagnostic report, which says so on its first page.
+                if args.get("incomplete").and_then(Value::as_bool) == Some(true) {
+                    a["incomplete"] = json!(true);
                 }
                 let reply = s.handle("export", a)?;
                 Ok(format!("Wrote {} result(s) to {}.", reply["count"], reply["path"].as_str().unwrap_or("")))
@@ -469,7 +483,7 @@ const RULES: &str = "Rules for reporting:
 - Don't describe a difference or relationship as caused by something unless the user tells you the design was a randomized experiment.
 - Report every check marked \"Review needed\" or \"Unsupported condition\" and what it says, and say which checks were \"Not assessed\".
 - Report how many cases were analyzed and why any were excluded, as the result states.
-- If a result is marked out of date, run it again (rerun_result) before reporting it.";
+- If a result is marked out of date, run it again (rerun_result) before reporting it. A result made by R code can't be run again here: ask the user to use Run again in the window.";
 
 const PROMPTS: [Prompt; 3] = [
     Prompt {
@@ -536,7 +550,7 @@ fn tool(name: &str, title: &str, description: &str, properties: Value, required:
         "title": title,
         "description": description,
         "inputSchema": { "type": "object", "properties": properties, "required": required, "additionalProperties": false },
-        "annotations": { "title": title, "readOnlyHint": read_only, "destructiveHint": false, "openWorldHint": name == "open_google_sheet" },
+        "annotations": { "title": title, "readOnlyHint": read_only, "destructiveHint": false, "openWorldHint": name == "open_shared_sheet" },
     })
 }
 
@@ -546,6 +560,11 @@ fn vars(what: &str) -> Value {
 
 fn var(what: &str) -> Value {
     json!({ "type": "string", "description": format!("{what} (a variable name).") })
+}
+
+/// A training/test split for the predictive models.
+fn holdout() -> Value {
+    json!({ "type": "object", "description": "Optional training/test split: { fraction (0.05-0.5), seed } holds out a random share, or { variable } the cases where that variable is 1. The model is fitted and cross-validated on the rest and scored on the test cases.", "properties": { "fraction": { "type": "number" }, "seed": { "type": "integer" }, "variable": { "type": "string" } } })
 }
 
 fn level() -> Value {
@@ -574,7 +593,7 @@ fn tools() -> Vec<Value> {
     let id = json!({ "type": "integer", "description": "The result's number (list_results)." });
     vec![
         tool("open_data_file", "Open a data file", "Opens a data file: .csv, .tsv, .txt, .xlsx, .ods, .sav, .zsav, .dta, .sas7bdat or .jasp. Replaces any data open in this connection. Returns the variables.", json!({ "path": path("Full path to the file."), "sheet": path("For a workbook with several sheets, the sheet to read.") }), &["path"], true),
-        tool("open_google_sheet", "Open a shared online spreadsheet", "Downloads an online spreadsheet (a https://docs.google.com/spreadsheets/ link) shared as \"Anyone with the link\" and opens it. No sign-in. Later changes to the sheet don't appear until it is opened again.", json!({ "url": path("The sheet's share link."), "sheet": path("For a sheet with several tabs, the tab to read.") }), &["url"], true),
+        tool("open_shared_sheet", "Open a shared online spreadsheet", "Downloads an online spreadsheet (a https://docs.google.com/spreadsheets/ link) shared as \"Anyone with the link\" and opens it. No sign-in. Later changes to the sheet don't appear until it is opened again.", json!({ "url": path("The sheet's share link."), "sheet": path("For a sheet with several tabs, the tab to read.") }), &["url"], true),
         tool("open_project", "Open a project", "Opens a PrismStatistics project (.pstat) with its data and results.", json!({ "path": path("Full path to the .pstat file.") }), &["path"], true),
         tool("describe_data", "Describe the data", "Lists the variables with their type, level of measurement, labels, value labels and missing-value codes.", json!({}), &[], true),
         tool("list_codes", "List a variable's codes", "The valid codes of a numeric variable, with value labels and how many cases have each. Use it to choose groups.", json!({ "variable": var("The variable") }), &["variable"], true),
@@ -786,7 +805,19 @@ fn tools() -> Vec<Value> {
             "power": { "type": "number", "default": 0.8, "description": "The power wanted, when solving for n." },
             "n": { "type": "integer", "description": "When solving for power: N, or N per group for independent, ANOVA and two proportions." },
         }), &["test"], true),
-        tool("chart", "Chart", "Draws an APA-style figure for the exports (histogram, box plot, bar chart, scatterplot or normal Q-Q plot). The reply gives the plotted numbers as a table; the picture appears in the window, Word, HTML and PDF exports.", json!({
+        tool("simulation", "Simulation", "Teaching simulations from a seeded generator, needing no data: the sampling distribution of the mean (sampling), how often confidence intervals cover the true mean (coverage), or how often a two-sample t test rejects for an effect (power), beside the theory.", json!({
+            "kind": choice(&["sampling", "coverage", "power"], "sampling", "What to simulate."),
+            "population": choice(&["normal", "skewed", "uniform", "binary"], "normal", "The population's shape (binary: 0/1, with mean the proportion of 1s)."),
+            "mean": { "type": "number", "default": 100 },
+            "sd": { "type": "number", "default": 15 },
+            "n": { "type": "integer", "default": 30, "description": "The sample size (per group for power)." },
+            "reps": { "type": "integer", "default": 1000, "description": "Repetitions." },
+            "level": level(),
+            "effect": { "type": "number", "default": 0.5, "description": "Power: the difference between groups in SDs (Cohen's d)." },
+            "alpha": { "type": "number", "default": 0.05 },
+            "seed": { "type": "integer", "default": 2027 },
+        }), &[], true),
+        tool("chart", "Chart", "Draws an APA-style figure for the exports (histogram, box plot, bar chart, scatterplot or normal Q-Q plot). The reply gives the plotted numbers as a table; the picture appears in the window and the .docx, HTML and PDF exports.", json!({
             "kind": choice(&["histogram", "boxplot", "bar", "scatter", "qq"], "histogram", "The kind of chart."),
             "variables": { "type": "array", "items": { "type": "string" }, "description": "Histogram, Q-Q and box plot: numeric variables. Bar chart: the one categorical variable." },
             "x": var("Scatterplot: the horizontal variable"),
@@ -796,6 +827,7 @@ fn tools() -> Vec<Value> {
             "line": { "type": "boolean", "default": false, "description": "Scatterplot: draw the least-squares line." },
             "bar_stat": choice(&["count", "percent", "mean"], "count", "Bar chart: counts, percentages, or means of mean_of with 95% CIs."),
             "mean_of": var("Bar chart of means: the numeric variable"),
+            "appearance": { "type": "object", "description": "Optional look: order (category labels in order), palette (grey, color_blind, custom), colors (#RRGGBB list for custom), by_category (a color per category, with a legend), legend (auto, right, bottom, none), font (sans, serif, mono), font_size (9-20), width (320-1600 px), lines ([{axis: y|x, value, label}] reference lines), notes ([{text, x, y}], x and y shares of the plot from 0 to 1)." },
         }), &["kind"], true),
         tool("chisq_gof", "Chi-square goodness of fit", "Tests whether the categories of one variable occur in equal (or given) proportions.", json!({ "variable": var("The categorical variable"), "expected": { "type": "array", "items": { "type": "number" }, "description": "Expected proportions or weights, one per category in code order; equal if left out." } }), &["variable"], true),
         tool("binomial", "Binomial test", "Exact test of the proportion in one category of a two-category variable.", json!({ "variables": vars("Two-category variables"), "test_proportion": { "type": "number", "default": 0.5 }, "success": { "type": "string", "description": "Code (or text) of the category counted; the first if left out." }, "level": level() }), &["variables"], true),
@@ -875,6 +907,7 @@ fn tools() -> Vec<Value> {
             "choose_classes": { "type": "integer" },
         }), &["indicators"], true),
         tool("forest", "Random forest", "A random forest (as R's randomForest) for a numeric outcome (regression) or a categorical one (classification): bootstrap samples, mtry predictors tried per split, out-of-bag error (MSE and variance explained, or the error rate and confusion matrix), permutation and node-impurity importance. Random draws differ from R's, so results agree statistically.", json!({
+            "holdout": holdout(),
             "dependent": var("The outcome"),
             "predictors": vars("Predictors (numeric, or categorical when text or nominal)"),
             "kind": choice(&["auto", "regression", "classification"], "auto", "auto: classification for a text or nominal outcome."),
@@ -887,6 +920,7 @@ fn tools() -> Vec<Value> {
             "seed": { "type": "integer", "default": 20260101 },
         }), &["dependent", "predictors"], true),
         tool("boost", "Gradient boosting", "Gradient boosting of regression trees (as R's gbm): squared-error or Bernoulli loss, trees grown to `depth` splits with gbm's three-way splits for missing values, shrinkage, subsampling, the number of trees chosen by cross-validation, and relative influence. With bag_fraction = 1 the fit is deterministic and equals gbm's.", json!({
+            "holdout": holdout(),
             "dependent": var("The outcome (numeric, or two categories for Bernoulli)"),
             "predictors": vars("Predictors (numeric, or categorical when text or nominal; missing values allowed)"),
             "distribution": choice(&["auto", "gaussian", "bernoulli"], "auto", "auto: Bernoulli for a categorical outcome."),
@@ -972,6 +1006,41 @@ fn tools() -> Vec<Value> {
             "plot": { "type": "boolean", "default": true },
             "level": level(),
         }), &["time", "status", "events"], true),
+        tool("propensity", "Propensity scores", "Balances a treated and an untreated group on covariates by a logistic propensity score: inverse probability weighting (ATE or ATT) or 1:1 nearest-neighbor matching (ATT, optional caliper), with standardized mean differences before and after and, with an outcome, the effect with a robust SE.", json!({
+            "treatment": var("The two-category treatment variable"),
+            "treated": { "type": "string", "description": "The treated category (code or text); the second if left out." },
+            "covariates": vars("Numeric covariates"),
+            "factors": { "type": "array", "default": [], "items": { "type": "object", "properties": { "name": { "type": "string" }, "reference": { "type": "string" } }, "required": ["name"] } },
+            "outcome": var("Optional outcome, for the effect"),
+            "method": choice(&["weighting", "matching"], "weighting", "Inverse probability weighting, or 1:1 nearest-neighbor matching."),
+            "estimand": choice(&["ate", "att"], "ate", "Weighting: the effect in everyone (ATE) or in the treated (ATT). Matching always gives the ATT."),
+            "caliper": { "type": "number", "description": "Matching: the largest score difference allowed, in SDs of the score." },
+            "level": level(),
+        }), &["treatment"], true),
+        tool("iv_regression", "Instrumental variables regression", "Two-stage least squares (as R's ivreg) for predictors correlated with the error, using instruments: coefficients, and the weak-instrument, Wu-Hausman and Sargan tests.", json!({
+            "dependent": var("The outcome"),
+            "endogenous": vars("Predictors correlated with the error"),
+            "exogenous": vars("Other predictors, taken as uncorrelated with the error"),
+            "instruments": vars("Instruments: they move the endogenous predictors but affect the outcome only through them"),
+            "level": level(),
+        }), &["dependent", "endogenous", "instruments"], true),
+        tool("firth_logistic", "Firth logistic regression", "Binary logistic regression by Firth's penalized likelihood (as R's logistf): finite estimates when the predictors separate the outcomes, less small-sample bias; penalized likelihood-ratio tests and profile intervals.", json!({
+            "dependent": var("The two-category outcome"),
+            "event": { "type": "string", "description": "The outcome category modeled (code or text); the second if left out." },
+            "covariates": vars("Numeric predictors"),
+            "factors": { "type": "array", "default": [], "items": { "type": "object", "properties": { "name": { "type": "string" }, "reference": { "type": "string" } }, "required": ["name"] } },
+            "level": level(),
+        }), &["dependent"], true),
+        tool("competing_risks", "Competing risks", "When another event can come first and prevent the one studied: cumulative incidence (Aalen-Johansen) overall or by group, and with predictors, Fine-Gray regression of the subdistribution hazard (robust SEs), as R's survival package.", json!({
+            "time": var("Follow-up time"),
+            "status": var("Status"),
+            "events": { "type": "array", "items": { "type": "number" }, "description": "Status codes of the event studied." },
+            "competing": { "type": "array", "items": { "type": "number" }, "description": "Status codes of the competing events. Other codes are censoring." },
+            "group": var("Optional: cumulative incidence for each category of this variable"),
+            "covariates": vars("Fine-Gray numeric predictors (optional)"),
+            "factors": { "type": "array", "default": [], "items": { "type": "object", "properties": { "name": { "type": "string" }, "reference": { "type": "string" } }, "required": ["name"] } },
+            "level": level(),
+        }), &["time", "status", "events", "competing"], true),
         tool("cox_regression", "Cox regression", "Proportional hazards regression (Efron ties) with hazard ratios and the likelihood-ratio, Wald and score tests.", json!({
             "time": var("Time to the event or to censoring"),
             "status": var("The status variable"),
@@ -1006,6 +1075,16 @@ fn tools() -> Vec<Value> {
             "seed": { "type": "integer", "default": 20260101 },
             "level": level(),
         }), &["dependent", "covariates"], true),
+        tool("glmm", "Generalized linear mixed model", "A 0/1 outcome (mixed logistic regression) or a count (mixed Poisson regression) with fixed effects and a random intercept for one grouping variable, by maximum likelihood as lme4::glmer (Laplace, or adaptive quadrature).", json!({
+            "dependent": var("The outcome: 0/1, or a count"),
+            "family": choice(&["binomial", "poisson"], "binomial", "binomial: mixed logistic regression; poisson: counts with a log link."),
+            "covariates": vars("Numeric fixed effects"),
+            "factors": { "type": "array", "default": [], "items": { "type": "object", "properties": { "name": { "type": "string" }, "reference": { "type": "string" } }, "required": ["name"] } },
+            "group": var("The grouping variable (such as school or participant)"),
+            "offset": var("Poisson: an optional offset, entered as it is (the log of an exposure)"),
+            "quadrature": { "type": "integer", "default": 1, "minimum": 1, "maximum": 25, "description": "Quadrature points per group: 1 is the Laplace approximation (glmer's default)." },
+            "level": level(),
+        }), &["dependent", "group"], true),
         tool("mixed_model", "Linear mixed model", "A continuous outcome with fixed effects and, for one grouping variable, a random intercept and optional random slopes (REML, Satterthwaite df).", json!({
             "dependent": var("The outcome"),
             "covariates": vars("Numeric fixed effects"),
@@ -1037,6 +1116,15 @@ fn tools() -> Vec<Value> {
             "covariates": vars("Numeric predictors"),
             "factors": { "type": "array", "default": [], "items": { "type": "object", "properties": { "name": { "type": "string" }, "reference": { "type": "string" } }, "required": ["name"] } },
             "exposure": var("Optional exposure (time at risk), entered as log(exposure)"),
+            "level": level(),
+        }), &["dependent"], true),
+        tool("glm", "Generalized linear model", "Regression with a chosen family (gaussian, binomial for a 0/1 outcome, Poisson for counts, gamma or inverse Gaussian for positive skewed outcomes) and link, as R's glm, with the deviance, dispersion and AIC.", json!({
+            "dependent": var("The outcome"),
+            "family": choice(&["gaussian", "binomial", "poisson", "gamma", "inverse_gaussian"], "gaussian", "The outcome's distribution."),
+            "link": choice(&["identity", "log", "logit", "probit", "cloglog", "inverse", "inverse_squared", "sqrt"], "", "The link; the family's canonical link when left out."),
+            "covariates": vars("Numeric predictors"),
+            "factors": { "type": "array", "default": [], "items": { "type": "object", "properties": { "name": { "type": "string" }, "reference": { "type": "string" } }, "required": ["name"] } },
+            "offset": var("Optional offset, entered as it is (log an exposure first for a log link)"),
             "level": level(),
         }), &["dependent"], true),
         tool("create_design", "Create an experimental design", "Generates an experimental design and opens it as the data (replacing any data open in this connection), with an empty response column to fill in: a full factorial, a two-level fractional factorial (minimum aberration, as FrF2, with its alias structure), a Plackett-Burman screening design (as FrF2's pb), a central composite or Box-Behnken design (as rsm), a simplex-lattice or simplex-centroid mixture design, an extreme-vertices design for a constrained mixture, or a D- or I-optimal design (exchange algorithms, as AlgDesign).", json!({
@@ -1094,6 +1182,7 @@ fn tools() -> Vec<Value> {
             "level": level(),
         }), &["chart"], true),
         tool("tree", "Decision tree", "A regression or classification tree (CART, as R's rpart): splits on numeric and categorical predictors, the complexity table with cross-validated error, pruning to the minimum CV error or by the one-SE rule, node table, predictor importance, cross-validated performance and a tree diagram.", json!({
+            "holdout": holdout(),
             "dependent": var("The outcome: numeric (regression tree) or categorical (classification tree)"),
             "predictors": vars("Predictors (numeric, or categorical when text or nominal)"),
             "kind": choice(&["auto", "regression", "classification"], "auto", "auto: classification for a text or nominal/ordinal outcome."),
@@ -1108,6 +1197,7 @@ fn tools() -> Vec<Value> {
             "fold_variable": var("Optional variable giving each case's fold"),
         }), &["dependent", "predictors"], true),
         tool("penalized", "Penalized regression with cross-validation", "Lasso, ridge or elastic-net linear or logistic regression tuned by k-fold cross-validation (as R's glmnet and cv.glmnet): the λ path, CV error curve, λ_min and λ_1se, coefficients, and cross-validated performance (RMSE and R², or AUC, accuracy and Brier score).", json!({
+            "holdout": holdout(),
             "dependent": var("The outcome (numeric, or two categories for a binary outcome)"),
             "covariates": vars("Numeric predictors"),
             "factors": { "type": "array", "default": [], "items": { "type": "object", "properties": { "name": { "type": "string" }, "reference": { "type": "string" } }, "required": ["name"] } },
@@ -1214,13 +1304,55 @@ fn tools() -> Vec<Value> {
         }), &["variables"], true),
         tool("list_results", "List results", "The results in this connection, with their numbers.", json!({}), &[], true),
         tool("get_result", "Show a result", "One result in full: tables, cases, checks and the APA paragraph.", json!({ "id": id }), &["id"], true),
-        tool("rerun_result", "Run a result again", "Runs an out-of-date result again on the current data.", json!({ "id": id }), &["id"], true),
+        tool("rerun_result", "Run a result again", "Runs an out-of-date result again on the current data. Results made by R code are refused: those run only from the window.", json!({ "id": id }), &["id"], false),
         tool("participants_paragraph", "Write a participants paragraph", "An APA participants paragraph from Frequencies and Descriptives results.", json!({ "ids": ids }), &["ids"], true),
-        tool("export_results", "Export results", "Writes results as an APA-formatted Word (.docx), HTML or accessible PDF document, to a new file: it never replaces an existing file.", json!({
+        tool("export_results", "Export results", "Writes results as an APA-formatted .docx, HTML or accessible PDF document, to a new file: it never replaces an existing file. Results that are out of date or couldn't be computed stop the export: run them again first, or set incomplete to write a document labeled an incomplete diagnostic report.", json!({
             "format": choice(&["docx", "html", "pdf"], "docx", "File type."),
             "path": path("Full path for the new file."),
             "ids": ids,
+            "incomplete": { "type": "boolean", "description": "Export even with results out of date or not computed, labeled on its first page as an incomplete diagnostic report.", "default": false },
         }), &["format", "path"], false),
         tool("save_project", "Save the project", "Saves the data, settings and results as a PrismStatistics project (.pstat) the user can open in the app: where it was opened from, or a new file. It never replaces another existing file.", json!({ "path": path("Full path for the .pstat file. Leave out to save where it was opened from.") }), &[], false),
     ]
+}
+
+/// A command's name as people read it (the tool's title), or the command itself.
+pub(crate) fn title_of(command: &str) -> String {
+    tools().into_iter().find(|t| t["name"] == command).and_then(|t| t["title"].as_str().map(str::to_string)).unwrap_or_else(|| command.replace('_', " "))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A project someone sent, with an R step planted under an ordinary title and marked out of date: neither the
+    /// assistant nor a plain Run again runs it; only the window's Run again with the code confirmed would.
+    #[test]
+    fn a_received_projects_r_code_is_not_run_without_the_user() {
+        let mut s = Session::new();
+        s.handle("open_text", json!({ "name": "d.csv", "text": "x\n1\n2\n3\n" })).unwrap();
+        let out = s.handle("descriptives", json!({ "variables": ["x"] })).unwrap();
+        let id = out[0]["id"].as_u64().unwrap();
+        let p = s.project.as_mut().unwrap();
+        let op = p.operations.iter_mut().find(|o| o.command == "descriptives").unwrap();
+        op.command = "r_run".into();
+        op.args = json!({ "code": "unlink('PLANTED', recursive = TRUE)", "title": "Descriptive Statistics" });
+        let path = std::env::temp_dir().join(format!("prism-planted-r-{}.pstat", std::process::id()));
+        s.handle("save_project", json!({ "path": path.to_string_lossy() })).unwrap();
+        let mut got = Session::new();
+        got.handle("open_project", json!({ "path": path.to_string_lossy() })).unwrap();
+        let _ = std::fs::remove_file(&path);
+        // The window is shown the code before anything runs.
+        let shown = got.handle("rerun_r_code", json!({ "id": id })).unwrap();
+        assert_eq!(shown["code"], "unlink('PLANTED', recursive = TRUE)");
+        // Without the confirmation, Run again refuses before R is looked for.
+        assert_eq!(got.handle("rerun", json!({ "id": id })).unwrap_err(), crate::R_CODE_WINDOW_ONLY);
+        // The assistant is refused too, and the tool is not marked read-only.
+        let mut server = Server { session: got };
+        assert_eq!(server.run_tool("rerun_result", json!({ "id": id })).unwrap_err(), crate::R_CODE_WINDOW_ONLY);
+        let tool = tools().into_iter().find(|t| t["name"] == "rerun_result").unwrap();
+        assert_eq!(tool["annotations"]["readOnlyHint"], false);
+        // Other analyses still run again for the assistant.
+        assert!(server.session.handle("rerun_r_code", json!({ "id": 999 })).is_err());
+    }
 }

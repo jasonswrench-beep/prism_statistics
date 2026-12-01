@@ -12,5 +12,6 @@ Choose **File › Open Example Data…**, or **Example data** on the Home screen
 
 ## Good to know
 - The data are simulated. They were invented for teaching and describe no real people.
+- Each dataset also gives its research question, and under **Design, teaching points and source**: how the study was designed and what that design can't show, the points it is meant to teach, and where it came from. They were made by PrismStatistics with a fixed seed, and they carry the same licence as the program (Apache License 2.0): you may copy, change and share them freely.
 - An example opens as new, unsaved data. Save it as a project to keep your work.
 - The **Worked examples** in Help walk through analyses of the Study methods data step by step: [comparing two groups](topic:two-groups), [before and after](topic:before-after) and [a relationship and a prediction](topic:relationship).

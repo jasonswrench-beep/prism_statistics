@@ -6,7 +6,7 @@ import { ANALYSES, dialogFor, optionShown, parseKey, restore } from './analyses'
 // sends exactly these again.
 const SAMPLES: Record<string, Record<string, unknown>> = {
   joint_display: { themes: ['code_12_present', 'code_20_present'], outcome: 'score', group: 'role', names: false, level: 0.9 },
-  custom_tables: { rows: ['sex', 'region'], nest: true, columns: ['smoker'], counts: ['count', 'column_percent'], scale: [], stats: ['n', 'mean', 'sd'], totals: true },
+  custom_tables: { rows: ['sex', 'region', 'age_group'], nest: true, columns: ['smoker'], counts: ['count', 'column_percent'], scale: [], stats: ['n', 'mean', 'sd'], totals: true, layers: ['year'] },
   crosstabs: { row: 'sex', column: 'smoker', percentages: ['row', 'total'], chi_square: true, continuity: false, expected: true, residuals: false, fisher: true, risk: true, ordinal: false, layer: 'region', bayes: true, sampling: 'rows' },
   ttest_one_sample: { test_variables: ['score', 'hours'], test_value: 60, alternative: 'greater', bayes: true, level: 0.9 },
   ttest_paired: { pairs: [['pre', 'post']], alternative: 'less', bayes: false, level: 0.95 },
@@ -21,7 +21,7 @@ const SAMPLES: Record<string, Record<string, unknown>> = {
   friedman: { variables: ['i1', 'i2', 'i3'] },
   anova_factorial: { dependent: 'score', factors: ['cond', 'sex'], covariates: ['pre'], interactions: true, ss_type: '2', emmeans: true, post_hoc: 'tukey', simple_effects: true, plots: false, level: 0.95 },
   sem: { model: 'visual =~ x1 + x2 + x3\ntextual =~ x4 + x5 + x6', std_lv: false, meanstructure: true, growth: true, fixed_x: true, estimator: 'mlr', h1_information: 'unstructured', missing: 'fiml', group: 'school', cluster: null, group_equal: ['loadings', 'intercepts'], group_partial: ['x3 ~1'], reliability: false, bootstrap: 1000, bias_corrected: true, seed: 7, chains: 2, burnin: 400, samples: 800, modindices: false, level: 0.9 },
-  forest: { dependent: 'medv', predictors: ['rm', 'lstat'], kind: 'regression', n_trees: 200, mtry: 1, nodesize: null, importance: false, seed: 4 },
+  forest: { dependent: 'medv', predictors: ['rm', 'lstat'], kind: 'regression', n_trees: 200, mtry: 1, nodesize: null, importance: false, seed: 4, holdout: { fraction: 0.25, seed: 9 } },
   boost: { dependent: 'medv', predictors: ['rm', 'lstat'], fold_variable: 'fold', distribution: 'gaussian', n_trees: 300, depth: 2, shrinkage: 0.05, bag_fraction: 1, min_obs: 10, cv_folds: 5, seed: 4 },
   lpa: { indicators: ['eruptions', 'waiting'], min_classes: 2, max_classes: 4, models: ['EEI', 'VVV'], starts: 20, seed: 7 },
   lca: { variables: ['a', 'b', 'c'], classes: 3, starts: 40, seed: 5, compare: true },
@@ -29,7 +29,7 @@ const SAMPLES: Record<string, Record<string, unknown>> = {
   doe_mixture: { response: 'elongation', components: ['x1', 'x2', 'x3'], model: 'special_cubic', level: 0.9 },
   rsm: { response: 'Yield', factors: ['x1', 'x2'], block: 'Block', order: 2, level: 0.95 },
   spc: { chart: 'xbar_s', measures: ['diameter'], subgroup: 'sample', nsigmas: 3, run_length: 8, lsl: 73.95, usl: 74.05, target: null },
-  tree: { dependent: 'species', predictors: ['petal_length', 'petal_width'], fold_variable: null, kind: 'classification', prune: 'min', minsplit: 10, cp: 0.005, maxsurrogate: 3, maxdepth: 5, folds: 5, seed: 3 },
+  tree: { dependent: 'species', predictors: ['petal_length', 'petal_width'], fold_variable: null, kind: 'classification', prune: 'min', minsplit: 10, cp: 0.005, maxsurrogate: 3, maxdepth: 5, folds: 5, seed: 3, holdout: { variable: 'test' } },
   penalized: { dependent: 'type', covariates: ['glu', 'bmi'], factors: [], fold_variable: 'fold', outcome: 'binary', penalty: 'elastic', alpha: 0.3, choice: 'min', folds: 5, repeats: 2, seed: 7 },
   pgmm: { dependent: 'lemp', covariates: ['lwage', 'lcap'], individual: 'firm', time: 'year', model: 'onestep', effect: 'individual', transformation: 'system', y_lags: 2, x_lags: 1, gmm_min: 2, gmm_max: 4, collapse: true, robust: false, level: 0.9 },
   panel: { dependent: 'inv', covariates: ['value', 'capital'], factors: [], individual: 'firm', time: 'year', model: 'random', effect: 'individual', robust: true, tests: false, level: 0.95 },
@@ -38,12 +38,16 @@ const SAMPLES: Record<string, Record<string, unknown>> = {
   irt: { items: ['a', 'b', 'c'], model: 'rasch', level: 0.9 },
   pls: { model: 'A =~ x1 + x2\nB <~ x3 + x4\nB ~ A', scheme: 'factorial', bootstrap: 500, seed: 9, folds: 5, group: 'g', permutations: 200, level: 0.9 },
   sem_invariance: { model: 'visual =~ x1 + x2 + x3', group: 'school', steps: ['configural', 'metric'], group_partial: [], std_lv: false, estimator: 'ml', missing: 'listwise' },
-  survey_estimates: { variables: ['api00', 'sch_wide'], weight: 'pw', strata: 'stype', cluster: null, statistic: 'mean', level: 0.95 },
-  survey_regression: { dependent: 'api00', covariates: ['ell', 'meals'], factors: [], weight: 'pw', strata: null, cluster: 'dnum', level: 0.95 },
+  survey_estimates: { variables: ['api00', 'sch_wide'], weight: 'pw', strata: 'stype', cluster: null, fpc: 'fpc', statistic: 'mean', level: 0.95 },
+  survey_regression: { dependent: 'api00', covariates: ['ell', 'meals'], factors: [], weight: 'pw', strata: null, cluster: 'dnum', fpc: null, level: 0.95 },
   ts_acf: { variable: 'level', lags: 12 },
   ts_smooth: { variable: 'flow', method: 'exponential', alpha: null, window: 3, forecast: 4 },
   arima: { variable: 'flow', p: 0, d: 1, q: 1, mean: true, forecast: 3, level: 0.95 },
   kaplan_meier: { time: 'time', status: 'status', events: [2], group: 'sex', plot: true, level: 0.95 },
+  propensity: { treatment: 'smoker', treated: '1', covariates: ['age'], factors: [{ name: 'sex', reference: null }], outcome: 'score', method: 'matching', estimand: 'att', caliper: 0.2, level: 0.95 },
+  iv_regression: { dependent: 'score', endogenous: ['hours'], exogenous: ['pre'], instruments: ['distance', 'cost'], level: 0.95 },
+  firth_logistic: { dependent: 'smoker', event: '1', covariates: ['hours'], factors: [{ name: 'cond', reference: '2' }], level: 0.9 },
+  competing_risks: { time: 'time', status: 'status', events: [1], competing: [2, 3], group: 'arm', covariates: ['age'], factors: [], level: 0.95 },
   cox_regression: { time: 'time', status: 'status', events: [2, 3], covariates: ['age'], factors: [{ name: 'sex', reference: null }], level: 0.95 },
   roc: { variables: ['score', 'hours'], state: 'smoker', positive: 2, plot: false, level: 0.9 },
   perm_two_groups: { test: 'two_groups', variables: ['score'], group: 'sex', groups: [1, 2], resamples: 5000, exact_limit: 100000, seed: 9 },
@@ -52,6 +56,7 @@ const SAMPLES: Record<string, Record<string, unknown>> = {
   perm_anova: { test: 'anova', variables: ['score'], group: 'cond', resamples: 20000, exact_limit: 100000, seed: 2 },
   missing_patterns: { variables: ['pre', 'post', 'score'] },
   mi_regression: { dependent: 'score', covariates: ['hours', 'pre'], auxiliary: ['post'], imputations: 30, iterations: 15, seed: 3, level: 0.95 },
+  mi_analysis: { analysis: 'ttest', variables: [], outcome: 'score', group: 'sex', groups: [1, 2], predictors: [], auxiliary: ['post'], method: 'pmm', imputations: 20, iterations: 10, seed: 5, level: 0.95 },
   mixed_model: { dependent: 'Reaction', covariates: ['Days'], factors: [], group: 'Subject', random_slopes: ['Days'], reml: false, level: 0.95 },
   yuen: { test_variables: ['score'], grouping_variable: 'sex', groups: [1, 2], trim: 0.1, level: 0.95 },
   yuen_paired: { pairs: [['pre', 'post']], trim: 0.2, level: 0.9 },
@@ -59,6 +64,8 @@ const SAMPLES: Record<string, Record<string, unknown>> = {
   ordinal_regression: { dependent: 'cond', covariates: ['hours'], factors: [{ name: 'sex', reference: '2' }], level: 0.95 },
   multinomial_regression: { dependent: 'cond', reference: '3', covariates: ['hours'], factors: [{ name: 'sex', reference: null }], level: 0.95 },
   count_regression: { dependent: 'cnt', family: 'negative_binomial', covariates: ['pre'], factors: [], exposure: 'hours', level: 0.95 },
+  glmm: { dependent: 'cnt', family: 'poisson', covariates: ['pre'], factors: [], group: 'grp', offset: 'hours', quadrature: 1, level: 0.95 },
+  glm: { dependent: 'cnt', family: 'gamma', link: 'log', covariates: ['pre'], factors: [], offset: null, level: 0.95 },
   logistic: { dependent: 'smoker', event: '1', covariates: ['hours'], factors: [{ name: 'cond', reference: null }], level: 0.95, blocks: [{ covariates: ['pre'], factors: [] }], interactions: [['hours', 'cond']], center: false, roc: true },
   reliability: { items: ['i1', 'i2', 'i3', 'i4'], reverse: ['i4'], scale_min: 1, scale_max: 5, level: 0.95 },
   canonical: { set1: ['pre', 'post'], set2: ['hours', 'score'] },
@@ -133,12 +140,38 @@ test('a regression without later blocks or interactions sends empty lists', () =
   assert.deepEqual(def.build(restore(def, args)), args);
 });
 
+test('a chart’s appearance reopens as it was set', () => {
+  const def = ANALYSES.chart_builder;
+  const args = { builder: true, kind: 'bar', variables: ['cond'], group: null, bar_stat: 'count', error: 'ci', level: 0.95, normal: false, line: false, title: null, x_label: null, y_label: null, appearance: { order: ['B', 'A'], palette: 'custom', colors: ['#112233', '#abc'], by_category: true, legend: 'bottom', font: 'serif', font_size: 15, width: 800, lines: [{ axis: 'y', value: 4, label: 'Target' }, { axis: 'x', value: 2.5, label: '' }], notes: [{ x: 0.1, y: 0.9, text: 'Pilot study' }] } };
+  assert.deepEqual(def.build(restore(def, args)), args);
+});
+
 test('the Chart Builder shows only the options of the chart chosen, and its results reopen in it', () => {
   const def = ANALYSES.chart_builder;
   const shown = (kind: string, error = 'ci') => def.options.filter((o) => optionShown(o, { kind, error }, def.options)).map((o) => o.key);
-  assert.deepEqual(shown('histogram'), ['kind', 'normal', 'title', 'x_label', 'y_label']);
-  assert.deepEqual(shown('bar'), ['kind', 'bar_stat', 'error', 'level', 'title', 'x_label', 'y_label']);
+  const look = ['look_palette', 'look_by_category', 'look_legend', 'look_font', 'look_font_size', 'look_width', 'look_lines', 'look_notes'];
+  assert.deepEqual(shown('histogram'), ['kind', 'normal', 'title', 'x_label', 'y_label', ...look]);
+  assert.deepEqual(shown('bar'), ['kind', 'bar_stat', 'error', 'level', 'title', 'x_label', 'y_label', 'look_order', ...look]);
   assert.ok(!shown('line', 'se').includes('level'), 'no confidence level for standard-error bars');
   assert.equal(dialogFor('chart', { builder: true, kind: 'density' }), 'chart_builder');
   assert.equal(dialogFor('chart', { kind: 'histogram' }), 'chart_histogram');
+});
+
+test('roles set in Variable View fill a new dialog where the boxes take them, and nothing else', async () => {
+  const { fromRoles } = await import('./analyses');
+  const vars = [
+    { name: 'score', type: 'numeric' as const, role: 'outcome' },
+    { name: 'age', type: 'numeric' as const, role: 'predictor' },
+    { name: 'school', type: 'text' as const, role: 'cluster' },
+    { name: 'group', type: 'numeric' as const, role: 'factor' },
+    { name: 'note', type: 'text' as const, role: 'outcome' },
+    { name: 'x', type: 'numeric' as const, role: null },
+  ];
+  const reg = fromRoles(ANALYSES.regression, vars);
+  assert.deepEqual(reg.dependent, ['score'], 'a numeric outcome, the text one left out');
+  assert.deepEqual(reg.covariates, ['age']);
+  assert.equal(Object.values(reg).flat().includes('x'), false);
+  assert.deepEqual(fromRoles(ANALYSES.regression, vars.map((v) => ({ ...v, role: null }))), {});
+  const anova = fromRoles(ANALYSES.anova_oneway, vars);
+  assert.ok(Object.values(anova).flat().includes('group'), JSON.stringify(anova));
 });

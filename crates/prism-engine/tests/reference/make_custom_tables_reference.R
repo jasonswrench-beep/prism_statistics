@@ -12,9 +12,9 @@ air <- read.csv("airquality.csv")
 
 key <- function(d, rows) do.call(paste, c(lapply(rows, function(r) paste0(r, "=", d[[r]])), sep = "/"))
 
-counts <- function(p, d, rows, cols) {
+counts <- function(p, d, rows, cols, pre = "") {
   d <- d[complete.cases(d[rows]), ]
-  d$.row <- key(d, rows)
+  d$.row <- paste0(pre, key(d, rows))
   rk <- sort(unique(d$.row))
   for (cv in cols) {
     e <- d[!is.na(d[[cv]]), ]
@@ -26,19 +26,19 @@ counts <- function(p, d, rows, cols) {
       put(paste0(p, ".col_pct.", k), 100 * prop.table(t, 2)[r, c])
       put(paste0(p, ".table_pct.", k), 100 * prop.table(t)[r, c])
     }
-    for (c in colnames(t)) put(paste0(p, ".count.total.", cv, "=", c), sum(t[, c]))
+    for (c in colnames(t)) put(paste0(p, ".count.", pre, "total.", cv, "=", c), sum(t[, c]))
   }
   tt <- table(factor(d$.row, rk))
   for (r in rk) {
     put(paste0(p, ".count.", r, ".total"), tt[[r]])
     put(paste0(p, ".col_pct.", r, ".total"), 100 * tt[[r]] / sum(tt))
   }
-  put(paste0(p, ".count.total.total"), sum(tt))
+  put(paste0(p, ".count.", pre, "total.total"), sum(tt))
 }
 
-summaries <- function(p, d, rows, cols, scale) {
+summaries <- function(p, d, rows, cols, scale, pre = "") {
   d <- d[complete.cases(d[rows]), ]
-  d$.row <- key(d, rows)
+  d$.row <- paste0(pre, key(d, rows))
   stats <- list(n = function(x) length(x), mean = mean, sd = sd, median = median, min = min, max = max, sum = sum)
   for (s in scale) {
     e <- d[!is.na(d[[s]]), ]
@@ -49,11 +49,11 @@ summaries <- function(p, d, rows, cols, scale) {
         m <- tapply(g[[s]], list(g$.row, g[[cv]]), f)
         for (r in rownames(m)) for (c in colnames(m)) if (!is.na(m[r, c])) put(paste0(p, ".", s, ".", st, ".", r, ".", cv, "=", c), m[r, c])
         m <- tapply(g[[s]], g[[cv]], f)
-        for (c in names(m)) put(paste0(p, ".", s, ".", st, ".total.", cv, "=", c), m[[c]])
+        for (c in names(m)) put(paste0(p, ".", s, ".", st, ".", pre, "total.", cv, "=", c), m[[c]])
       }
       m <- tapply(e[[s]], e$.row, f)
       for (r in names(m)) put(paste0(p, ".", s, ".", st, ".", r, ".total"), m[[r]])
-      put(paste0(p, ".", s, ".", st, ".total.total"), f(e[[s]]))
+      put(paste0(p, ".", s, ".", st, ".", pre, "total.total"), f(e[[s]]))
     }
   }
 }
@@ -62,6 +62,11 @@ summaries <- function(p, d, rows, cols, scale) {
 counts("nest", hs, c("sex", "grade"), "school")
 # Grade alone, across school and sex side by side.
 counts("stack", hs, "grade", c("school", "sex"))
+# Three levels: age within grade within sex, across school.
+counts("deep", hs, c("sex", "grade", "ageyr"), "school")
+# Layers: grade within sex across age, a table for each school.
+for (s in sort(unique(hs$school))) counts("layer", hs[hs$school == s, ], c("sex", "grade"), "ageyr", paste0("school=", s, "/"))
+for (s in sort(unique(hs$school))) summaries("layerscale", hs[hs$school == s, ], "sex", character(), "x1", paste0("school=", s, "/"))
 # Two scores by sex across school.
 summaries("scale", hs, "sex", "school", c("x1", "x4"))
 # Ozone and solar radiation (with empty cells) by month, no column variable.

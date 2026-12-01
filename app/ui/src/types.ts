@@ -20,6 +20,34 @@ export interface VariableInfo {
   /** Inclusive ranges of missing codes, from files that declare them (shown, not yet editable). */
   missing_ranges?: [number, number][];
   empty: number;
+  /** What the variable is for (DAT-02): a hint that can fill dialogs, never a model imposed. */
+  role?: Role | null;
+  /** The unit of measurement, such as cm or minutes. */
+  units?: string;
+  notes?: string;
+}
+
+export type Role = 'outcome' | 'predictor' | 'factor' | 'id' | 'weight' | 'cluster' | 'time' | 'unused';
+export const ROLES: [Role, string][] = [
+  ['outcome', 'Outcome'],
+  ['predictor', 'Predictor'],
+  ['factor', 'Factor (groups)'],
+  ['id', 'ID'],
+  ['weight', 'Weight'],
+  ['cluster', 'Cluster'],
+  ['time', 'Time'],
+  ['unused', 'Unused'],
+];
+
+/** Opening a project saved by another version (ARCH-04). */
+export interface Migration {
+  saved_by: string;
+  now: string;
+  newer_format: boolean;
+  read_only: boolean;
+  unknown: string[];
+  out_of_date: string[];
+  notes: string[];
 }
 
 export interface DatasetInfo {
@@ -49,6 +77,8 @@ export interface ProjectState {
   path: string | null;
   name: string | null;
   dirty: boolean;
+  /** Saved in a newer project format, so open read-only: the version that saved it (ARCH-04). */
+  read_only?: string | null;
   has_data: boolean;
   extension: string;
   /** What Edit › Undo and Redo would do now, by name, or null. */
@@ -56,6 +86,10 @@ export interface ProjectState {
   redo?: string | null;
   /** The submitted project's file name while a copy of it is open for review (File › Open for Review). */
   review?: string | null;
+  /** The analysis commands an assignment in the project allows, when it limits them (TEACH-05). */
+  allowed?: string[] | null;
+  /** The title of the assignment in the project. */
+  assignment?: string | null;
 }
 
 /** A Data View cell: a number, text, empty (null), or a user-missing code. */
@@ -114,6 +148,8 @@ export interface ResultBundle {
 }
 
 export interface OutputItem {
+  /** Its place in the analysis plan, its testing families, whether it is a sensitivity analysis. */
+  notes?: string[];
   id: number;
   operation: number;
   bundle: ResultBundle;

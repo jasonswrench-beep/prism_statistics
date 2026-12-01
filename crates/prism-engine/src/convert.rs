@@ -80,6 +80,18 @@ pub struct Outcome {
     pub error: Option<String>,
 }
 
+/// Whether two paths name the same file: both resolved in full (a path that doesn't exist yet is compared as written),
+/// and on Windows without regard to case, since DATA.SAV and DATA.sav are one file there.
+pub fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
+    let full = |p: &std::path::Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let (a, b) = (full(a), full(b));
+    if cfg!(windows) {
+        a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+    } else {
+        a == b
+    }
+}
+
 /// Converts the file at `input` to `to`, written into `folder` (the input's own folder when `None`) under the input's
 /// name with the new extension. An existing file is replaced only with `replace`, and never the input itself.
 pub fn convert_path(input: &std::path::Path, to: Target, folder: Option<&std::path::Path>, replace: bool) -> Outcome {
@@ -91,7 +103,7 @@ pub fn convert_path(input: &std::path::Path, to: Target, folder: Option<&std::pa
     let stem = input.file_stem().and_then(|s| s.to_str()).unwrap_or("data");
     let dir = folder.map(std::path::Path::to_path_buf).or_else(|| input.parent().map(std::path::Path::to_path_buf)).unwrap_or_default();
     let output = dir.join(format!("{stem}.{}", to.ext));
-    if output == input {
+    if same_file(&output, input) {
         return fail(format!("{file_name} is already a {} file. Choose another format or another folder.", to.ext));
     }
     if output.exists() && !replace {
@@ -174,6 +186,9 @@ fn text_notes(ds: &Dataset, labels: bool) -> Vec<String> {
     }
     if has(&|v, _| !v.missing_values.is_empty() || !v.missing_ranges.is_empty()) {
         lost.push("missing-value codes (the codes are written as ordinary values)");
+    }
+    if has(&|v, _| v.role.is_some() || !v.units.is_empty() || !v.notes.is_empty()) {
+        lost.push("roles, units and notes");
     }
     let mut notes = Vec::new();
     if !lost.is_empty() {
@@ -282,5 +297,28 @@ mod tests {
         let (again, _) = convert("study.pstat", &p.bytes, target("sav").unwrap()).unwrap();
         assert_eq!(back(&again, "study").columns, ds.columns);
         assert!(target("sas7bdat").unwrap_err().to_string().contains("can be read but not written"));
+    }
+
+    #[test]
+    fn a_conversion_never_writes_over_its_own_input() {
+        let ds = sample();
+        let sav = write(&ds, None, target("sav").unwrap()).unwrap();
+        let dir = std::env::temp_dir().join(format!("prism-convert-self-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // The same folder written another way: the output path differs from the input as written.
+        let lower = dir.join("data.sav");
+        std::fs::write(&lower, &sav.bytes).unwrap();
+        let o = convert_path(&lower, target("sav").unwrap(), Some(&dir.join(".")), true);
+        assert!(o.error.as_deref().is_some_and(|e| e.contains("already a sav file")), "{:?}", o.error);
+        // An upper-case extension: on Windows DATA.SAV and DATA.sav are one file.
+        let upper = dir.join("DATA.SAV");
+        std::fs::remove_file(&lower).unwrap();
+        std::fs::write(&upper, &sav.bytes).unwrap();
+        let o = convert_path(&upper, target("sav").unwrap(), None, true);
+        if cfg!(windows) {
+            assert!(o.error.as_deref().is_some_and(|e| e.contains("already a sav file")), "{:?}", o.error);
+        }
+        assert_eq!(std::fs::read(&upper).unwrap(), sav.bytes);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

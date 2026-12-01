@@ -7,8 +7,12 @@ import { cellText, italicRuns, plainText } from '../format';
 import { chooseItemPath, download } from '../files';
 import type { DiagnosticState, OutputItem, ResultTable } from '../types';
 import { Icon } from './Icon';
+import { Modal } from './Modal';
 import { AiDraftBlock } from './AiWriter';
 import { ExplainBlock } from './ExplainBlock';
+import { CompareDialog } from './CompareDialog';
+import { FamiliesCard, FamilyDialog, SensitivityButton, type Family } from './GuideParts';
+import { BrushableChart, SelectionBar, type SelectionState } from './LinkedSelection';
 
 const STATE: Record<DiagnosticState, { words: string; cls: string; icon: string }> = {
   no_concern_detected: { words: 'No concern detected', cls: 'ok', icon: 'check' },
@@ -58,6 +62,46 @@ export function focusResult(items: OutputItem[]): void {
 
 export function OutputView({ items, onCopied, onChanged, onExport, onEdit, aiReady, hidden, onRecord }: { items: OutputItem[]; onCopied: (msg: string) => void; onChanged: () => void; onExport: (format: 'docx' | 'html' | 'pdf' | 'r') => void; onEdit?: (item: OutputItem) => void; aiReady: boolean; hidden?: Set<number>; onRecord?: () => void }) {
   const [current, setCurrent] = useState<number | null>(null);
+  // Linked selection: cases brushed in a scatterplot, drawn in every chart that can show them.
+  const [selection, setSelection] = useState<SelectionState | null>(null);
+  const linked = (id: number, index: number) => (selection?.count ? selection.charts.find((c) => c.id === id && c.index === index) : undefined);
+  useEffect(() => {
+    if (!selection?.count) return;
+    call<SelectionState>('selection_get', {}).then((s) => setSelection(s.count ? s : null), () => setSelection(null));
+    // Only when the results change: the selection is redrawn for new charts.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [items]);
+  const clearSelection = async () => {
+    await call('selection_clear', {}).catch(() => undefined);
+    setSelection(null);
+  };
+  // Output › Compare versions: the result being compared.
+  const [comparing, setComparing] = useState<OutputItem | null>(null);
+  // R code to read before Run again runs it: it may have come in a project someone sent.
+  const [rCode, setRCode] = useState<{ id: number; code: string; title: string } | null>(null);
+  const runAgain = async (id: number) => {
+    const r = await call<{ code: string; title: string } | null>('rerun_r_code', { id });
+    if (r) return setRCode({ id, ...r });
+    await call('rerun', { id });
+    onChanged();
+  };
+  // Testing families (GUIDE-04), and the result being added to one.
+  const [families, setFamilies] = useState<Family[]>([]);
+  const [familyFor, setFamilyFor] = useState<OutputItem | null>(null);
+  useEffect(() => {
+    call<Family[]>('families').then(setFamilies, () => setFamilies([]));
+  }, [items]);
+  /** Output › Duplicate: a copy of the result, so its settings can change while the original stays. */
+  const duplicate = async (it: OutputItem) => {
+    try {
+      const r = await call<{ ids: number[] }>('duplicate_result', { id: it.id });
+      focusNext = r.ids[0] ?? null;
+      onCopied(`Duplicated as result ${r.ids.join(', ')}. Open its Settings… to change it; the original stays as it is.`);
+      onChanged();
+    } catch (e) {
+      onCopied((e as Error).message);
+    }
+  };
   useEffect(() => {
     if (focusNext === null) return;
     const heading = document.getElementById(`rt-${focusNext}`);
@@ -148,7 +192,7 @@ export function OutputView({ items, onCopied, onChanged, onExport, onEdit, aiRea
         <div className="card" style={{ padding: 14, display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
           <button type="button" className="btn" onClick={() => onExport('docx')}>
             <Icon name="text" />
-            Export to Word
+            Export as .docx
           </button>
           <button type="button" className="btn" onClick={() => onExport('html')}>
             <Icon name="output" />
@@ -164,6 +208,7 @@ export function OutputView({ items, onCopied, onChanged, onExport, onEdit, aiRea
           </button>
           <span className="fieldhint">Every result below, with APA-style tables, checks, method notes and the template paragraphs. The PDF is tagged for screen readers (PDF/UA-1).</span>
         </div>
+        <FamiliesCard families={families} onChanged={onChanged} />
         {describable.length > 0 && (
           <div className="card" style={{ padding: 14 }}>
             <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
@@ -225,13 +270,28 @@ export function OutputView({ items, onCopied, onChanged, onExport, onEdit, aiRea
                     Settings…
                   </button>
                 )}
+                {it.command && b.method_id !== 'power' && (
+                  <>
+                    <button type="button" className="btn ghost editsettings" onClick={() => duplicate(it)} aria-label={`Duplicate ${b.title}`} title="Keep a copy of this result, then change the copy's settings">
+                      <Icon name="copy" />
+                      Duplicate
+                    </button>
+                    <button type="button" className="btn ghost editsettings" onClick={() => setComparing(it)} aria-label={`Compare versions of ${b.title}`} title="Set this result beside another version of it, or beside a fresh run on the data as they are now">
+                      Compare…
+                    </button>
+                    <SensitivityButton item={it} onRan={onChanged} say={onCopied} />
+                    <button type="button" className="btn ghost editsettings" onClick={() => setFamilyFor(it)} title="Adjust this result's p values together with other results' (Holm and others)">
+                      Family…
+                    </button>
+                  </>
+                )}
                 {it.stale && (
                   <span className="ractions">
                     <span className="status review">
                       <Icon name="warn" />
                       Out of date
                     </span>
-                    <button type="button" className="btn" onClick={async () => (await call('rerun', { id: it.id }), onChanged())}>
+                    <button type="button" className="btn" onClick={() => runAgain(it.id)}>
                       <Icon name="refresh" />
                       Run again
                     </button>
@@ -239,8 +299,13 @@ export function OutputView({ items, onCopied, onChanged, onExport, onEdit, aiRea
                 )}
               </div>
               {it.stale && <div className="rmeta" style={{ color: 'var(--warn-ink)' }}>Running this analysis again now gives different numbers: the data changed after it was run (for example a new missing-value code), or a newer version of PrismStatistics computes it differently (the changelog says which). Run it again to update.{it.made_from ? ` It was made from ${it.made_from}; Check the numbers on the Record screen checks it against those data.` : ''}</div>}
+              {(it.notes ?? []).map((n) => (
+                <div key={n} className="rmeta guidenote">
+                  <Italic text={n} />
+                </div>
+              ))}
               <div className="rmeta">
-                {b.method_id === 'power' ? 'Planning: no data used.' : `${b.cases.analyzed} of ${b.cases.total} cases analyzed`}
+                {b.method_id === 'power' ? 'Planning: no data used.' : b.method_id === 'teaching.simulation' ? 'Simulation: no data used.' : `${b.cases.analyzed} of ${b.cases.total} cases analyzed`}
                 {excluded > 0 && <> · excluded: {b.cases.excluded.map((e) => `${e.reason} (${e.count})`).join(', ')}</>}
               </div>
               <div className="tabpanel">
@@ -252,11 +317,16 @@ export function OutputView({ items, onCopied, onChanged, onExport, onEdit, aiRea
                     </div>
                   </div>
                 )}
-                {(b.charts ?? []).map((c) => (
+                {(b.charts ?? []).map((c, ci) => (
                   // The SVG is drawn by the engine from numbers and escaped labels; it carries role="img" and its alt text.
                   <figure className="chartfig" key={c.id}>
                     <figcaption>{c.title}</figcaption>
-                    <div className="chartsvg" dangerouslySetInnerHTML={{ __html: c.svg }} onClick={showParam} />
+                    {it.command === 'chart' && c.id === 'scatter' ? (
+                      <BrushableChart id={it.id} svg={linked(it.id, ci)?.svg ?? c.svg} onSelected={(s) => setSelection(s.count ? s : null)} />
+                    ) : (
+                      <div className="chartsvg" dangerouslySetInnerHTML={{ __html: linked(it.id, ci)?.svg ?? c.svg }} onClick={showParam} />
+                    )}
+                    {linked(it.id, ci)?.said && <p className="fieldhint">{linked(it.id, ci)?.said}</p>}
                     <div className="itemtools">
                       <button type="button" className="btn ghost" onClick={() => saveItem(it.id, b.title, c.id, c.title, 'png')} aria-label={`Save ${c.title} as a PNG image`}>
                         Save PNG
@@ -269,7 +339,7 @@ export function OutputView({ items, onCopied, onChanged, onExport, onEdit, aiRea
                 ))}
                 {b.tables.map((t) => (
                   <div key={t.id} style={{ overflowX: 'auto' }}>
-                    <table className="apa">
+                    <table className={t.id === 'console' ? 'apa console' : 'apa'}>
                       <caption>{t.title}</caption>
                       <thead>
                         <tr>
@@ -361,6 +431,31 @@ export function OutputView({ items, onCopied, onChanged, onExport, onEdit, aiRea
           );
         })}
       </div>
+      {comparing && <CompareDialog item={comparing} items={items} onClose={() => setComparing(null)} />}
+      {selection && selection.count > 0 && <SelectionBar sel={selection} onClear={clearSelection} onSaved={(m) => (onCopied(m), onChanged())} />}
+      {rCode && (
+        <Modal
+          title="Run this R code again?"
+          onClose={() => setRCode(null)}
+          width={760}
+          footer={
+            <>
+              <button type="button" className="btn" onClick={() => setRCode(null)}>
+                Cancel
+              </button>
+              <button type="button" className="btn primary" onClick={async () => { const id = rCode.id; setRCode(null); await call('rerun', { id, r_code_confirmed: true }); onChanged(); }}>
+                Run in R
+              </button>
+            </>
+          }
+        >
+          <p className="fieldhint" style={{ marginTop: 0 }}>
+            This result{rCode.title ? ` (${rCode.title})` : ''} was made by R code, which runs in R on this computer with your rights. If the project came from someone else, read the code first: R code can change or delete files.
+          </p>
+          <pre className="rcode" style={{ maxHeight: 360, overflow: 'auto', whiteSpace: 'pre', fontFamily: 'var(--mono, monospace)' }}>{rCode.code}</pre>
+        </Modal>
+      )}
+      {familyFor && <FamilyDialog item={familyFor} families={families} onClose={() => setFamilyFor(null)} onSaved={() => (setFamilyFor(null), onChanged())} />}
     </div>
   );
 }

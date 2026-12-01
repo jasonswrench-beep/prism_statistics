@@ -33,8 +33,10 @@ pub(crate) struct Step {
 pub(crate) fn label(command: &str) -> Option<&'static str> {
     Some(match command {
         "set_cell" => "Edit cell",
+        "add_variable" => "Add variable",
         "update_variable" => "Variable change",
         "paste_cells" => "Paste",
+        "replace_values" => "Replace",
         "health_fix" => "Data Health fix",
         "append_cases" => "Add Cases",
         "merge_variables" => "Add Variables",
@@ -49,6 +51,7 @@ pub(crate) fn label(command: &str) -> Option<&'static str> {
         "reverse_score" => "Reverse Score",
         "date_parts" | "date_difference" => "Date and Time",
         "save_regression" => "Save regression values",
+        "duplicate_result" => "Duplicate result",
         "set_data_settings" => "Select, Split or Weight Cases",
         "load_sas_catalog" => "Value labels from catalog",
         "run_script" => "Run script",
@@ -59,7 +62,7 @@ pub(crate) fn label(command: &str) -> Option<&'static str> {
 
 /// Commands that replace the project, so the undo lists start again.
 pub(crate) fn opens(command: &str) -> bool {
-    matches!(command, "open_file" | "open_bytes" | "open_text" | "open_google_sheet" | "open_project" | "open_for_review" | "open_example" | "create_design" | "recover")
+    matches!(command, "open_file" | "open_bytes" | "open_text" | "new_dataset" | "paste_dataset" | "impute_missing" | "practice_data" | "open_shared_sheet" | "open_google_sheet" | "open_project" | "open_for_review" | "open_example" | "create_design" | "recover")
 }
 
 fn seqs(p: &Project) -> Vec<u32> {
@@ -103,6 +106,7 @@ impl Session {
         if opens(command) {
             self.forget_checks();
             self.review = None;
+            self.read_only = None;
         }
         let before = label(command).and_then(|_| self.project.clone());
         let edits = self.edits;

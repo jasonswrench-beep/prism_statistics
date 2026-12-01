@@ -2,8 +2,9 @@
 
     python tools/make_examples.py
 
-Each dataset is a CSV of simulated cases and a JSON codebook (title, description, and each variable's label, measure,
-value labels and missing-value codes). The numbers are invented for teaching; the seed is fixed, so running this again
+Each dataset is a CSV of simulated cases and a JSON codebook (title, description, the research question, the design and
+its limits, teaching points, provenance and licence, and each variable's label, measure, value labels and missing-value
+codes; TEACH-01). The numbers are invented for teaching; the seed is fixed, so running this again
 gives the same files, and the worked examples in the help quote numbers from them (checked by
 crates/prism-api/src/examples.rs).
 """
@@ -15,6 +16,15 @@ import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "crates", "prism-api", "data", "examples")
+
+
+# Where every example comes from and what may be done with it (TEACH-01).
+PROVENANCE = {
+    "source": "Simulated by PrismStatistics (tools/make_examples.py) for teaching. No person's data are in it: every case and value was invented.",
+    "generator": "NumPy's default generator (PCG64), seed 2027; running the script again gives the same files.",
+    "licence": "Apache License 2.0, the same as PrismStatistics.",
+    "redistribution": "Free to copy, change and share, with or without PrismStatistics, for any purpose.",
+}
 
 
 def clip_round(x, lo, hi, digits=0):
@@ -39,7 +49,7 @@ def write(name, meta, columns):
                 else:
                     cells.append(f"{float(v):g}")
             f.write(",".join(cells) + "\n")
-    meta = {"id": name, "rows": n, **meta}
+    meta = {"id": name, "rows": n, **meta, "provenance": PROVENANCE}
     with open(os.path.join(OUT, f"{name}.json"), "w", encoding="utf-8", newline="\n") as f:
         json.dump(meta, f, indent=2, ensure_ascii=False)
         f.write("\n")
@@ -72,6 +82,15 @@ def study_methods(rng):
     meta = {
         "title": "Study methods",
         "description": "120 students in three sections of an introductory course, taught by lecture or by active learning. Test scores before and after the unit, the final exam, weekly study hours, absences, satisfaction with the course, and a five-item test-anxiety scale.",
+        "question": "Do students taught by active learning do better on the final exam than students taught by lecture, and how much does weekly study time matter?",
+        "design": "Simulated as a class split into two teaching methods at random within three sections. Real classes are rarely assigned at random, so a difference between methods in real data could come from who chose each section. Pretest, posttest and exam are on a 0-100 scale; satisfaction has six students who didn't answer (-99, set as missing).",
+        "teaching_points": [
+            "Set -99 as a missing-value code before analysing satisfaction; left as a value, it drags the mean far down.",
+            "The pretest and posttest are the same students twice: a paired test, not an independent one.",
+            "anx3 is worded the other way round (calm, not worried); reverse-score it before a scale score or reliability.",
+            "passed is made from exam (70 or more), so it can't be an independent predictor of exam.",
+            "Absences are counts with many small values: a Poisson or negative binomial model fits them better than a linear one."
+        ],
         "try": ["Compare exam scores between the two methods (independent-samples t test)", "Compare pretest and posttest scores (paired-samples t test)", "Relate study hours to exam scores (correlation, regression)", "Predict passing from hours and method (logistic regression)", "Check the anxiety scale (reliability; anx3 is reverse-worded)"],
         "variables": [
             {"name": "id", "label": "Student ID", "measure": "nominal"},
@@ -101,6 +120,14 @@ def sleep_reaction(rng):
     sleep = clip_round(rng.normal(6.8, 0.9, n), 4, 9.5, 1)
     meta = {
         "title": "Sleep and reaction time",
+        "question": "Does reaction time slow over four days of short sleep, and does caffeine slow the decline?",
+        "design": "Simulated as one group measured on four days (within subjects), split into caffeine and no caffeine (between subjects). Real studies of this kind are small and volunteers aren't a random sample, so results generalize with care. Reaction times are in milliseconds.",
+        "teaching_points": [
+            "The four days are the same people: a repeated-measures design, so the days aren't independent groups.",
+            "Check sphericity in the repeated-measures ANOVA, or use Friedman's test when the times are skewed.",
+            "Caffeine is between subjects and day within: a mixed design, where the interaction says whether caffeine changes the decline.",
+            "Usual sleep was measured before the study and can be a covariate, not an outcome."
+        ],
         "description": "40 volunteers whose sleep was cut to five hours a night for four days. Reaction time was measured each day; half took caffeine each morning. Their usual hours of sleep were recorded beforehand.",
         "try": ["Compare reaction times across the four days (repeated-measures ANOVA, Friedman)", "Compare day 1 with day 4 (paired-samples t test)", "Add caffeine as a between-subjects factor (mixed ANOVA)"],
         "variables": [
@@ -124,6 +151,14 @@ def clinic_followup(rng):
     weeks = clip_round(np.minimum(t, end), 1, 52)
     meta = {
         "title": "Clinic follow-up",
+        "question": "Do patients on the new treatment go longer before relapsing than patients on the standard treatment?",
+        "design": "Simulated as patients assigned to two treatments and followed for 26 to 52 weeks each. Some had not relapsed when follow-up ended; their times are censored (relapsed = 0), not relapse-free for good.",
+        "teaching_points": [
+            "Censored patients didn't relapse while followed; leaving them out, or treating their weeks as relapse times, both bias the answer.",
+            "Compare whole survival curves (Kaplan-Meier with the log-rank test), not mean weeks.",
+            "Cox regression's hazard ratio assumes the ratio stays the same over time; Kaplan-Meier curves that cross are a warning sign.",
+            "Age is measured at the start, so it can be adjusted for."
+        ],
         "description": "80 patients given the standard or a new treatment and followed for up to a year. Weeks until relapse, or until follow-up ended for those who had not relapsed (censored), and age at the start.",
         "try": ["Compare time to relapse between treatments (Kaplan-Meier with the log-rank test)", "Add age as a predictor (Cox regression)"],
         "variables": [
@@ -155,6 +190,14 @@ def training_evaluation(rng):
     errors_post = clip_round(errors_pre - rng.poisson(2, n) + rng.normal(0, 1, n), 0, 30)
     meta = {
         "title": "Training evaluation",
+        "question": "Did the customer-service training work at each of Kirkpatrick's four levels: did people like it, learn, use it on the job, and did errors fall?",
+        "design": "Simulated as one group measured before and after training, with no comparison group. Without one, a change can't be put down to the training alone (other changes at work, practice on the test). Six employees have no supervisor rating at follow-up.",
+        "teaching_points": [
+            "Each Kirkpatrick level answers a different question; good reactions don't show learning, and learning doesn't show use on the job.",
+            "Before and after are the same people: paired comparisons, with the six missing ratings left out of the behaviour level.",
+            "Errors are counts, so a change in counts is better compared with a test made for them, or reported as medians.",
+            "Open it as a blank template to collect your own training's data with the same variables."
+        ],
         "description": "60 employees in a customer-service training, measured at each of Kirkpatrick's four levels: four reaction ratings after the session, a 20-point knowledge test before and after, a supervisor's rating of skill use before and three months after (six were not rated at follow-up), and errors logged per month before and after.",
         "try": ["Report the training by Kirkpatrick level (Analyze › Training Evaluation)", "Compare the knowledge test before and after (Paired-Samples T Test)"],
         "template": True,

@@ -27,8 +27,15 @@ async fn call(app: tauri::AppHandle, cmd: String, args: Option<Value>, engine: S
     if let Some(what) = cmd.strip_prefix("update.") {
         let feed = updates::Feed::built_in();
         let back = updates::Feed::rollback();
+        let term = updates::Feed::teaching();
         return match what {
             "state" => Ok(updates::state(&app, &feed, &back)),
+            "teaching_check" => updates::teaching(&app, &term, false, || {}).await,
+            "teaching_install" => {
+                let handle = app.clone();
+                updates::teaching(&app, &term, true, move || autosave(&handle)).await
+            }
+            "advisories" | "advisories_file" => advisories(what, args.unwrap_or(Value::Null), &engine).await,
             "rollback_check" => updates::rollback(&app, &back, false, || {}).await,
             "rollback" => {
                 let handle = app.clone();
@@ -54,6 +61,35 @@ async fn call(app: tauri::AppHandle, cmd: String, args: Option<Value>, engine: S
     // Commands catch their own failures (Session::handle), so a poisoned lock still holds a usable session.
     let mut session = engine.0.lock().unwrap_or_else(|e| e.into_inner());
     session.handle(&cmd, args)
+}
+
+/// Help › Numerical Advisories: the list from the newest release (`advisories`) or a copy saved beside its `.sig`
+/// (`advisories_file`, { path }), each checked against the update key before the engine reads it.
+async fn advisories(what: &str, args: Value, engine: &State<'_, Engine>) -> Result<Value, String> {
+    let pubkey = updates::Feed::built_in().pubkey;
+    if pubkey.trim().is_empty() {
+        return Err("This copy of PrismStatistics has no key to check advisories with.".into());
+    }
+    let (bytes, sig, source) = if what == "advisories_file" {
+        let path = std::path::PathBuf::from(args["path"].as_str().ok_or("Choose the advisories file.")?);
+        let mut sig_path = path.clone().into_os_string();
+        sig_path.push(".sig");
+        let bytes = std::fs::read(&path).map_err(|e| format!("The file couldn't be read: {e}"))?;
+        let sig = std::fs::read_to_string(&sig_path).map_err(|_| "Its signature, the .sig file saved beside it, wasn't found; download both from the releases page.".to_string())?;
+        (bytes, sig, path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default())
+    } else {
+        let url = updates::ADVISORIES.to_string();
+        tauri::async_runtime::spawn_blocking(move || -> Result<(Vec<u8>, String, String), String> {
+            let bytes = prism_api::download_advisories(&url)?;
+            let sig = String::from_utf8(prism_api::download_advisories(&format!("{url}.sig"))?).map_err(|_| "The signature can't be read.".to_string())?;
+            Ok((bytes, sig, "the newest release".into()))
+        })
+        .await
+        .map_err(|e| e.to_string())??
+    };
+    updates::advisories_checked(&bytes, &sig, &pubkey)?;
+    let text = String::from_utf8(bytes).map_err(|_| "The advisories file isn't text.".to_string())?;
+    engine.0.lock().unwrap_or_else(|e| e.into_inner()).handle("advisories_load", serde_json::json!({ "text": text, "verified": true, "source": source }))
 }
 
 /// An AI draft takes from seconds to a minute, so the model writes without holding the engine: the rest of the window keeps
@@ -91,7 +127,8 @@ fn main() {
         attach_console();
         if let Err(e) = prism_api::script::batch(&args[1..]) {
             eprintln!("PrismStatistics: {e}");
-            std::process::exit(1);
+            // 2: a workflow's input hasn't the expected shape; 3: a command failed; 1: anything else (REP-03).
+            std::process::exit(i32::from(e.code));
         }
         return;
     }

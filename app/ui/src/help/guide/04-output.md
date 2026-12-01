@@ -10,16 +10,21 @@ Each result on the **Output** screen has the same parts:
 ## Working with a result
 
 - **Reopen** a result's dialog with the same settings to change something and run it again.
-- **Run again** updates a result marked out of date.
+- **Run again** updates a result marked out of date. It replaces the old numbers; to keep them, **Duplicate** the result first.
+- **Duplicate** keeps a copy of the result beside it, with the same settings and numbers. Change the copy (its **Settings…**, or **Run again**) and the original stays as it was. Edit › Undo takes the copy away.
+- **Sensitivity…** lists what the result's checks suggest running instead (a rank test when the shape of the data is in doubt, trimmed means for long tails, Welch's test for unequal spread, HC3 robust standard errors for a regression whose error variance changes) and runs the one you choose as its own analysis, placed right after the original and marked as its sensitivity analysis. If the two agree, the conclusion doesn't depend on that assumption; if they differ, say so.
+- **Family…** puts the result's tests into a **testing family**: tests answering one question, whose p values are adjusted together across results (Holm by default, or Bonferroni, Hochberg, or Benjamini and Hochberg's false discovery rate, as R's p.adjust). The families are listed above the results, and each adjusted p value appears under its result and in exports. A family follows its results when they are run again.
+- **Compare…** sets the result beside another version of the same analysis, or beside a fresh run on the data as they are now. It lists the settings that differ, the data each was made from, the cases each used, and every number that changed, table by table. A fresh run shows what an out-of-date result would become before you run it again.
 - **Results › Clear output** removes every result. The data stay as they are.
 
-## AI writing (optional)
+## AI writing (optional, experimental)
 
-**Tools › AI writing…** can draft a fuller paragraph from a result's numbers, using an AI model you connect. It is off until you set it up.
+**Tools › AI writing (experimental)…** can draft a fuller paragraph from a result's numbers, using an AI model you connect. It is off until you set it up.
 
 - The draft is labeled as written by AI.
 - The numbers in the draft are checked against the result, and any number that doesn't match is flagged.
 - The template paragraph is always shown as well.
+- It is experimental: the planned evaluation of its drafts hasn't been run yet, so review every draft with care.
 
 ## Long analyses
 
@@ -32,3 +37,5 @@ Some analyses take a while:
 - Bayesian estimation of a structural equation model
 
 After a moment, a panel shows how far the analysis has come, with a **Cancel** button. A cancelled analysis adds nothing to the output and changes nothing in the project.
+
+Before an analysis runs, PrismStatistics makes a rough estimate of the memory it will need (more for many cases and variables, many trees or many imputations) and sets it beside the memory free on the computer. When the estimate is more than half of what is free, or the free memory can't be read and the estimate is large, the dialog says so first: close other programs, use fewer cases or variables, or choose **Run anyway**. The estimate errs on the high side and is a guide, not a promise.

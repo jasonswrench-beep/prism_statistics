@@ -1,5 +1,6 @@
-//! Analyze › Tables › Custom Tables (`tables.custom`): one table per row variable (or per nested pair of row variables),
-//! with the categories of one or more column variables across, a total row and column, and in each cell the statistics
+//! Analyze › Tables › Custom Tables (`tables.custom`): one table per row variable (or one with the row variables nested,
+//! each within the one before, to any depth up to six), and one such table for each category of the layer variables
+//! (each combination of them, when there are several), with the categories of one or more column variables across, a total row and column, and in each cell the statistics
 //! chosen: counts and row, column or table percentages; or, for numeric variables, their N, mean, SD, median, minimum,
 //! maximum and sum. Checked against R's `table`, `prop.table` and `tapply` (make_custom_tables_reference.R).
 //!
@@ -52,11 +53,14 @@ fn yes() -> bool {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Spec {
-    /// Row variables: each its own table, or, with `nest`, the second within the first.
+    /// Row variables: each its own table, or, with `nest`, each within the one before.
     #[serde(default)]
     pub rows: Vec<String>,
     #[serde(default)]
     pub nest: bool,
+    /// Layer variables: the tables again for each category (combination of categories) of these.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layers: Vec<String>,
     /// Column variables, side by side; none for one column of all cases.
     #[serde(default)]
     pub columns: Vec<String>,
@@ -147,7 +151,7 @@ struct RowBlock {
     of_case: Vec<Option<usize>>,
 }
 
-fn row_block(ds: &Dataset, names: &[String], tally: &mut Tally) -> Result<RowBlock> {
+fn row_block(ds: &Dataset, names: &[String], tally: &mut Tally, mask: &[bool]) -> Result<RowBlock> {
     let mut parts = Vec::new();
     for n in names {
         parts.push((n.clone(), ds.variable(n)?.display_name().to_string(), categories(ds, n)?));
@@ -157,6 +161,11 @@ fn row_block(ds: &Dataset, names: &[String], tally: &mut Tally) -> Result<RowBlo
     let mut combos: Vec<Vec<usize>> = Vec::new();
     let mut of_case_combo: Vec<Option<Vec<usize>>> = Vec::with_capacity(n_cases);
     for i in 0..n_cases {
+        // A case in another layer isn't in this table at all.
+        if !mask[i] {
+            of_case_combo.push(None);
+            continue;
+        }
         let mut c = Vec::new();
         let mut missing = false;
         for (name, _, (slots, _)) in &parts {
@@ -204,8 +213,14 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     if spec.rows.is_empty() && spec.scale.is_empty() {
         return Err(Error::Invalid("Choose at least one row variable, or a numeric variable to summarize.".into()));
     }
-    if spec.nest && spec.rows.len() != 2 {
-        return Err(Error::Invalid("Nesting needs exactly two row variables: the second is shown within each category of the first.".into()));
+    if spec.nest && !(2..=6).contains(&spec.rows.len()) {
+        return Err(Error::Invalid("Nesting needs two to six row variables: each is shown within each category of the one before.".into()));
+    }
+    if spec.layers.len() > 3 {
+        return Err(Error::Invalid("Use at most three layer variables.".into()));
+    }
+    if spec.layers.iter().any(|l| spec.rows.contains(l) || spec.columns.contains(l) || spec.scale.contains(l)) {
+        return Err(Error::Invalid("A layer variable can't also be a row, column or numeric variable of the table.".into()));
     }
     if spec.scale.is_empty() && spec.counts.is_empty() || !spec.scale.is_empty() && spec.stats.is_empty() {
         return Err(Error::Invalid("Choose at least one statistic for the cells.".into()));
@@ -216,7 +231,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     let scales: Vec<(String, String, Vec<Slot<f64>>)> = spec.scale.iter().map(|s| Ok((s.clone(), ds.variable(s)?.display_name().to_string(), numeric(ds, s)?))).collect::<Result<_>>()?;
     let cols: Vec<ColBlock> = spec.columns.iter().map(|c| col_block(ds, c)).collect::<Result<_>>()?;
     let row_sets: Vec<Vec<String>> = if spec.rows.is_empty() { vec![Vec::new()] } else if spec.nest { vec![spec.rows.clone()] } else { spec.rows.iter().map(|r| vec![r.clone()]).collect() };
-    let all: Vec<String> = spec.rows.iter().chain(&spec.columns).chain(&spec.scale).cloned().collect();
+    let all: Vec<String> = spec.rows.iter().chain(&spec.columns).chain(&spec.scale).chain(&spec.layers).cloned().collect();
     let names: Vec<String> = all.iter().map(|n| ds.variable(n).map(|v| v.display_name().to_string())).collect::<Result<_>>()?;
     let n_cases = ds.n_rows();
     let mut overall = Tally::default();
@@ -224,13 +239,32 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     let mut used = vec![false; n_cases];
     let mut tables = Vec::new();
     let mut fields: Vec<(String, f64)> = Vec::new();
+    // The layers: each combination of the layer variables' categories that occurs, with its cases; or one of every case.
+    let layers: Vec<(String, String, Vec<bool>)> = if spec.layers.is_empty() {
+        vec![(String::new(), String::new(), vec![true; n_cases])]
+    } else {
+        let mut lt = Tally::default();
+        let lb = row_block(ds, &spec.layers, &mut lt, &vec![true; n_cases])?;
+        (0..lb.labels.len())
+            .map(|k| {
+                let words = lb.title.iter().zip(&lb.labels[k]).map(|(t, l)| format!("{t} = {l}")).collect::<Vec<_>>().join(", ");
+                (words, lb.keys[k].clone(), (0..n_cases).map(|i| lb.of_case[i] == Some(k)).collect())
+            })
+            .collect()
+    };
+    for (layer_words, layer_key, mask) in &layers {
     for set in &row_sets {
         let mut tally = Tally::default();
         let rb = if set.is_empty() {
-            RowBlock { title: Vec::new(), labels: vec![Vec::new()], keys: vec!["all".into()], of_case: vec![Some(0); n_cases] }
+            RowBlock { title: Vec::new(), labels: vec![Vec::new()], keys: vec!["all".into()], of_case: mask.iter().map(|m| m.then_some(0)).collect() }
         } else {
-            row_block(ds, set, &mut tally)?
+            row_block(ds, set, &mut tally, mask)?
         };
+        if rb.labels.is_empty() {
+            continue;
+        }
+        // Field keys within a layer start with the layer's key, as an outer row would.
+        let in_layer = |k: &str| if layer_key.is_empty() { k.to_string() } else { format!("{layer_key}/{k}") };
         // The data columns: each column variable's categories, then the total (or one column of all cases).
         let mut col_heads: Vec<String> = Vec::new();
         let mut col_keys: Vec<String> = Vec::new();
@@ -297,7 +331,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
                             CountStat::ColumnPercent => 100.0 * counts[r][c] / counts[nr][c],
                             CountStat::TablePercent => 100.0 * counts[r][c] / if b.is_some() { block_row(nr, b) } else { counts[nr][c] },
                         };
-                        fields.push((format!("{}.{}.{}", count_key(stat), if r < nr { rb.keys[r].as_str() } else { "total" }, col_keys[c]), v));
+                        fields.push((format!("{}.{}.{}", count_key(stat), in_layer(if r < nr { rb.keys[r].as_str() } else { "total" }), col_keys[c]), v));
                         row.push(if stat == CountStat::Count { count(v as usize) } else if v.is_finite() { num(v, 1) } else { text("") });
                     }
                     if r < nr || spec.totals {
@@ -325,7 +359,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
                         let mut row = label_cells((r < nr).then_some(r), &format!("{slabel}: {}", scale_name(stat)));
                         for c in 0..col_of.len() {
                             let v = scale_value(stat, &vals[c]);
-                            fields.push((format!("{sname}.{}.{}.{}", scale_key(stat), if r < nr { rb.keys[r].as_str() } else { "total" }, col_keys[c]), v));
+                            fields.push((format!("{sname}.{}.{}.{}", scale_key(stat), in_layer(if r < nr { rb.keys[r].as_str() } else { "total" }), col_keys[c]), v));
                             row.push(if stat == ScaleStat::N { count(v as usize) } else if v.is_finite() { num(v, 2) } else { text("") });
                         }
                         rows.push(row);
@@ -347,9 +381,13 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         if spec.counts.iter().any(|s| *s != CountStat::Count) && scales.is_empty() {
             foot.push("Row and table percentages are within each column variable's own block.".into());
         }
-        let title = if set.is_empty() { "All cases".to_string() } else { rb.title.join(" within ") };
-        let title = if spec.nest { format!("{} within {}", rb.title[1], rb.title[0]) } else { title };
+        let title = if set.is_empty() { "All cases".to_string() } else { rb.title.iter().rev().cloned().collect::<Vec<_>>().join(" within ") };
+        let title = if layer_words.is_empty() { title } else { format!("{title}: {layer_words}") };
+        if !layer_words.is_empty() {
+            foot.insert(0, format!("The cases with {layer_words}."));
+        }
         tables.push(Table { id: format!("table{}", tables.len() + 1), title, columns, rows, footnotes: foot });
+    }
     }
     // A case no table used is counted once, by the first variable it is missing on.
     let mut missing: Vec<(String, Vec<Slot<()>>)> = Vec::new();
@@ -366,7 +404,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     }
     let analyzed = used.iter().filter(|u| **u).count();
     let what = if scales.is_empty() { "Counts".to_string() } else { format!("Summaries of {}", apa_series(&scales.iter().map(|s| s.1.clone()).collect::<Vec<_>>())) };
-    let by: Vec<String> = spec.rows.iter().chain(&spec.columns).map(|n| ds.variable(n).map(|v| v.display_name().to_string())).collect::<Result<_>>()?;
+    let by: Vec<String> = spec.rows.iter().chain(&spec.columns).chain(&spec.layers).map(|n| ds.variable(n).map(|v| v.display_name().to_string())).collect::<Result<_>>()?;
     let mut b = common::bundle(
         CUSTOM_TABLES,
         METHOD_VERSION,

@@ -27,7 +27,7 @@ The assistant starts its own copy of PrismStatistics in the background, with no 
 
 ## Building a report
 
-The **Report** screen arranges what goes into an exported document: which results, in what order, which of their parts (figures, tables, checks, paragraph, method note), and your own headings and text between them (write `*word*` for italics). The arrangement is saved with the project. **Export to Word**, **HTML** or **PDF** on that screen writes the report with the same APA formatting as the Output exports, numbering tables and figures in order.
+The **Report** screen arranges what goes into an exported document: which results, in what order, which of their parts (figures, tables, checks, paragraph, method note), and your own headings and text between them (write `*word*` for italics). The arrangement is saved with the project. **Export as .docx**, **HTML** or **PDF** on that screen writes the report with the same APA formatting as the Output exports, numbering tables and figures in order.
 
 ## Scripts and the batch runner
 
@@ -39,7 +39,7 @@ A saved script also runs without the window, from a terminal:
 "%LOCALAPPDATA%\PrismStatistics\prismstatistics-app.exe" run analysis.pscript --data mydata.sav --out report.docx
 ```
 
-`--data` opens a data file first, `--out` writes the results as a Word, HTML or PDF report, and `--project` saves them as a `.pstat` project. The APA paragraphs are printed as each result is made.
+`--data` opens a data file first, `--out` writes the results as a .docx, HTML or PDF report, and `--project` saves them as a `.pstat` project. The APA paragraphs are printed as each result is made.
 
 ## Exporting an R script
 

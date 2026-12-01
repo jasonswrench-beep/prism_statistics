@@ -1,8 +1,8 @@
 //! Opening an online spreadsheet from its link (product owner decision, 2026-11-11: shared link, no sign-in).
 //!
-//! The sheet must be shared as "Anyone with the link can view". PrismStatistics asks Google for that spreadsheet as an
+//! The sheet must be shared as "Anyone with the link can view". PrismStatistics asks the spreadsheet service for that sheet as an
 //! .xlsx file, the same download a person gets from File › Download in the browser, and then reads it like any other
-//! workbook (so a file with several tabs asks which one). Nothing is sent to Google except the request for the sheet:
+//! workbook (so a file with several tabs asks which one). Nothing is sent to the service except the request for the sheet:
 //! no account, no sign-in, no data. Private sheets can't be opened this way, which is deliberate.
 
 use std::io::Read;
@@ -26,7 +26,7 @@ pub fn sheet_id(link: &str) -> Option<String> {
     None
 }
 
-/// The file name Google gives the download, from its Content-Disposition header.
+/// The file name the service gives the download, from its Content-Disposition header.
 fn file_name(disposition: &str) -> Option<String> {
     if let Some(enc) = disposition.split("filename*=UTF-8''").nth(1) {
         let raw = enc.split(';').next()?.trim();
@@ -75,7 +75,7 @@ pub fn download(link: &str) -> Result<(String, Vec<u8>), String> {
     if !bytes.starts_with(b"PK") {
         return Err(not_shared.into());
     }
-    let name = disposition.as_deref().and_then(file_name).filter(|n| n.to_ascii_lowercase().ends_with(".xlsx")).unwrap_or_else(|| "Google Sheet.xlsx".into());
+    let name = disposition.as_deref().and_then(file_name).filter(|n| n.to_ascii_lowercase().ends_with(".xlsx")).unwrap_or_else(|| "Shared spreadsheet.xlsx".into());
     Ok((name, bytes))
 }
 
@@ -104,5 +104,15 @@ mod tests {
         assert_eq!(file_name("attachment; filename=\"Class Data.xlsx\"; filename*=UTF-8''Class%20Data.xlsx").as_deref(), Some("Class Data.xlsx"));
         assert_eq!(file_name("attachment; filename=\"Survey.xlsx\"").as_deref(), Some("Survey.xlsx"));
         assert_eq!(file_name("attachment; filename*=UTF-8''Encuesta%20%C3%B1.xlsx").as_deref(), Some("Encuesta ñ.xlsx"));
+    }
+
+    #[test]
+    fn the_old_command_name_still_opens_a_sheet_link() {
+        // Scripts written before 2026-11-30 call it open_google_sheet.
+        let mut s = crate::Session::new();
+        for name in ["open_shared_sheet", "open_google_sheet"] {
+            let e = s.handle(name, serde_json::json!({ "url": "not a link" })).unwrap_err();
+            assert!(e.contains("shared spreadsheet link"), "{name}: {e}");
+        }
     }
 }

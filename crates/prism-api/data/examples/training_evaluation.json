@@ -2,6 +2,14 @@
   "id": "training_evaluation",
   "rows": 60,
   "title": "Training evaluation",
+  "question": "Did the customer-service training work at each of Kirkpatrick's four levels: did people like it, learn, use it on the job, and did errors fall?",
+  "design": "Simulated as one group measured before and after training, with no comparison group. Without one, a change can't be put down to the training alone (other changes at work, practice on the test). Six employees have no supervisor rating at follow-up.",
+  "teaching_points": [
+    "Each Kirkpatrick level answers a different question; good reactions don't show learning, and learning doesn't show use on the job.",
+    "Before and after are the same people: paired comparisons, with the six missing ratings left out of the behaviour level.",
+    "Errors are counts, so a change in counts is better compared with a test made for them, or reported as medians.",
+    "Open it as a blank template to collect your own training's data with the same variables."
+  ],
   "description": "60 employees in a customer-service training, measured at each of Kirkpatrick's four levels: four reaction ratings after the session, a 20-point knowledge test before and after, a supervisor's rating of skill use before and three months after (six were not rated at follow-up), and errors logged per month before and after.",
   "try": [
     "Report the training by Kirkpatrick level (Analyze › Training Evaluation)",
@@ -152,5 +160,11 @@
       "label": "Errors per month after",
       "measure": "scale"
     }
-  ]
+  ],
+  "provenance": {
+    "source": "Simulated by PrismStatistics (tools/make_examples.py) for teaching. No person's data are in it: every case and value was invented.",
+    "generator": "NumPy's default generator (PCG64), seed 2027; running the script again gives the same files.",
+    "licence": "Apache License 2.0, the same as PrismStatistics.",
+    "redistribution": "Free to copy, change and share, with or without PrismStatistics, for any purpose."
+  }
 }

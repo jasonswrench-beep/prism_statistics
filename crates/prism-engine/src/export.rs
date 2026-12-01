@@ -1,4 +1,4 @@
-//! Word (.docx) and HTML export of results (task T3-05 subset for the teaching preview).
+//! .docx and HTML export of results (task T3-05 subset for the teaching preview).
 //!
 //! Both formats are written from the result bundles, the same data the Output tab shows, so an exported number can't
 //! differ from the screen. Tables follow APA style: a bold "Table n" label, an italic title, horizontal rules only, and
@@ -21,7 +21,7 @@ pub struct Item<'a> {
     pub stale: bool,
     /// When the paragraph is an AI draft the user reviewed, the model that wrote it.
     pub ai_model: Option<&'a str>,
-    /// A PNG of each of the bundle's charts, in order, for Word (empty where none could be drawn).
+    /// A PNG of each of the bundle's charts, in order, for .docx (empty where none could be drawn).
     pub images: Vec<Vec<u8>>,
     /// Which parts of the result to show (the Report Builder can leave some out).
     pub parts: Parts,
@@ -167,6 +167,9 @@ pub fn cases_line(b: &ResultBundle) -> String {
     if b.method_id == crate::analysis::power::METHOD_ID {
         return "Planning: no data used.".into();
     }
+    if b.method_id == crate::analysis::teaching::SIMULATION {
+        return "Simulation: no data used.".into();
+    }
     let mut s = format!("{} of {} cases analyzed", b.cases.analyzed, b.cases.total);
     if !b.cases.excluded.is_empty() {
         s += &format!("; excluded: {}", b.cases.excluded.iter().map(|e| format!("{} ({})", e.reason, e.count)).collect::<Vec<_>>().join(", "));
@@ -279,7 +282,7 @@ pub fn html(header: &Header, items: &[Item]) -> String {
 
 const CSS: &str = "body{margin:0;background:#fff;color:#1b1b24;font:16px/1.5 'Times New Roman',Times,serif}main{max-width:52rem;margin:0 auto;padding:2rem 1rem}h1{font-size:1.6rem;margin:0 0 .25rem}h2{font-size:1.25rem;margin:2.5rem 0 .25rem;border-top:1px solid #ddd;padding-top:1.5rem}h3{font-size:1rem;margin:1.25rem 0 .25rem}.meta{color:#555;font-size:.9rem;margin:0 0 1rem}.warn{background:#fff4e5;border-left:3px solid #b45309;padding:.5rem .75rem}figure.apa{margin:1.25rem 0;overflow-x:auto}figure.chart svg{max-width:100%;height:auto;display:block;margin-top:.4rem}table{border-collapse:collapse;min-width:50%}caption{text-align:left;padding-bottom:.4rem;line-height:1.6}thead th{border-top:1.5px solid #000;border-bottom:1px solid #000;font-weight:normal;padding:.3rem .6rem;text-align:center}tbody td{padding:.2rem .6rem;text-align:center}tbody th{font-weight:normal;text-align:left;padding:.2rem .6rem}tbody tr:last-child>*{border-bottom:1.5px solid #000}.note{font-size:.95rem;margin:.4rem 0 0}.checks{padding-left:1.2rem}.para{background:#f7f6fb;padding:.75rem 1rem;border-radius:6px}.method{font-size:.9rem;color:#333}h2.own{border-top:none;padding-top:0}p.own{text-indent:.5in}";
 
-// ---------------------------------------------------------------- Word
+// ---------------------------------------------------------------- .docx
 
 fn xml(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
@@ -360,7 +363,7 @@ fn w_table(t: &Table, number: usize) -> String {
 
 const W_NS: &str = "xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"";
 
-/// A picture in its own paragraph, 6 inches wide, with the alternative text Word and screen readers show.
+/// A picture in its own paragraph, 6 inches wide, with the alternative text word processors and screen readers show.
 fn w_picture(rel: &str, id: usize, alt: &str, aspect: f64) -> String {
     let cx: i64 = 5_486_400; // 6 in
     let cy = (cx as f64 * aspect).round() as i64;
@@ -454,7 +457,7 @@ fn styles_xml() -> String {
     )
 }
 
-/// The results as a Word document.
+/// The results as a .docx document.
 pub fn docx(header: &Header, items: &[Item]) -> Result<Vec<u8>> {
     let (document, media) = document_xml(header, items);
     let image_rels: String = media.iter().enumerate().filter(|(_, m)| !m.is_empty()).map(|(i, _)| format!("<Relationship Id=\"rIdImg{}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"media/figure{}.png\"/>", i + 1, i + 1)).collect();

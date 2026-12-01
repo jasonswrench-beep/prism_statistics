@@ -13,6 +13,11 @@ export interface Example {
   try: string[];
   /** Also offered as a blank template (the variables and labels, no cases). */
   template?: boolean;
+  /** TEACH-01: the research question, the design and its limits, the teaching points, and where the data came from. */
+  question?: string;
+  design?: string;
+  teaching_points?: string[];
+  provenance?: { source: string; generator: string; licence: string; redistribution: string };
 }
 
 export function ExamplesDialog({ onClose, onOpen, onWorked }: { onClose: () => void; onOpen: (id: string, blank?: boolean) => void; onWorked: () => void }) {
@@ -50,11 +55,41 @@ export function ExamplesDialog({ onClose, onOpen, onWorked }: { onClose: () => v
               </span>
             </div>
             <p>{x.description}</p>
+            {x.question && (
+              <p>
+                <b>Question:</b> {x.question}
+              </p>
+            )}
             <ul>
               {x.try.map((t) => (
                 <li key={t}>{t}</li>
               ))}
             </ul>
+            {(x.design || x.teaching_points?.length || x.provenance) && (
+              <details className="exampleabout">
+                <summary>Design, teaching points and source</summary>
+                {x.design && (
+                  <p>
+                    <b>Design and its limits:</b> {x.design}
+                  </p>
+                )}
+                {!!x.teaching_points?.length && (
+                  <>
+                    <b>Teaching points</b>
+                    <ul>
+                      {x.teaching_points.map((t) => (
+                        <li key={t}>{t}</li>
+                      ))}
+                    </ul>
+                  </>
+                )}
+                {x.provenance && (
+                  <p className="fieldhint">
+                    {x.provenance.source} {x.provenance.generator} Licence: {x.provenance.licence} {x.provenance.redistribution}
+                  </p>
+                )}
+              </details>
+            )}
             <button type="button" className="btn primary" onClick={() => onOpen(x.id)}>
               Open {x.title}
             </button>

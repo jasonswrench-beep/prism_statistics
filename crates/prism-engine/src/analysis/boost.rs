@@ -83,6 +83,9 @@ pub struct Spec {
     pub fold_variable: Option<String>,
     #[serde(default = "seed")]
     pub seed: u64,
+    /// A training/test split: the model is fitted and cross-validated on the training cases and judged on the test cases.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holdout: Option<Holdout>,
 }
 
 pub const MISSING: usize = usize::MAX;
@@ -558,6 +561,17 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         }
         used.push(r);
     }
+    // The test cases leave `used` here, so everything below is the training cases' alone.
+    let test_used: Vec<usize> = match &spec.holdout {
+        Some(h) => {
+            let mask = h.test_mask(ds, &used)?;
+            let t: Vec<usize> = used.iter().zip(&mask).filter(|(_, m)| **m).map(|(r, _)| *r).collect();
+            used = used.iter().zip(&mask).filter(|(_, m)| !**m).map(|(r, _)| *r).collect();
+            t
+        }
+        None => Vec::new(),
+    };
+    let mut present_classes: Vec<usize> = Vec::new();
     // Two-category outcome: the classes present, coded 0 and 1.
     let mut ylev = ylevels.clone();
     let y: Vec<f64> = if bern {
@@ -568,6 +582,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
             return Err(Error::Invalid("Bernoulli boosting needs an outcome with exactly two categories.".into()));
         }
         ylev = present.iter().map(|&k| ylevels[k].clone()).collect();
+        present_classes = present.clone();
         used.iter().map(|&r| if ys[r].value().expect("checked") as usize == present[1] { 1.0 } else { 0.0 }).collect()
     } else {
         used.iter().map(|&r| ys[r].value().expect("checked")).collect()
@@ -714,5 +729,23 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         b.diagnostics.push(Diagnostic { id: "trees".into(), title: "Number of trees".into(), state: DiagnosticState::ReviewNeeded, message: "The cross-validated error was still falling at the last tree: use more trees (or a larger shrinkage).".into() });
     }
     b.diagnostics.push(common::size_diagnostic(n, format!("{n} cases")));
+    if let Some(h) = &spec.holdout {
+        // The test cases through the trees used.
+        let xt: Vec<Pred> = cols.iter().map(|(_, p, _)| match p {
+            Pred::Num(v) => Pred::Num(test_used.iter().map(|&r| v[r]).collect()),
+            Pred::Cat(v, nc) => Pred::Cat(test_used.iter().map(|&r| v[r]).collect(), *nc),
+        }).collect();
+        let ft: Vec<f64> = (0..test_used.len()).map(|i| model.init + spec.shrinkage * model.trees[..best].iter().map(|t| t.predict(&xt, i)).sum::<f64>()).collect();
+        let yt: Vec<f64> = test_used
+            .iter()
+            .map(|&r| {
+                let v = ys[r].value().expect("checked");
+                if bern { present_classes.iter().position(|&c| c == v as usize).map_or(-1.0, |k| k as f64) } else { v }
+            })
+            .collect();
+        let preds: Vec<f64> = if bern { ft.iter().map(|f| if *f > 0.0 { 1.0 } else { 0.0 }).collect() } else { ft };
+        common::holdout_report(&mut b, &yt, &preds, if bern { &ylev } else { &[] }, n, &h.words());
+        b.method_note = format!("{} The model was fitted and cross-validated on the training cases, with {}.", b.method_note, h.words());
+    }
     Ok(b)
 }

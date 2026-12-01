@@ -7,6 +7,7 @@ The **Record** screen keeps a record of the work done in a project, in order: wh
 Write in the record as you work:
 
 - **Research question**: before you start, what you want to find out.
+- **Prediction**: before you run an analysis, what you expect it to show and in which direction ("the active-learning group will score higher"), so you can compare it with what you find.
 - **Why this analysis**: for each result, why it fits your question and your data.
 - **Review of the checks**: what the result's checks say, and whether they matter here.
 - **Interpretation**: what the result means, in your own words.
@@ -14,7 +15,9 @@ Write in the record as you work:
 
 Choose the result an entry is about under **About**. Your entries can be edited or deleted; an edited one is marked *revised*. When you open an analysis from **Help me choose**, the questions it asked, your answers and the version of its rules are added to the record by PrismStatistics.
 
-**Hide each template paragraph until its interpretation has been written here** keeps a result's template paragraph hidden until you have written your own interpretation of that result. The numbers are always shown. An instructor can turn this on in a project before handing it out.
+**Hide each template paragraph until its interpretation has been written here** keeps a result's template paragraph hidden until you have written your own interpretation of that result. The numbers are always shown.
+
+**Interpretation practice set by an instructor.** Under **For instructors: interpretation practice**, an instructor types a passphrase and chooses **Set practice on, with this passphrase** before handing the project out. The paragraphs then stay hidden until each result is interpreted, and the student can't switch that off: only the same passphrase turns it off. The passphrase is kept as a salted fingerprint, not as written. It keeps practice on in PrismStatistics, but it isn't a security control: someone determined could edit the project file.
 
 Export the record with the buttons at the bottom of the screen, as .docx, HTML or PDF, with each result in place where it was made. Save the project and hand in the .pstat file, the exported record, or both, as your instructor asks.
 

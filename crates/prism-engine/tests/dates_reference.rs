@@ -70,12 +70,12 @@ fn summaries_formulas_filters_and_sorting_match_r() {
     assert_eq!(b.number("d.range"), want["range"].as_f64());
     assert!(b.tables[0].footnotes.iter().any(|f| f.contains("d in days")), "{:?}", b.tables[0].footnotes);
 
-    data_ops::compute(&mut ds, "diff", "d - date(\"2000-01-01\")", None, false).unwrap();
+    data_ops::compute(&mut ds, "diff", "d - date(\"2000-01-01\")", None, false, None).unwrap();
     assert_eq!(column(&ds, "diff"), nums(&want["diff"]));
     assert_eq!(ds.variable("diff").unwrap().date, None, "a difference is a number of days");
-    data_ops::compute(&mut ds, "after", "d >= \"2024-02-29\"", None, false).unwrap();
+    data_ops::compute(&mut ds, "after", "d >= \"2024-02-29\"", None, false, None).unwrap();
     assert_eq!(column(&ds, "after"), nums(&want["after"]));
-    assert!(data_ops::compute(&mut ds, "x", "d >= \"soon\"", None, false).unwrap_err().to_string().contains("2026-01-05"));
+    assert!(data_ops::compute(&mut ds, "x", "d >= \"soon\"", None, false, None).unwrap_err().to_string().contains("2026-01-05"));
 
     let settings = prism_engine::subset::DataSettings { filter: Some("d >= '2024-02-29'".into()), ..Default::default() };
     let parts = prism_engine::subset::parts(&ds, &settings).unwrap();

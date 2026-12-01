@@ -768,17 +768,17 @@ fn data_changes() {
     };
     // D1: user-missing codes are missing in a formula, as R's NA.
     let mut ds = preview();
-    let rep = data_ops::compute(&mut ds, "mix", "ifelse(pre > 50, (pre + post) / 2, log(post))", Some("A mixture"), false).unwrap();
+    let rep = data_ops::compute(&mut ds, "mix", "ifelse(pre > 50, (pre + post) / 2, log(post))", Some("A mixture"), false, None).unwrap();
     let v = numbers(&ds, "mix");
     close(v.iter().flatten().sum(), &r["dc.compute.sum"], 1e-12);
     close(rep.missing as f64, &r["dc.compute.na"], 0.0);
     assert_eq!(ds.variable("mix").unwrap().label, "A mixture");
-    assert!(data_ops::compute(&mut ds, "mix", "pre", None, false).is_err(), "won't replace without asking");
-    data_ops::compute(&mut ds, "mix", "pre * 2", None, true).unwrap();
-    let t = data_ops::compute(&mut ds, "older", "ifelse(score > 60, \"high\", \"low\")", None, false).unwrap();
+    assert!(data_ops::compute(&mut ds, "mix", "pre", None, false, None).is_err(), "won't replace without asking");
+    data_ops::compute(&mut ds, "mix", "pre * 2", None, true, None).unwrap();
+    let t = data_ops::compute(&mut ds, "older", "ifelse(score > 60, \"high\", \"low\")", None, false, None).unwrap();
     assert_eq!(t.valid + t.missing, ds.n_rows());
     assert!(matches!(ds.columns[ds.find("older").unwrap()], prism_engine::Column::Text(_)));
-    assert!(data_ops::compute(&mut ds, "bad", "nosuch + 1", None, false).unwrap_err().to_string().contains("nosuch"));
+    assert!(data_ops::compute(&mut ds, "bad", "nosuch + 1", None, false, None).unwrap_err().to_string().contains("nosuch"));
 
     // D3: scale scores.
     let mut sc = scale();
@@ -853,7 +853,7 @@ fn select_weight_and_split_cases() {
     }
     // Weights must be whole numbers.
     let mut odd = preview();
-    prism_engine::data_ops::compute(&mut odd, "half", "hours / 2", None, false).unwrap();
+    prism_engine::data_ops::compute(&mut odd, "half", "hours / 2", None, false, None).unwrap();
     assert!(parts(&odd, &settings(None, None, Some("half"))).err().unwrap().to_string().contains("whole numbers"));
     assert!(parts(&ds, &settings(Some("nosuch > 1"), None, None)).is_err());
 }
@@ -1020,7 +1020,7 @@ fn ordinal_multinomial_and_count_regression() {
     close(f(&mn, "lr.1.chi2"), &r["mn.lr.hours"], 1e-6);
     assert!(paragraph(&mn).unwrap().contains("multinomial"));
     let mut cd = preview();
-    prism_engine::data_ops::compute(&mut cd, "cnt", "round(hours)", None, false).unwrap();
+    prism_engine::data_ops::compute(&mut cd, "cnt", "round(hours)", None, false, None).unwrap();
     let po = glm_more::count(&cd, &spec(serde_json::json!({ "dependent": "cnt", "covariates": ["pre"], "factors": [{ "name": "sex" }] }))).unwrap();
     close(f(&po, "n"), &r["ct.n"], 0.0);
     close(f(&po, "term.1.b"), &r["ct.p.pre"], 1e-9);

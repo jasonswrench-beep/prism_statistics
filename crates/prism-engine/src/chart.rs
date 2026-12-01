@@ -1,6 +1,6 @@
 //! Charts as SVG, drawn the way APA figures are: white ground, black axes and text, no grid lines or chartjunk, axis
 //! titles from the variable labels, tick values at round numbers, and greys rather than colors so a chart prints. The
-//! same SVG is shown in the window, embedded in HTML, and (with its text turned into outlines) placed in Word and PDF.
+//! same SVG is shown in the window, embedded in HTML, and (with its text turned into outlines) placed in .docx and PDF exports.
 //!
 //! Text is set in Arial at 13 px (Helvetica and other sans serifs as fallbacks), per APA's advice for figures. Every
 //! value written into the SVG is escaped.
@@ -11,8 +11,8 @@ use crate::dates::{self, DateKind};
 
 pub const WIDTH: f64 = 640.0;
 pub const HEIGHT: f64 = 420.0;
-const LEFT: f64 = 78.0;
-const RIGHT: f64 = 24.0;
+pub const LEFT: f64 = 78.0;
+pub const RIGHT: f64 = 24.0;
 const TOP: f64 = 20.0;
 const BOTTOM: f64 = 64.0;
 const FONT: &str = "Arial, Helvetica, 'Liberation Sans', sans-serif";
@@ -146,6 +146,11 @@ fn axes(out: &mut String, x: Option<(&[f64], Scale)>, y: (&[f64], Scale), xlabel
     let (yt, ys) = y;
     let base = HEIGHT - BOTTOM;
     let ystep = if yt.len() > 1 { yt[1] - yt[0] } else { 1.0 };
+    // The scales, for annotations added later (chart_look).
+    let _ = write!(out, "<!--scale:y {} {} {} {}-->", ys.d0, ys.d1, ys.p0, ys.p1);
+    if let Some((_, xs)) = x {
+        let _ = write!(out, "<!--scale:x {} {} {} {}-->", xs.d0, xs.d1, xs.p0, xs.p1);
+    }
     let _ = write!(out, "<g stroke=\"#000\" stroke-width=\"1\" fill=\"none\"><line x1=\"{LEFT}\" y1=\"{TOP}\" x2=\"{LEFT}\" y2=\"{base}\"/><line x1=\"{LEFT}\" y1=\"{base}\" x2=\"{}\" y2=\"{base}\"/>", WIDTH - RIGHT);
     for v in yt {
         let p = ys.at(*v);
@@ -243,7 +248,7 @@ pub fn boxplot(boxes: &[BoxDraw], xlabel: &str, ylabel: &str, alt: &str, kind: O
         let (yq1, yq3, ymd, ylo, yhi) = (ys.at(b.q1), ys.at(b.q3), ys.at(b.median), ys.at(b.lower_whisker), ys.at(b.upper_whisker));
         let _ = write!(out, "<line x1=\"{c:.2}\" y1=\"{ylo:.2}\" x2=\"{c:.2}\" y2=\"{yq1:.2}\"/><line x1=\"{c:.2}\" y1=\"{yq3:.2}\" x2=\"{c:.2}\" y2=\"{yhi:.2}\"/>");
         let _ = write!(out, "<line x1=\"{:.2}\" y1=\"{ylo:.2}\" x2=\"{:.2}\" y2=\"{ylo:.2}\"/><line x1=\"{:.2}\" y1=\"{yhi:.2}\" x2=\"{:.2}\" y2=\"{yhi:.2}\"/>", c - half / 2.0, c + half / 2.0, c - half / 2.0, c + half / 2.0);
-        let _ = write!(out, "<rect x=\"{:.2}\" y=\"{yq3:.2}\" width=\"{:.2}\" height=\"{:.2}\" fill=\"{FILL}\"/>", c - half, 2.0 * half, (yq1 - yq3).max(0.5));
+        let _ = write!(out, "<rect x=\"{:.2}\" y=\"{yq3:.2}\" width=\"{:.2}\" height=\"{:.2}\" fill=\"{FILL}\" data-k=\"{i}\"/>", c - half, 2.0 * half, (yq1 - yq3).max(0.5));
         let _ = write!(out, "<line x1=\"{:.2}\" y1=\"{ymd:.2}\" x2=\"{:.2}\" y2=\"{ymd:.2}\" stroke-width=\"2.5\"/>", c - half, c + half);
         let mut drawn = Drawn::default();
         for o in &b.outliers {
@@ -276,7 +281,7 @@ pub fn bars(cats: &[(String, f64)], errors: Option<&[(f64, f64)]>, xlabel: &str,
     for (i, (_, v)) in cats.iter().enumerate() {
         let c = LEFT + slot * (i as f64 + 0.5);
         let (y0, y1) = (ys.at(v.max(0.0)), ys.at(v.min(0.0)));
-        let _ = write!(out, "<rect x=\"{:.2}\" y=\"{y0:.2}\" width=\"{:.2}\" height=\"{:.2}\"/>", c - half, 2.0 * half, (y1 - y0).max(0.0));
+        let _ = write!(out, "<rect x=\"{:.2}\" y=\"{y0:.2}\" width=\"{:.2}\" height=\"{:.2}\" data-k=\"{i}\"/>", c - half, 2.0 * half, (y1 - y0).max(0.0));
     }
     out.push_str("</g><g stroke=\"#000\" stroke-width=\"1.25\">");
     if let Some(errs) = errors {
@@ -906,6 +911,7 @@ pub fn strip(groups: &[(String, Vec<f64>)], xlabel: &str, ylabel: &str, alt: &st
     out.push_str("<g fill=\"#FFFFFF\" stroke=\"#000\" stroke-width=\"1\">");
     for (i, (_, v)) in groups.iter().enumerate() {
         let c = LEFT + slot * (i as f64 + 0.5);
+        let _ = write!(out, "<g data-k=\"{i}\">");
         // Points within 2 pixels of height share a row and are set 6 pixels apart, alternating either side.
         let mut rows: std::collections::HashMap<i64, usize> = std::collections::HashMap::new();
         let mut drawn = Drawn::default();
@@ -919,6 +925,7 @@ pub fn strip(groups: &[(String, Vec<f64>)], xlabel: &str, ylabel: &str, alt: &st
                 let _ = write!(out, "<circle cx=\"{px:.2}\" cy=\"{py:.2}\" r=\"3\"/>");
             }
         }
+        out.push_str("</g>");
     }
     out.push_str("</g><g stroke=\"#000\" stroke-width=\"1\">");
     for i in 0..groups.len() {
