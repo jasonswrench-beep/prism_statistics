@@ -857,6 +857,10 @@ impl Session {
             "open_project" => {
                 let a: PathArgs = parse(args)?;
                 let (p, opened) = project::load_any(&local_path(&a.path)?).map_err(|e| e.to_string())?;
+                // A newer project format is refused, as PSTAT-1 says (rule P2), naming the version that saved it.
+                if opened.newer_format {
+                    return Err(project::newer_message(Some(&opened.saved_by)));
+                }
                 self.project = Some(p);
                 self.path = Some(PathBuf::from(a.path));
                 self.dirty = false;
@@ -4128,7 +4132,7 @@ Boston,9
     }
 
     #[test]
-    fn a_project_from_a_newer_format_opens_read_only_and_says_what_it_holds() {
+    fn a_project_from_a_newer_format_is_refused_and_one_from_an_older_version_opens() {
         let dir = std::env::temp_dir().join(format!("prism-newer-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let mut s = Session::new();
@@ -4143,24 +4147,16 @@ Boston,9
             v["dataset"]["variables"][0]["provenance"] = json!("survey wave 2");
         }))
         .unwrap();
-        // The strict reader still refuses it; opening it in the program reads it, read-only.
+        // Both the reader and the program refuse it (PSTAT-1, rule P2) with a plain message naming the version that
+        // saved it; the data already open stay open, and the file is left as it was.
         assert!(project::from_bytes(&std::fs::read(&newer).unwrap()).unwrap_err().to_string().contains("newer project format"));
         let mut t = Session::new();
-        let r = t.handle("open_project", json!({ "path": newer })).unwrap();
-        assert_eq!(r["state"]["read_only"], "9.1.0");
-        let m = &r["migration"];
-        assert_eq!((m["read_only"].as_bool(), m["saved_by"].as_str()), (Some(true), Some("9.1.0")));
-        let unknown: Vec<&str> = m["unknown"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
-        assert!(unknown.contains(&"colour_scheme") && unknown.contains(&"dataset.variables[].provenance"), "{unknown:?}");
-        assert_eq!(r["results"].as_array().unwrap().len(), 1, "results are kept");
-        // Analyses and exports work; saving doesn't, and the file stays as it was.
-        t.handle("frequencies", json!({ "variables": ["g"] })).unwrap();
-        assert!(t.handle("save_project", json!({})).unwrap_err().contains("read-only"));
-        assert!(t.handle("save_project", json!({ "path": dir.join("copy.pstat") })).unwrap_err().contains("read-only"));
-        assert!(project::from_bytes(&std::fs::read(&newer).unwrap()).is_err());
-        // Opening other data ends read-only.
         t.handle("open_text", json!({ "name": "x.csv", "text": "a\n1\n" })).unwrap();
+        let e = t.handle("open_project", json!({ "path": newer })).unwrap_err();
+        assert_eq!(e, "This project was saved by PrismStatistics 9.1.0 in a newer project format than this copy of PrismStatistics reads. Update PrismStatistics to open it.");
+        assert_eq!(t.project().unwrap().dataset.variables[0].name, "a", "the data already open stay open");
         assert_eq!(t.state()["read_only"], Value::Null);
+        assert!(project::from_bytes(&std::fs::read(&newer).unwrap()).is_err());
         // An older version's project opens as usual, with a note about the backup; this version's, with none.
         let older = dir.join("older.pstat");
         std::fs::write(&older, rewritten(&p, |v| v["app_version"] = json!("0.1.0"))).unwrap();

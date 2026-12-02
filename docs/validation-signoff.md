@@ -40,3 +40,14 @@ The product owner signs a suite after reviewing its comparison in `docs/validati
 | `graphs_reference` | | | |
 | `custom_tables_reference` | | | |
 | `joint_display_reference` | | | |
+| `competing_reference` | | | |
+| `dta_extended_reference` | | | |
+| `firth_reference` | | | |
+| `glm_reference` | | | |
+| `glmm_reference` | | | |
+| `holdout_reference` | | | |
+| `iv_reference` | | | |
+| `merge_preview` | | | |
+| `mi_reference` | | | |
+| `propensity_reference` | | | |
+| `survey_fpc_reference` | | | |

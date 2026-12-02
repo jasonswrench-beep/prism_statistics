@@ -23,7 +23,7 @@ A project saved by an older version opens as usual. A note says which version sa
 
 A project saved by a newer version in the same format also opens, with a note listing anything in it this version doesn't know, which saving here would leave out (the backup keeps the file as it was).
 
-A project saved in a **newer project format** opens **read-only** when this version can read it: the title bar says **Read-only**, and you can look, run analyses and export, but not save it, so nothing this version can't read is lost. Update PrismStatistics to change it.
+A project saved in a **newer project format** doesn't open: the message names the version that saved it. Update PrismStatistics to open it.
 
 ## Backups
 

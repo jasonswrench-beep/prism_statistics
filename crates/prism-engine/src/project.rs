@@ -459,7 +459,7 @@ pub fn from_bytes_any(bytes: &[u8]) -> Result<(Project, Opened)> {
 
 /// The refusal for a file in a newer format. PrismStatistics writes its bare version ("0.2.0"); another program writes
 /// its name first ("OpenAssess 0.1.0"), so the name is added only when the version starts with a digit.
-fn newer_message(app_version: Option<&str>) -> String {
+pub fn newer_message(app_version: Option<&str>) -> String {
     let by = match app_version.map(str::trim).filter(|v| !v.is_empty()) {
         Some(v) if v.starts_with(|c: char| c.is_ascii_digit()) => format!("PrismStatistics {v}"),
         Some(v) => v.to_string(),

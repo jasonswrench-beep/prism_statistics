@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+## 1.0.0
+
+The first full release, signed and numbered 1.0.0. Since 0.3.0: multiple imputation pooled across more analyses, analysis plans, testing families and sensitivity analyses, generalized linear models, propensity scores, competing risks, Firth regression, instrumental variables, holdout test sets, linked charts, Run R Code and extensions, a teaching update channel and signed advisories, with the security fixes below.
+
+### Security
+
+- Run again on a result made by R code shows the code and asks before running it, since a project someone sent could hold R code under any title. The AI assistant can't run R code again at all, and its Run again tool is no longer marked read-only.
+- A frozen report's chart pictures are cleaned when a project is opened, as the other results' are.
+- **Convert Files:** converting a file to its own format in its own folder could replace the original when the new name differed only in capitals (DATA.SAV to DATA.sav, one file on Windows) and *Replace files that already exist* was ticked. The original is now recognised however its name is written, and never replaced.
+- **R script export:** a chart is written from the settings stored with its result, and those settings now pass the same check as an analysis's own; a chart whose stored settings hold anything else is left out with a comment. Nothing could get out before (every value was quoted); this is a second line of defence.
+- The cookie library is updated (0.18.3) for a published advisory.
+
 ### Statistics
 
 - **Analysis with Multiple Imputation** (Analyze › Missing Values) pools more than linear regression: means, the independent-samples t test, one-way ANOVA (each group's mean, and the test of all groups by the D1 statistic with Reiter's degrees of freedom) and binary logistic regression with odds ratios. Imputation is by chained equations with predictive mean matching by default (mice's "pmm"), so 0/1 outcomes and group codes stay valid; Bayesian linear-regression draws are an option. Every pooled number matches mice::pool and mice::D1 on the same completed datasets.
@@ -31,14 +43,6 @@
 ### Wording
 
 - Menus, help and documents name file formats, not the programs that make them: **File › Export › Document (.docx)** and **Export as .docx**; **shared spreadsheet links** for online sheets; the help's note on encrypted storage names no products. The interface, help and document tests now refuse those names. Scripts that open a sheet link with the old command name still run.
-
-### Security
-
-- Run again on a result made by R code shows the code and asks before running it, since a project someone sent could hold R code under any title. The AI assistant can't run R code again at all, and its Run again tool is no longer marked read-only.
-- A frozen report's chart pictures are cleaned when a project is opened, as the other results' are.
-- **Convert Files:** converting a file to its own format in its own folder could replace the original when the new name differed only in capitals (DATA.SAV to DATA.sav, one file on Windows) and *Replace files that already exist* was ticked. The original is now recognised however its name is written, and never replaced.
-- **R script export:** a chart is written from the settings stored with its result, and those settings now pass the same check as an analysis's own; a chart whose stored settings hold anything else is left out with a comment. Nothing could get out before (every value was quoted); this is a second line of defence.
-- The cookie library is updated (0.18.3) for a published advisory.
 
 ### Charts
 
@@ -94,7 +98,7 @@
 
 ### Projects and storage
 
-- **A project from a newer project format opens read-only** when this version can read it, instead of being refused: you can look, run analyses and export, and the title bar says Read-only; saving is refused, so nothing it holds is lost.
+- **A project from a newer project format is refused** with a plain message that names the version that saved it and says to update PrismStatistics, as the .pstat specification requires (rule P2).
 - **Opening a project from another version** shows what that means: which version saved it, which results are out of date here (every result is kept), anything in the file this version doesn't know and saving would leave out, and that the first save keeps the file as it was as the backup.
 - **Temporary files a stopped save left** beside a project (name.pstat.….saving) are removed when the project is next opened or saved, once they are an hour old. **Tools › Settings › Storage** lists recovery copies and those files with their sizes and clears them, and shows the project's backup without touching it.
 

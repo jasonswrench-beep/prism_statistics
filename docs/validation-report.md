@@ -1,9 +1,9 @@
 # Validation report
 
-Generated 2026-11-28 by `python tools/validate.py` at commit `d5b5443` (engine 0.3.0).
+Generated 2026-12-01 by `python tools/validate.py` at commit `1356457` (engine 1.0.0).
 R 4.6.1.
 
-**191 of 191 reference tests passed**.
+**207 of 207 reference tests passed**.
 
 Each suite compares the engine with values computed independently: R scripts in `crates/prism-engine/tests/reference` (re-run them with `--regenerate`), and for SEM the product owner's reference packages. Tolerances are written in each test file: exact (to about 1e-8) where the reference is deterministic, and within the spread of repeated reference runs where it depends on random draws. The core methods shared with PrismQDA (t tests, ANOVA, correlation, regression, nonparametric tests and more) are validated against R in the `prismqda-stats` crate's own suite (published from openstage-core, pinned by tag), and the engine's unit tests (`cargo test -p prism-engine --lib`) cover each analysis module.
 
@@ -14,23 +14,32 @@ Each suite compares the engine with values computed independently: R scripts in 
 | `bmeta_reference` | `make_bmeta_reference.R` | bayesmeta 3.5, metafor 5.2.1 | 2/2 |
 | `boost_reference` | `make_boost_reference.R` | gbm 2.3.1 | 3/3 |
 | `c3_reference` | `make_reference.R` | — | 7/7 |
+| `competing_reference` | `make_competing_reference.R` | jsonlite 2.0.0, survival 3.8.6 | 1/1 |
 | `convert_edges` | — | — | 1/1 |
 | `convert_reference` | `make_convert_reference.R` | haven 2.5.5, readxl 1.6.0 | 2/2 |
-| `custom_tables_reference` | `make_custom_tables_reference.R` | — | 3/3 |
+| `custom_tables_reference` | `make_custom_tables_reference.R` | — | 4/4 |
 | `dates_reference` | `make_dates.R` | haven 2.5.5, hms 1.1.4, tools 4.6.1 | 6/6 |
 | `descriptives_reference` | `make_descriptives_reference.R` | — | 4/4 |
 | `doe_reference` | `make_doe_reference.R` | AlgDesign 1.2.1.2, BsMD 2023.920, FrF2 2.3.5, rcdd 1.6.1, rsm 2.10.6 | 10/10 |
+| `dta_extended_reference` | `make_dta_extended.R` | haven 2.5.5, jsonlite 2.0.0 | 1/1 |
+| `firth_reference` | `make_firth_reference.R` | jsonlite 2.0.0 | 1/1 |
 | `forest_reference` | `make_forest_reference.R` | randomForest 4.7.1.2 | 3/3 |
 | `gee_reference` | `make_gee_reference.R` | MASS 7.3.65, geepack 1.3.13 | 4/4 |
+| `glm_reference` | `make_glm_reference.R` | jsonlite 2.0.0 | 2/2 |
+| `glmm_reference` | `make_glmm_reference.R` | jsonlite 2.0.0, lme4 2.1.0 | 1/1 |
 | `graphs_reference` | `make_graphs_reference.R` | — | 4/4 |
 | `health` | — | — | 3/3 |
+| `holdout_reference` | `make_holdout_reference.R` | gbm 2.3.1, glmnet 5.2, jsonlite 2.0.0, randomForest 4.7.1.2, rpart 4.1.27 | 1/1 |
 | `irt_fit_reference` | `make_irt_fit_reference.R` | mirt 1.48, psych 2.6.9 | 2/2 |
 | `item_analysis_reference` | `make_item_analysis_reference.R` | psych 2.6.9 | 4/4 |
+| `iv_reference` | `make_iv_reference.R` | jsonlite 2.0.0 | 1/1 |
 | `jasp_import` | — | — | 3/3 |
 | `joint_display_reference` | `make_joint_display_reference.R` | — | 2/2 |
 | `latent_reference` | `make_latent_reference.R` | mirt 1.48, poLCA 1.6.0.2 | 3/3 |
 | `lpa_reference` | `make_lpa_reference.R` | mclust 6.1.3 | 2/2 |
+| `merge_preview` | — | — | 2/2 |
 | `meta_reference` | `make_meta_reference.R` | metafor 5.2.1 | 7/7 |
+| `mi_reference` | `make_mi_reference.R` | jsonlite 2.0.0, mice 3.19.0 | 1/1 |
 | `more_reference` | `make_more_reference.R` | BayesFactor 0.9.12.4.8, DescTools 0.99.60, GPArotation 2026.8.2, MASS 7.3.65, WRS2 1.1.7, afex 1.5.1, car 3.1.5, coin 1.4.6, emmeans 2.0.4, interactions 1.3.0, irr 0.85, lavaan 0.7.3, lme4 2.1.0, lmerTest 3.2.1, lmtest 0.9.40, mice 3.19.0, naniar 1.1.0, nnet 7.3.20, norm 1.0.11.1, pROC 1.19.1, psych 2.6.9, sandwich 3.1.3, survey 4.5, survival 3.8.6 | 38/38 |
 | `owner_sem_reference` | `make_owner_sem_reference.do`, `make_owner_sem_reference.ps1` | — | 6/6 |
 | `panel_reference` | `make_panel_reference.R` | plm 2.6.7 | 4/4 |
@@ -38,11 +47,13 @@ Each suite compares the engine with values computed independently: R scripts in 
 | `pls_reference` | `make_pls_reference.R` | seminr 2.6.0 | 4/4 |
 | `predict_reference` | `make_predict_reference.R` | MASS 7.3.65, glmnet 5.2, pROC 1.19.1 | 3/3 |
 | `preview_reference` | `make_preview_reference.R` | — | 8/8 |
+| `propensity_reference` | `make_propensity_reference.R` | jsonlite 2.0.0, sandwich 3.1.3 | 1/1 |
 | `reshape_reference` | `make_reshape_reference.R` | — | 4/4 |
-| `sem_reference` | `make_sem_reference.R` | lavaan 0.7.3, semTools 0.5.10 | 16/16 |
+| `sem_reference` | `make_sem_reference.R` | lavaan 0.7.3, semTools 0.5.10 | 18/18 |
 | `sem_text_lavaan` | — | — | 1/1 |
 | `spc_reference` | `make_spc_reference.R` | qcc 2.7 | 5/5 |
 | `statfile_reference` | `make_statfiles.R` | haven 2.5.5 | 5/5 |
+| `survey_fpc_reference` | `make_survey_fpc_reference.R` | jsonlite 2.0.0, survey 4.5 | 1/1 |
 | `training_reference` | `make_training_reference.R` | — | 4/4 |
 | `transform_reference` | `make_transform_reference.R` | — | 4/4 |
 | `tree_reference` | `make_tree_reference.R` | MASS 7.3.65, rpart 4.1.27 | 4/4 |
@@ -75,6 +86,12 @@ The shared item-analysis test set (C3, openstage-core `testsets/item-analysis`, 
 - ✓ `the_two_correlations_are_labelled_as_the_set_asks`
 - ✓ `every_case_matches_the_shared_test_set`
 
+### competing_reference
+
+Competing risks against R's survival package (reference/make_competing_reference.R): the Aalen-Johansen cumulative incidence by group (survfit with a multi-state status) and Fine-Gray regression (finegray, then coxph with the robust variance clustered by case).
+
+- ✓ `cumulative_incidence_and_fine_gray_match_survival`
+
 ### convert_edges
 
 File › Convert Files with awkward data: no cases, no variables, empty columns, names a format can't take, text at and past a format's limits, extreme numbers and dates at the edges of what each format counts. Each dataset is written to every format PrismStatistics writes and read back by PrismStatistics. With `PRISM_EDGE_OUT=<folder>` the .dta and .xlsx files are also left there for reference/check_convert_edges.R to read in R.
@@ -95,6 +112,7 @@ Custom Tables against R (reference/custom_tables_reference.json, made by make_cu
 - ✓ `plain_refusals`
 - ✓ `counts_and_percentages_match_r`
 - ✓ `summaries_of_numeric_variables_match_r`
+- ✓ `three_levels_of_nesting_and_layers_match_r`
 
 ### dates_reference
 
@@ -104,8 +122,8 @@ Date variables from .sav, .dta and .sas7bdat files, against R's own values and h
 - ✓ `every_format_gives_rs_dates`
 - ✓ `changing_and_combining_dates`
 - ✓ `opening_a_file_measures_only_identifiers_as_nominal`
-- ✓ `summaries_formulas_filters_and_sorting_match_r`
 - ✓ `exports_keep_dates`
+- ✓ `summaries_formulas_filters_and_sorting_match_r`
 
 ### descriptives_reference
 
@@ -126,10 +144,22 @@ Designed experiments against R (reference/doe_reference.json, made by make_doe_r
 - ✓ `full_factorial_and_response_surface_designs`
 - ✓ `mixture_models`
 - ✓ `i_optimal_designs`
-- ✓ `mixture_designs`
 - ✓ `response_surface`
+- ✓ `mixture_designs`
 - ✓ `plackett_burman_designs`
 - ✓ `d_optimal_designs`
+
+### dta_extended_reference
+
+A .dta file with extended missing values (.a to .z) against R's haven (reference/make_dta_extended.R): every cell haven reads as missing, plain or extended, arrives empty; the other values are the same; the opening message counts the cells that held an extended code; and a value label on an extended code is left out, the others kept.
+
+- ✓ `extended_missing_values_match_haven`
+
+### firth_reference
+
+Firth's penalized logistic regression against a direct maximization of the penalized likelihood in base R (reference/make_firth_reference.R): estimates, standard errors, penalized likelihood-ratio tests, profile intervals and the model test, on ordinary data and on completely separated data.
+
+- ✓ `firth_matches_the_penalized_likelihood_maximized_in_r`
 
 ### forest_reference
 
@@ -148,6 +178,19 @@ Generalized estimating equations against geepack (reference/gee_reference.json, 
 - ✓ `gaussian_outcome_with_waves_and_a_factor`
 - ✓ `binary_outcome_every_working_correlation`
 
+### glm_reference
+
+Generalized linear models with a family and a link, checked against R's glm (reference/make_glm_reference.R).
+
+- ✓ `an_outcome_outside_the_family_is_refused`
+- ✓ `families_and_links_match_glm`
+
+### glmm_reference
+
+Generalized linear mixed models with a random intercept, checked against R's lme4::glmer (reference/make_glmm_reference.R): the Laplace approximation and adaptive Gauss-Hermite quadrature, logistic and Poisson (with an offset).
+
+- ✓ `random_intercept_models_match_glmer`
+
 ### graphs_reference
 
 The Chart Builder's computed charts against R (reference/graphs_reference.json, made by make_graphs_reference.R): density curves as R's density() with its defaults, and correlation heatmaps as cor() with pairwise-complete cases. Also: the chart a set of variables suggests, error bars, titles, and the tables behind the new kinds.
@@ -165,6 +208,12 @@ Data health and paste preview: every finding on a dataset built to have each pro
 - ✓ `fixes_preview_then_apply`
 - ✓ `every_finding_is_reported`
 
+### holdout_reference
+
+Training/test splits for the predictive models against R (reference/make_holdout_reference.R): each model fitted on the training cases and scored on the test cases, in settings where both programs are deterministic: a regression and a classification tree (rpart), a random forest using every predictor and case (randomForest), boosting with a bag fraction of 1 (gbm), and the lasso with the folds given (cv.glmnet).
+
+- ✓ `every_predictive_model_scores_its_test_cases_as_r_does`
+
 ### irt_fit_reference
 
 Item response model fit against R's mirt (reference/irt_fit_reference.json, made by make_irt_fit_reference.R): M2 (M2* for ordered items) with RMSEA and its 90% interval, SRMSR, TLI and CFI, and each item's S-X² with its df, RMSEA and p value, for the Rasch and 2PL models on LSAT7 and the graded response model on Science and on bfi3.  PrismStatistics's estimates agree with mirt's to about 1e-6 (latent_reference.rs), so the fit statistics, which are computed from them, are compared at 1e-4 relative; the ends of mirt's RMSEA interval come from R's uniroot, whose default tolerance is about 1e-4, so they are compared at 1e-3.
@@ -178,8 +227,14 @@ Test scoring and item analysis from letter answers against R (reference/item_ana
 
 - ✓ `small_classes_are_flagged_and_not_split`
 - ✓ `keys_adjustments_and_answer_forms`
-- ✓ `single_answer_questions_match_psych`
 - ✓ `letters_scored_against_the_key_match_r`
+- ✓ `single_answer_questions_match_psych`
+
+### iv_reference
+
+Instrumental variables regression against two-stage least squares computed in base R as ivreg computes it (reference/make_iv_reference.R): coefficients, standard errors, the residual SE, the first-stage F tests of the instruments, the Wu-Hausman test and the Sargan test, for an over-identified and an exactly identified model.
+
+- ✓ `two_stage_least_squares_matches_r`
 
 ### jasp_import
 
@@ -211,6 +266,13 @@ Latent profile analysis against mclust (reference/lpa_reference.json, made by ma
 - ✓ `iris_every_structure`
 - ✓ `faithful_and_one_indicator`
 
+### merge_preview
+
+The merge preview (INT-01 to INT-03) says what Add Variables would do before it does it, and agrees with the merge.
+
+- ✓ `repeats_in_both_files_are_named_before_the_merge_refuses`
+- ✓ `matched_unmatched_and_repeated_ids_before_the_join`
+
 ### meta_reference
 
 Meta-analysis against metafor (reference/meta_reference.json, made by make_meta_reference.R): effect sizes and variances, every τ² estimator, the Knapp-Hartung adjustment, meta-regression, heterogeneity and its Q-profile intervals, prediction intervals, Egger's test, trim and fill and leave-one-out.
@@ -222,6 +284,12 @@ Meta-analysis against metafor (reference/meta_reference.json, made by make_meta_
 - ✓ `meta_regression`
 - ✓ `every_tau2_estimator`
 - ✓ `three_level_models`
+
+### mi_reference
+
+Analyses with multiple imputation, checked against R's mice on the same completed datasets.  The imputations are PrismStatistics's own (R's generator gives other draws), so each case's completed datasets are written out as mice::complete(action = "long", include = TRUE) lays them out (reference/mi_<case>.csv), and make_mi_reference.R reads them with mice::as.mids, fits each analysis with lm or glm, and pools with mice::pool and mice::D1. The test checks the files are still what the engine makes, then compares every pooled number.  After a change to the imputation: `PRISM_REWRITE=1 cargo test -p prism-engine --test mi_reference`, then `Rscript make_mi_reference.R` in tests/reference, then the test again.
+
+- ✓ `pooled_results_match_mice_on_the_same_completed_datasets`
 
 ### more_reference
 
@@ -244,8 +312,8 @@ The analyses added after the preview, against R (reference/more_reference.json, 
 - ✓ `logistic_blocks_and_roc`
 - ✓ `logistic_regression`
 - ✓ `mcnemar_test`
-- ✓ `linear_mixed_models`
 - ✓ `factor_analysis`
+- ✓ `linear_mixed_models`
 - ✓ `noncentral_f_against_r`
 - ✓ `bootstrap_intervals`
 - ✓ `one_sided_tests`
@@ -317,12 +385,18 @@ The preview analyses against R (reference/preview_reference.json, made by make_p
 
 - ✓ `failures_say_why_and_never_interpret`
 - ✓ `crosstabs_and_chi_square`
-- ✓ `linear_regression`
 - ✓ `correlations`
+- ✓ `linear_regression`
 - ✓ `one_sample_t`
 - ✓ `rank_tests`
 - ✓ `paired_t`
 - ✓ `one_way_anova_with_post_hoc`
+
+### propensity_reference
+
+Propensity scores against base R with the sandwich package (reference/make_propensity_reference.R): weighting for the ATE and the ATT, and 1:1 nearest-neighbor matching with and without a caliper; balance before and after, effective sample sizes, and the effect with its robust or pair-clustered standard error.
+
+- ✓ `weighting_and_matching_match_r`
 
 ### reshape_reference
 
@@ -346,13 +420,15 @@ Structural equation models against lavaan (reference/sem_reference.json, made by
 - ✓ `measurement_invariance_with_a_covariate`
 - ✓ `model_errors_are_plain`
 - ✓ `fiml_corrected_robust_indices`
+- ✓ `ordinal_indicators_by_wlsmv`
 - ✓ `multigroup_models`
 - ✓ `path_analysis_with_fixed_x`
 - ✓ `path_diagram_figure`
 - ✓ `reliability_and_validity`
-- ✓ `ordinal_indicators_by_wlsmv`
 - ✓ `robust_maximum_likelihood`
 - ✓ `two_level_models`
+- ✓ `bootstrap_intervals`
+- ✓ `measurement_invariance_with_missing_data`
 
 ### sem_text_lavaan
 
@@ -376,9 +452,15 @@ Imports of .sav, .dta and .sas7bdat files against R's haven package (reference/s
 
 - ✓ `damaged_files_are_refused_plainly`
 - ✓ `sas_catalog_labels_attach_by_format_name`
-- ✓ `dta_matches_haven`
 - ✓ `sas7bdat_matches_haven`
+- ✓ `dta_matches_haven`
 - ✓ `sav_matches_haven_and_keeps_missing_settings`
+
+### survey_fpc_reference
+
+Survey designs sampled without replacement at the first stage (finite population correction), checked against R's survey package (reference/make_survey_fpc_reference.R).
+
+- ✓ `a_finite_population_correction_matches_svydesign`
 
 ### training_reference
 
