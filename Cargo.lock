@@ -2336,7 +2336,7 @@ dependencies = [
 
 [[package]]
 name = "prism-ai"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "llama-cpp-2",
  "llama-cpp-sys-2",
@@ -2349,7 +2349,7 @@ dependencies = [
 
 [[package]]
 name = "prism-api"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "base64 0.22.1",
  "openstage-a11y",
@@ -2365,7 +2365,7 @@ dependencies = [
 
 [[package]]
 name = "prism-cli"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "prism-api",
  "prism-engine",
@@ -2375,7 +2375,7 @@ dependencies = [
 
 [[package]]
 name = "prism-engine"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "ambers",
  "arrow-array",
@@ -2396,7 +2396,7 @@ dependencies = [
 
 [[package]]
 name = "prism-pdf"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "prism-engine",
  "resvg",

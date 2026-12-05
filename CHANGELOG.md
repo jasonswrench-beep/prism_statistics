@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 1.0.1
+
+A signed Mac version for Apple silicon Macs, alongside the Windows one.
+
+- **The Mac version** is signed with a Developer ID and notarized by Apple, so it opens without a warning. It needs macOS 11 or later.
+- On the Mac, the app does not update itself yet: Help › Check for Updates says so and points to the project's releases page, where new versions are published.
+- On the Mac, R is found in the usual places (the R.framework from CRAN, then Homebrew), as well as on the PATH.
+
 ## 1.0.0
 
 The first full release, signed and numbered 1.0.0. Since 0.3.0: multiple imputation pooled across more analyses, analysis plans, testing families and sensitivity analyses, generalized linear models, propensity scores, competing risks, Firth regression, instrumental variables, holdout test sets, linked charts, Run R Code and extensions, a teaching update channel and signed advisories, with the security fixes below.

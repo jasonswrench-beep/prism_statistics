@@ -99,16 +99,15 @@ they belong to (November 2026 list). Tick a box when it's done; add what you fou
 
 ## Item 9. A Mac build
 
-Deferred (2026-11-15): Mac builds come later, for every tool together. The two checks below wait for that round.
+1.0.1 (2026-12-05): `.github/workflows/mac.yml` builds a signed and notarized .dmg for Apple silicon Macs on GitHub's
+Mac runners when a release tag is pushed to the public repository, and attaches it to that tag's draft release. It
+never runs in the private repository, where Mac minutes are charged. The unsigned `macos.yml` is gone.
 
-- [x] **Decide whether to run the Mac build workflow.** Decided 2026-11-15: not yet; every tool gets a Mac build in one later round, and this workflow is the starting point then. `.github/workflows/macos.yml` builds and tests on GitHub's
-  macOS runners, for Apple silicon and Intel, and keeps an unsigned .dmg. It runs only when you start it (GitHub,
-  Actions, Mac build, Run workflow), because macOS minutes on a private repository count against your plan at a
-  higher rate. It has never run, so expect to fix a few things on its first runs (the llama.cpp build in particular).
-- [ ] **Try the .dmg on a Mac.** Open it, drag PrismStatistics to Applications, and open it with right-click, Open (it
-  is not signed). Check opening a .pstat file from Finder, the file dialogs, and VoiceOver on the menus and a dialog.
-- [ ] **Signing and notarization.** A Mac build that opens without warnings needs an Apple Developer ID ($99 a year)
-  and notarization. That is your decision; nothing is set up for it.
+- [x] **Decide whether to run the Mac build workflow.** Done in 1.0.1, signed, for Apple silicon only.
+- [ ] **Try the .dmg on a Mac.** Open it, drag PrismStatistics to Applications, and open it (it should open without a
+  warning). Check opening a .pstat file from Finder, the file dialogs, R found from the R.framework, Help › Check for
+  Updates (it should say the Mac version does not update itself), and VoiceOver on the menus and a dialog.
+- [x] **Signing and notarization.** Developer ID signing and Apple's notarization, from the four APPLE_* secrets.
 
 ## Core's second round (PSTAT-1 1.1, test set 1.1.0)
 

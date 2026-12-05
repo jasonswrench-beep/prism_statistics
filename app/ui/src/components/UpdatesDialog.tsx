@@ -13,6 +13,8 @@ interface UpdateState {
   set_up: boolean;
   host: string;
   rollback: boolean;
+  /** The Mac version, which does not update itself (its new versions are on the releases page). */
+  mac?: boolean;
 }
 
 interface UpdateFound {
@@ -151,7 +153,9 @@ export function UpdatesDialog({ onClose }: { onClose: () => void }) {
             This is PrismStatistics {state.version}.{' '}
             {state.set_up
               ? `A check asks ${state.host} whether a newer version has been published, sending only the program's version and the kind of computer. Nothing is downloaded or installed without your go-ahead.`
-              : 'This copy is not set up to check for updates. Download new versions from the project’s releases page.'}
+              : state.mac
+                ? 'The Mac version does not update itself yet. Download new versions from the project’s releases page.'
+                : 'This copy is not set up to check for updates. Download new versions from the project’s releases page.'}
           </p>
           {state.set_up && (
             <fieldset>

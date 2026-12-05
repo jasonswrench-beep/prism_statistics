@@ -882,8 +882,10 @@ mod tests {
         let text = std::fs::read_to_string(reference("loo_fixture.csv")).unwrap();
         let second = text.lines().nth(1).unwrap();
         let got: Vec<f64> = second.split(',').skip(1).map(|v| v.parse().unwrap()).collect();
+        // The same to 1e-9 relative: exp and ln may differ in the last bits on another platform's maths library (the
+        // fixture was written on Windows; an Apple silicon Mac differs near the 11th digit).
         for (i, li) in ll.iter().enumerate() {
-            assert_eq!(li[0], got[i], "case {}", i + 1);
+            assert!((li[0] - got[i]).abs() <= 1e-9 * got[i].abs().max(1.0), "case {}: {} against {}", i + 1, li[0], got[i]);
         }
     }
 

@@ -38,7 +38,8 @@ prism_table <- function(x, title = "") {
 cat("<<PRISM-R-VERSION>>", R.version.string, "\n")
 "#;
 
-/// Rscript: the one in PRISM_RSCRIPT, then the newest under the usual install folder (Windows), then on the PATH.
+/// Rscript: the one in PRISM_RSCRIPT, then the newest under the usual install folder (Windows), then the usual places on a
+/// Mac (a program started from the Finder gets a PATH without them), then on the PATH.
 pub fn find_rscript() -> Option<PathBuf> {
     if let Ok(p) = std::env::var("PRISM_RSCRIPT") {
         let p = PathBuf::from(p);
@@ -57,6 +58,15 @@ pub fn find_rscript() -> Option<PathBuf> {
                 if let Some(v) = versions.iter().rev().find(|p| num(p).is_some()).or(versions.last()) {
                     return Some(v.join("bin").join("Rscript.exe"));
                 }
+            }
+        }
+    }
+    if cfg!(target_os = "macos") {
+        // CRAN's installer, then Homebrew on Apple silicon and on Intel.
+        for p in ["/Library/Frameworks/R.framework/Resources/bin/Rscript", "/opt/homebrew/bin/Rscript", "/usr/local/bin/Rscript"] {
+            let p = PathBuf::from(p);
+            if p.is_file() {
+                return Some(p);
             }
         }
     }

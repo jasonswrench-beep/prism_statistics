@@ -12,6 +12,30 @@ use prism_engine::convert::{self, target};
 use prism_engine::import::read_file;
 use serde_json::Value;
 
+/// A workbook is a zip of XML parts. Its parts are compared, not the zip's bytes: the deflate library may compress the
+/// same parts differently on another processor (an Apple silicon Mac against Windows on x86), and R reads the parts.
+fn same(key: &str, kept: &[u8], written: &[u8]) -> bool {
+    if key != "xlsx" {
+        return kept == written;
+    }
+    fn parts(bytes: &[u8]) -> Option<Vec<(String, Vec<u8>)>> {
+        use std::io::Read;
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).ok()?;
+        let mut out = Vec::new();
+        for i in 0..zip.len() {
+            let mut f = zip.by_index(i).ok()?;
+            let mut data = Vec::new();
+            f.read_to_end(&mut data).ok()?;
+            out.push((f.name().ok()?.to_string(), data));
+        }
+        Some(out)
+    }
+    match (parts(kept), parts(written)) {
+        (Some(a), Some(b)) => a == b,
+        _ => false,
+    }
+}
+
 fn dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests").join("reference")
 }
@@ -29,7 +53,7 @@ fn the_written_files_are_the_ones_r_read() {
                 std::fs::write(&path, &written.bytes).unwrap();
             }
             let kept = std::fs::read(&path).unwrap_or_default();
-            assert!(kept == written.bytes, "{} is not what the writer writes now. Write it again (PRISM_REWRITE=1) and have R read it (make_convert_reference.R).", path.display());
+            assert!(same(key, &kept, &written.bytes), "{} is not what the writer writes now. Write it again (PRISM_REWRITE=1) and have R read it (make_convert_reference.R).", path.display());
         }
     }
 }
