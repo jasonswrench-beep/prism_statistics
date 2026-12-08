@@ -433,7 +433,12 @@ impl Session {
                 let a: PathArgs = parse(args)?;
                 let bytes = std::fs::read(local_path(&a.path)?).map_err(|e| format!("Could not read the file: {e}"))?;
                 let file_name = Path::new(&a.path).file_name().and_then(|n| n.to_str()).unwrap_or("data").to_string();
-                let mut opened = self.open_data_with(&file_name, &bytes, a.sheet.as_deref(), a.options.as_ref())?;
+                // Prism Codebook writes its dictionary beside a clean CSV file; with it, the variables come in as described.
+                let dictionary = match prism_engine::codebook::dictionary_path(Path::new(&a.path)) {
+                    Some(p) => Some((p.file_name().and_then(|n| n.to_str()).unwrap_or("the dictionary").to_string(), std::fs::read(&p).map_err(|e| format!("Could not read the dictionary beside the file: {e}"))?)),
+                    None => None,
+                };
+                let mut opened = self.open_data_full(&file_name, &bytes, a.sheet.as_deref(), a.options.as_ref(), dictionary.as_ref().map(|(n, b)| (n.as_str(), b.as_slice())))?;
                 // A .sas7bdat file keeps its value labels in a catalog beside it: the same name, or formats.sas7bcat.
                 if import::extension(&file_name).as_deref() == Some("sas7bdat") {
                     let path = Path::new(&a.path);
@@ -1692,9 +1697,15 @@ impl Session {
 
     /// Opens data, a text file read as `options` say (the import preview); the options are kept with the import.
     fn open_data_with(&mut self, file_name: &str, bytes: &[u8], sheet: Option<&str>, options: Option<&import::TextOptions>) -> Result<Value, String> {
+        self.open_data_full(file_name, bytes, sheet, options, None)
+    }
+
+    /// [`Self::open_data_with`], with Prism Codebook's dictionary when one is beside the file (its name and bytes).
+    fn open_data_full(&mut self, file_name: &str, bytes: &[u8], sheet: Option<&str>, options: Option<&import::TextOptions>, dictionary: Option<(&str, &[u8])>) -> Result<Value, String> {
         let options = options.filter(|o| !o.is_default());
         let is_workbook = matches!(import::extension(file_name).as_deref(), Some("xlsx") | Some("xlsm"));
-        if is_workbook && sheet.is_none() {
+        // A Prism Codebook workbook opens at its Data sheet; the others describe it.
+        if is_workbook && sheet.is_none() && !prism_engine::xlsx::is_codebook(bytes) {
             let sheets = prism_engine::xlsx::sheet_names(bytes).map_err(|e| e.to_string())?;
             let visible: Vec<&String> = sheets.iter().filter(|(_, v)| *v).map(|(n, _)| n).collect();
             if visible.len() > 1 {
@@ -1702,9 +1713,12 @@ impl Session {
             }
         }
         let stem = Path::new(file_name).file_stem().and_then(|s| s.to_str()).unwrap_or("Dataset").to_string();
-        let (ds, report) = import::read_bytes_with(file_name, &stem, bytes, sheet, options).map_err(|e| e.to_string())?;
+        let (ds, report) = import::read_bytes_dictionary(file_name, &stem, bytes, sheet, options, dictionary).map_err(|e| e.to_string())?;
         let mut p = Project::new(ds, Some(Source { file_name: file_name.to_string(), report: report.clone() }));
         let mut args = json!({ "file_name": file_name, "sheet": report.sheet });
+        if let Some((name, _)) = dictionary {
+            args["dictionary"] = json!(name);
+        }
         if let Some(o) = options {
             args["options"] = serde_json::to_value(o).map_err(|e| e.to_string())?;
         }

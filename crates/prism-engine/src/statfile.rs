@@ -157,6 +157,8 @@ pub fn read_sav(bytes: &[u8], name: &str) -> Result<(Dataset, ImportReport)> {
     let (batch, meta) = ambers::read_sav_from_reader(Cursor::new(bytes)).map_err(damaged)?;
     let mut notes = Notes::default();
     notes.other.extend(meta.warnings.iter().map(|w| format!("The file may be damaged: {w}")));
+    // PrismStatistics declares missing values on numbers only, so a text variable's missing codes stay ordinary text.
+    let mut text_missing: Vec<String> = Vec::new();
     let mut cols = Vec::new();
     for (i, field) in batch.schema().fields().iter().enumerate() {
         let a = batch.column(i);
@@ -215,7 +217,7 @@ pub fn read_sav(bytes: &[u8], name: &str) -> Result<(Dataset, ImportReport)> {
             match spec {
                 ambers::MissingSpec::Value(v) => c.missing_values.push(if let Data::Date(k, _) = &c.data { from_sav(*k, *v) } else { *v }),
                 ambers::MissingSpec::Range { lo, hi } => c.missing_ranges.push(if let Data::Date(k, _) = &c.data { (from_sav(*k, *lo), from_sav(*k, *hi)) } else { (*lo, *hi) }),
-                ambers::MissingSpec::StringValue(_) => {}
+                ambers::MissingSpec::StringValue(s) => text_missing.push(format!("{var} ({})", s.trim_end())),
             }
         }
         c.measure = match meta.variable_measures.get(&var) {
@@ -232,6 +234,9 @@ pub fn read_sav(bytes: &[u8], name: &str) -> Result<(Dataset, ImportReport)> {
         c.notes = attr("notes").unwrap_or_default();
         cols.push(c);
     }
+    if !text_missing.is_empty() {
+        notes.other.push(format!("Missing codes on text variables stay as ordinary text, since only numbers can be declared missing here: {}.", text_missing.join(", ")));
+    }
     assemble(name, cols, notes)
 }
 
@@ -239,19 +244,27 @@ pub fn read_sav(bytes: &[u8], name: &str) -> Result<(Dataset, ImportReport)> {
 
 pub fn read_dta(bytes: &[u8], name: &str) -> Result<(Dataset, ImportReport)> {
     // The reader's module paths carry the format's original name; these two lines are its only mention.
-    use dta::stata::dta::{dta_reader::DtaReader, long_string_ref::LongStringRef, long_string_table::LongStringTable, value::Value, variable_type::VariableType};
+    use dta::stata::dta::{characteristic::CharacteristicTarget, dta_reader::DtaReader, long_string_ref::LongStringRef, long_string_table::LongStringTable, value::Value, variable_type::VariableType};
     use dta::stata::{missing_value::MissingValue, stata_byte::StataByte as B, stata_double::StataDouble as D, stata_float::StataFloat as F, stata_int::StataInt as I, stata_long::StataLong as L};
 
     let damaged = unreadable("dta");
     let schema_reader = DtaReader::new().from_reader(Cursor::new(bytes)).read_header().map_err(damaged)?;
     let mut characteristics = schema_reader.read_schema().map_err(damaged)?;
-    characteristics.skip_to_end().map_err(damaged)?;
+    // Characteristics are kept for one purpose: Prism Codebook records in `prismcodebook_missing` which declared
+    // missing code each extended missing value stands for (`a=99|Prefer not to answer`), so the codes come back.
+    let mut codebook_missing: Vec<(String, Vec<(u8, f64)>)> = Vec::new();
+    while let Some(ch) = characteristics.read_characteristic().map_err(damaged)? {
+        if let (CharacteristicTarget::Variable(var), "prismcodebook_missing") = (ch.target(), ch.name()) {
+            codebook_missing.push((var.clone(), codebook_codes(ch.value())));
+        }
+    }
     let mut records = characteristics.into_record_reader().map_err(damaged)?;
     let schema = records.schema().clone();
     let vars = schema.variables();
 
     enum Cell {
-        Num(Option<f64>),
+        /// A number, or a missing value with its letter (`.a` is 1, `.` is 0).
+        Num(Option<f64>, u8),
         Text(Option<String>),
         Long(LongStringRef),
     }
@@ -276,7 +289,7 @@ pub fn read_dta(bytes: &[u8], name: &str) -> Result<(Dataset, ImportReport)> {
                 }
             };
             special += usize::from(missing.is_some_and(|m| m != MissingValue::System));
-            row.push(Cell::Num(present));
+            row.push(Cell::Num(present, missing.map_or(0, |m| m.code())));
         }
         rows.push(row);
     }
@@ -290,7 +303,9 @@ pub fn read_dta(bytes: &[u8], name: &str) -> Result<(Dataset, ImportReport)> {
         sets.push(set);
     }
 
-    let mut notes = Notes { special_missing: special, ..Notes::default() };
+    let mut notes = Notes::default();
+    let codes_of = |name: &str| codebook_missing.iter().find(|(n, _)| n == name).map_or(&[][..], |(_, c)| c.as_slice());
+    let mut restored = 0usize;
     let mut cols = Vec::new();
     for (j, v) in vars.iter().enumerate() {
         let text = matches!(v.variable_type(), VariableType::FixedString(_) | VariableType::LongString);
@@ -301,12 +316,18 @@ pub fn read_dta(bytes: &[u8], name: &str) -> Result<(Dataset, ImportReport)> {
                     .map(|r| match &r[j] {
                         Cell::Text(s) => s.clone(),
                         Cell::Long(rf) => table.get(rf).and_then(|l| l.data_str(encoding).map(|s| s.trim_end_matches('\0').to_string())),
-                        Cell::Num(_) => None,
+                        Cell::Num(..) => None,
                     })
                     .collect(),
             )
         } else {
-            let nums = rows.iter().map(|r| if let Cell::Num(x) = &r[j] { *x } else { None });
+            // Prism Codebook's declared codes come back as the numbers they were; they are declared missing below.
+            let codes = codes_of(v.name());
+            let nums = rows.iter().map(|r| match &r[j] {
+                Cell::Num(None, k) if *k > 0 => codes.iter().find(|(l, _)| l == k).map(|(_, x)| *x),
+                Cell::Num(x, _) => *x,
+                _ => None,
+            });
             if fmt.starts_with("td") || fmt.starts_with('d') {
                 notes.dates.push((v.name().to_string(), DateKind::Date));
                 Data::Date(DateKind::Date, nums.map(|x| x.map(|d| d.floor() - DAYS_1960_TO_1970)).collect())
@@ -324,6 +345,11 @@ pub fn read_dta(bytes: &[u8], name: &str) -> Result<(Dataset, ImportReport)> {
         };
         let mut c = Incoming::new(v.name(), data);
         c.label = v.label().to_string();
+        let codes = codes_of(v.name());
+        if matches!(c.data, Data::Numeric(_)) && !codes.is_empty() {
+            c.missing_values = codes.iter().map(|(_, x)| *x).collect();
+            restored += rows.iter().filter(|r| matches!(&r[j], Cell::Num(None, k) if codes.iter().any(|(l, _)| l == k))).count();
+        }
         let set_name = v.value_label_name();
         if !set_name.is_empty() {
             if let Some(set) = sets.iter().find(|s| s.name() == set_name) {
@@ -333,6 +359,15 @@ pub fn read_dta(bytes: &[u8], name: &str) -> Result<(Dataset, ImportReport)> {
                     // Labels on the extended missing codes (stored above 2,147,483,620) name cells that arrive empty,
                     // so they are left out, as haven leaves them out of the codes.
                     c.value_labels = set.entries().iter().filter(|e| e.value() <= 2_147_483_620).map(|e| ValueLabel { value: f64::from(e.value()), label: e.label().to_string() }).collect();
+                    // A Prism Codebook code's label sits on its letter (.a is stored as 2,147,483,621): it goes to the code.
+                    for (letter, code) in codes {
+                        let at = 2_147_483_620 + i32::from(*letter);
+                        if let Some(e) = set.entries().iter().find(|e| e.value() == at) {
+                            if !c.value_labels.iter().any(|l| l.value == *code) {
+                                c.value_labels.push(ValueLabel { value: *code, label: e.label().to_string() });
+                            }
+                        }
+                    }
                     c.value_labels.sort_by(|a, b| a.value.total_cmp(&b.value));
                 } else {
                     notes.text_labels.push(v.name().to_string());
@@ -341,7 +376,41 @@ pub fn read_dta(bytes: &[u8], name: &str) -> Result<(Dataset, ImportReport)> {
         }
         cols.push(c);
     }
+    notes.special_missing = special - restored;
+    if restored > 0 {
+        notes.other.push(format!("The file was written by Prism Codebook: {restored} extended missing value{} came back as the declared missing codes they stand for, and those codes are declared missing.", if restored == 1 { "" } else { "s" }));
+    }
     assemble(name, cols, notes)
+}
+
+/// Reads Prism Codebook's `prismcodebook_missing` characteristic, `a=99|Prefer not to answer;b=98|Don't know` (a `;`
+/// or `\` in a meaning has a `\` before it), as (letter, code) pairs, `.a` being 1.
+fn codebook_codes(s: &str) -> Vec<(u8, f64)> {
+    let mut entries = vec![String::new()];
+    let mut esc = false;
+    for ch in s.chars() {
+        match (esc, ch) {
+            (true, _) => {
+                entries.last_mut().unwrap().push(ch);
+                esc = false;
+            }
+            (false, '\\') => esc = true,
+            (false, ';') => entries.push(String::new()),
+            _ => entries.last_mut().unwrap().push(ch),
+        }
+    }
+    entries
+        .iter()
+        .filter_map(|e| {
+            let (l, rest) = e.split_once('=')?;
+            let l = l.trim().as_bytes();
+            if l.len() != 1 || !l[0].is_ascii_lowercase() {
+                return None;
+            }
+            let code = rest.split('|').next()?.trim().parse::<f64>().ok()?;
+            Some((l[0] - b'a' + 1, code))
+        })
+        .collect()
 }
 
 // ---------------------------------------------------------------- .sas7bdat
@@ -698,4 +767,14 @@ fn read_jasp_db(path: &std::path::Path, name: &str) -> Result<(Dataset, ImportRe
     }
     notes.other.push("Only the data were read from the .jasp file; its analyses can be run again from the Analyze menu.".into());
     assemble(name, out, notes)
+}
+
+#[cfg(test)]
+mod codebook_tests {
+    #[test]
+    fn reads_prism_codebooks_missing_characteristic() {
+        assert_eq!(super::codebook_codes("a=99|Prefer not to answer;b=98|Don't know"), vec![(1, 99.0), (2, 98.0)]);
+        assert_eq!(super::codebook_codes(r"a=-9|One\;two;c=7|x\\"), vec![(1, -9.0), (3, 7.0)]);
+        assert!(super::codebook_codes("something else").is_empty());
+    }
 }

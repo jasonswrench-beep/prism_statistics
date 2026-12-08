@@ -442,7 +442,25 @@ fn build_columns(name: &str, headers: &[String], column: &mut dyn FnMut(usize) -
 pub fn read_file(path: &Path) -> Result<(Dataset, ImportReport)> {
     let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Dataset").to_string();
     let bytes = std::fs::read(path)?;
-    read_bytes(&path.to_string_lossy(), &name, &bytes, None)
+    let dictionary = match crate::codebook::dictionary_path(path) {
+        Some(p) => Some((p.file_name().and_then(|n| n.to_str()).unwrap_or("the dictionary").to_string(), std::fs::read(&p)?)),
+        None => None,
+    };
+    read_bytes_dictionary(&path.to_string_lossy(), &name, &bytes, None, None, dictionary.as_ref().map(|(n, b)| (n.as_str(), b.as_slice())))
+}
+
+/// [`read_bytes_with`], for a file that may have Prism Codebook's dictionary beside it (`dictionary`: its file name and
+/// bytes; `codebook::dictionary_path` finds it). Reading options set by hand leave the dictionary out.
+pub fn read_bytes_dictionary(file_name: &str, name: &str, bytes: &[u8], sheet: Option<&str>, options: Option<&TextOptions>, dictionary: Option<(&str, &[u8])>) -> Result<(Dataset, ImportReport)> {
+    if let (Some((dict_name, dict)), None) = (dictionary, options.filter(|o| !o.is_default())) {
+        if let Some(read) = crate::codebook::read_csv(bytes, name, dict, dict_name) {
+            return Ok(read);
+        }
+        let (ds, mut report) = read_bytes_with(file_name, name, bytes, sheet, options)?;
+        report.notes.push(format!("{dict_name} is beside the file but doesn't describe it, so it was not used."));
+        return Ok((ds, report));
+    }
+    read_bytes_with(file_name, name, bytes, sheet, options)
 }
 
 /// Reads a file's bytes, choosing the reader from the file name's extension. `sheet` picks a workbook sheet.
@@ -730,7 +748,7 @@ pub fn extension(file_name: &str) -> Option<String> {
 
 /// A column whose every cell with a value is a date cell, as a date variable: times when all are times of day or spans,
 /// dates when none has a time, dates with times otherwise.
-fn date_column(cells: &[RawCell]) -> Option<(DateKind, Vec<Option<f64>>)> {
+pub(crate) fn date_column(cells: &[RawCell]) -> Option<(DateKind, Vec<Option<f64>>)> {
     let mut serials = Vec::new();
     for c in cells {
         match c {
@@ -790,7 +808,7 @@ fn iso_shape(s: &str) -> Option<DateKind> {
 /// A text column whose every cell with a value is ISO date text, as a date variable: dates when every cell is a date,
 /// dates with times when some have a time (the time is left out at midnight), times when every cell is a clock time.
 /// Anything else, or a value that isn't a real date (2026-02-30), leaves the column as text.
-fn iso_column(cells: &[RawCell]) -> Option<(DateKind, Vec<Option<f64>>)> {
+pub(crate) fn iso_column(cells: &[RawCell]) -> Option<(DateKind, Vec<Option<f64>>)> {
     let mut kind = None;
     for c in cells {
         match c {

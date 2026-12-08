@@ -12,6 +12,7 @@ pub mod analysis;
 pub mod apa;
 pub mod chart;
 pub mod chart_look;
+pub mod codebook;
 pub mod convert;
 pub mod data_ops;
 pub mod dataset_export;

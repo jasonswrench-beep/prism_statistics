@@ -33,33 +33,16 @@ pub fn read_xlsx(bytes: &[u8], name: &str, sheet: Option<&str>) -> Result<(Datas
         Some(s) => meta.iter().find(|(n, _)| n == s).map(|(n, _)| n.clone()).ok_or_else(|| Error::Invalid(format!("The workbook has no sheet named \"{s}\".")))?,
         None => meta.iter().find(|(_, v)| *v).unwrap_or(&meta[0]).0.clone(),
     };
+    if chosen == "Data" {
+        if let Some(read) = read_codebook(&mut wb, name, &meta)? {
+            return Ok(read);
+        }
+    }
     let range = wb.worksheet_range(&chosen).map_err(|e| Error::Invalid(format!("The sheet \"{chosen}\" could not be read. ({e})")))?;
 
     let mut report = ImportReport::default();
     let mut errors = 0usize;
-    let rows: Vec<Vec<RawCell>> = range
-        .rows()
-        .map(|row| {
-            row.iter()
-                .map(|d| match d {
-                    Data::Empty => RawCell::Empty,
-                    Data::String(s) if s.trim().is_empty() => RawCell::Empty,
-                    Data::String(s) => RawCell::Text(s.trim().to_string()),
-                    Data::Float(f) => RawCell::Number(*f),
-                    Data::Int(i) => RawCell::Number(*i as f64),
-                    Data::Bool(b) => RawCell::Text(if *b { "TRUE".into() } else { "FALSE".into() }),
-                    // calamine's as_f64 already moves the old 1904 date system onto the standard one.
-                    Data::DateTime(dt) => RawCell::Date { serial: dt.as_f64(), span: dt.is_duration() },
-                    Data::DateTimeIso(s) => RawCell::Text(s.clone()),
-                    Data::DurationIso(s) => RawCell::Text(s.clone()),
-                    Data::Error(_) => {
-                        errors += 1;
-                        RawCell::Empty
-                    }
-                })
-                .collect()
-        })
-        .collect();
+    let rows = raw_rows(&range, true, &mut errors);
     let first = rows.iter().position(|r| r.iter().any(|c| !matches!(c, RawCell::Empty))).ok_or_else(|| Error::Invalid(format!("The sheet \"{chosen}\" is empty.")))?;
     let headers: Vec<String> = rows[first]
         .iter()
@@ -79,6 +62,78 @@ pub fn read_xlsx(bytes: &[u8], name: &str, sheet: Option<&str>) -> Result<(Datas
         report.notes.push(format!("{errors} cell(s) held a formula error and were left empty."));
     }
     Ok((ds, report))
+}
+
+/// Whether a workbook was written by Prism Codebook: a Data sheet, and a Variables sheet with its dictionary. Such a
+/// workbook opens at its Data sheet without asking which sheet to read.
+pub fn is_codebook(bytes: &[u8]) -> bool {
+    let Ok(mut wb) = open(bytes) else { return false };
+    let names: Vec<String> = wb.sheet_names();
+    if !names.iter().any(|n| n == "Data") || !names.iter().any(|n| n == "Variables") {
+        return false;
+    }
+    wb.worksheet_range("Variables").is_ok_and(|r| crate::codebook::is_variables_sheet(&raw_rows(&r, false, &mut 0)))
+}
+
+/// A Prism Codebook workbook's Data sheet, each variable read as its Variables and Value labels sheets say. None when
+/// the workbook isn't one, or its dictionary doesn't fit the data; it is then read the usual way.
+fn read_codebook(wb: &mut Xlsx<Cursor<&[u8]>>, name: &str, meta: &[(String, bool)]) -> Result<Option<(Dataset, ImportReport)>> {
+    if !meta.iter().any(|(n, _)| n == "Variables") {
+        return Ok(None);
+    }
+    let mut errors = 0usize;
+    let Ok(vars) = wb.worksheet_range("Variables") else { return Ok(None) };
+    let vars = raw_rows(&vars, false, &mut errors);
+    if !crate::codebook::is_variables_sheet(&vars) {
+        return Ok(None);
+    }
+    let labels = match meta.iter().any(|(n, _)| n == "Value labels") {
+        true => wb.worksheet_range("Value labels").map(|r| raw_rows(&r, false, &mut errors)).unwrap_or_default(),
+        false => Vec::new(),
+    };
+    let Some(dict) = crate::codebook::from_sheets(&vars, &labels) else { return Ok(None) };
+    let data = wb.worksheet_range("Data").map_err(|e| Error::Invalid(format!("The sheet \"Data\" could not be read. ({e})")))?;
+    let mut rows = raw_rows(&data, false, &mut errors);
+    if rows.is_empty() {
+        return Ok(None);
+    }
+    let headers: Vec<String> = rows.remove(0).iter().map(crate::codebook::cell_text).collect();
+    let mut report = ImportReport::default();
+    let Some(ds) = crate::codebook::build(name, &headers, &rows, &dict, &mut report) else { return Ok(None) };
+    report.sheet = Some("Data".into());
+    report.notes.insert(0, "The workbook was written by Prism Codebook, so each variable's type, label, measure, value labels and missing codes were read from its Variables and Value labels sheets.".into());
+    if errors > 0 {
+        report.notes.push(format!("{errors} cell(s) held a formula error and were left empty."));
+    }
+    Ok(Some((ds, report)))
+}
+
+/// A sheet's cells; `trim` takes spaces off text, and a cell of only spaces becomes empty.
+fn raw_rows(range: &calamine::Range<Data>, trim: bool, errors: &mut usize) -> Vec<Vec<RawCell>> {
+    range
+        .rows()
+        .map(|row| {
+            row.iter()
+                .map(|d| match d {
+                    Data::Empty => RawCell::Empty,
+                    Data::String(s) if s.is_empty() || (trim && s.trim().is_empty()) => RawCell::Empty,
+                    Data::String(s) if trim => RawCell::Text(s.trim().to_string()),
+                    Data::String(s) => RawCell::Text(s.clone()),
+                    Data::Float(f) => RawCell::Number(*f),
+                    Data::Int(i) => RawCell::Number(*i as f64),
+                    Data::Bool(b) => RawCell::Text(if *b { "TRUE".into() } else { "FALSE".into() }),
+                    // calamine's as_f64 already moves the old 1904 date system onto the standard one.
+                    Data::DateTime(dt) => RawCell::Date { serial: dt.as_f64(), span: dt.is_duration() },
+                    Data::DateTimeIso(s) => RawCell::Text(s.clone()),
+                    Data::DurationIso(s) => RawCell::Text(s.clone()),
+                    Data::Error(_) => {
+                        *errors += 1;
+                        RawCell::Empty
+                    }
+                })
+                .collect()
+        })
+        .collect()
 }
 
 /// A spreadsheet serial day number (day 0 = 1899-12-30) as an ISO date, with the time when there is one.

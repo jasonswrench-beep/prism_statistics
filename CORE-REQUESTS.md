@@ -214,3 +214,14 @@ PrismStatistics will then add File › Save Encrypted… and a passphrase prompt
 encrypt its recovery copies, and say in the open file's title that it is encrypted.
 **Done when:** the variant is in PSTAT-1 with its reader cases. Until then PrismStatistics doesn't encrypt projects
 (build list item 42); a whole-disk or folder encryption tool is the answer for now, and the help says so.
+
+## R10. Missing codes on text variables (spec change, S)
+
+Prism Codebook, the suite's data-preparation tool, lets a text variable declare missing codes (`n/a` meaning "Not
+applicable", say), and writes them into its .sav files and its dictionary. A PSTAT-1 variable declares missing values as
+numbers only (`missing_values`, `missing_ranges`), so PrismStatistics keeps such a code as ordinary text and the opening
+message names it; an analysis of that variable then counts `n/a` as an answer.
+
+Asked: an optional member of a text variable, say `"missing_text"` (a list of strings), meaning cells equal to one of
+them are missing, with a reader case.
+**Done when:** it is in PSTAT-1 and the reader check has the case. Until then the codes stay text, as the message says.
