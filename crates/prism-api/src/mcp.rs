@@ -777,7 +777,7 @@ fn tools() -> Vec<Value> {
             "scored": { "type": "boolean", "default": false, "description": "The items hold points earned, not answers." },
             "group_fraction": { "type": "number", "default": 0.27, "description": "The share of cases in each of the upper and lower groups." },
         }), &["items"], true),
-        tool("kirkpatrick", "Training evaluation by Kirkpatrick level", "One report of a training program by level: Reaction (rating items: means and percent favorable), Learning (before-and-after pairs: paired t, d_z and Hake's normalized gain; or two groups of cases: Welch's t), Behavior and Results (pairs, or single measures). Give at least one level.", json!({
+        tool("kirkpatrick", "Training evaluation by Kirkpatrick level", "One report of a training program by level: Reaction (rating items: means and percent favorable), Learning (before-and-after pairs: paired t, d_z and Hake's normalized gain; or two groups of cases: Welch's t), Behavior and Results (pairs, or single measures), and optionally Level 5, return on investment (the Results pairs valued in money against the cost: benefit-cost ratio, ROI % and payback, with bootstrap intervals). Give at least one level.", json!({
             "reaction": { "type": "array", "items": { "type": "string" }, "default": [] },
             "favorable": { "type": "number", "description": "Ratings at or above this are favorable; the top two points by default." },
             "reaction_max": { "type": "number", "description": "The rating scale's highest point; the highest rating seen by default." },
@@ -788,6 +788,7 @@ fn tools() -> Vec<Value> {
             "behavior_items": { "type": "array", "items": { "type": "string" }, "default": [] },
             "results": { "type": "array", "default": [], "items": { "type": "object" } },
             "results_items": { "type": "array", "items": { "type": "string" }, "default": [] },
+            "roi": { "type": "object", "description": "Level 5, return on investment: { values (money per unit more of each results pair, negative when less is better), cost (typed total) or cost_variable (each participant's cost), credit ({ kind: share, share: 0 to 1 } | { kind: estimates, share, confidence: percentage variables } | { kind: comparison, group, trained: code }), covers_months (12), months (12), currency ($) }." },
             "level": level(),
         }), &[], true),
         tool("canonical", "Canonical correlation", "The correlations between weighted combinations of one set of numeric variables and another, with dimension-reduction tests.", json!({ "set1": vars("The first set of numeric variables"), "set2": vars("The second set of numeric variables") }), &["set1", "set2"], true),

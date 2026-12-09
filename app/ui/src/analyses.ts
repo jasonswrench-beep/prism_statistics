@@ -49,6 +49,33 @@ export type OptionDef = (
   showWhen?: { option: string; values: string[] };
 };
 
+/** Level 5 of the training evaluation, from the dialog: the money values, the cost, and how the change is credited. */
+function roiSpec(c: { roles: Record<string, string[]>; options: Record<string, OptionValue> }) {
+  const text = (k: string) => String(c.options[k] ?? '').trim();
+  const credit = text('roi_credit');
+  return {
+    values: roiValues(text('roi_values')) ?? [],
+    cost: text('roi_cost') ? Number(text('roi_cost')) : null,
+    cost_variable: c.roles.roi_cost_var?.[0] ?? null,
+    credit:
+      credit === 'estimates'
+        ? { kind: 'estimates', share: c.roles.roi_share_var?.[0] ?? '', confidence: c.roles.roi_conf_var?.[0] ?? '' }
+        : credit === 'comparison'
+          ? { kind: 'comparison', group: c.roles.roi_group?.[0] ?? '', trained: text('roi_trained') }
+          : { kind: 'share', share: Number(text('roi_share')) / 100 },
+    covers_months: Number(text('roi_covers') || 12),
+    months: Number(text('roi_months') || 12),
+    currency: text('roi_currency'),
+  };
+}
+
+/** The money values typed for Level 5 ("−45, 12.5"), or null when one isn't a number. A true minus sign counts. */
+export function roiValues(s: string): number[] | null {
+  if (!s.trim()) return [];
+  const out = s.split(',').map((x) => Number(x.trim().replace(/\u2212/g, '-').replace(/[$€£¥,\s]/g, '')));
+  return out.some((v) => !Number.isFinite(v)) ? null : out;
+}
+
 /** Whether an option is shown for the current options: also, when `all` is given, only while the option it depends on is
  * shown itself (a chart's confidence level only while its error bars are). */
 export function optionShown(o: OptionDef, options: Record<string, OptionValue>, all?: OptionDef[]): boolean {
@@ -2025,6 +2052,10 @@ export const ANALYSES: Record<string, AnalysisDef> = {
       { key: 'behavior_items', label: 'Level 3, Behavior: measures', kind: 'many', accepts: 'numeric', optional: true },
       { key: 'results', label: 'Level 4, Results: before and after', kind: 'pairs', accepts: 'numeric', optional: true },
       { key: 'results_items', label: 'Level 4, Results: measures', kind: 'many', accepts: 'numeric', optional: true },
+      { key: 'roi_cost_var', label: 'Level 5, ROI: cost per participant', hint: 'or type the whole cost below', kind: 'one', accepts: 'numeric', optional: true, showWhen: { option: 'roi', values: ['true'] } },
+      { key: 'roi_share_var', label: 'Level 5, ROI: share due to the training (%)', hint: "each participant's estimate, 0 to 100", kind: 'one', accepts: 'numeric', optional: true, showWhen: { option: 'roi_credit', values: ['estimates'] } },
+      { key: 'roi_conf_var', label: 'Level 5, ROI: confidence in that estimate (%)', hint: '0 to 100', kind: 'one', accepts: 'numeric', optional: true, showWhen: { option: 'roi_credit', values: ['estimates'] } },
+      { key: 'roi_group', label: 'Level 5, ROI: trained or comparison', hint: 'the code of the trained group goes below', kind: 'one', accepts: 'any', optional: true, showWhen: { option: 'roi_credit', values: ['comparison'] } },
     ],
     options: [
       { key: 'reaction_max', label: 'Highest rating on the scale', type: 'number', default: '', hint: 'Empty: the highest rating given.' },
@@ -2032,6 +2063,26 @@ export const ANALYSES: Record<string, AnalysisDef> = {
       { key: 'learning_max', label: 'Test points possible', type: 'number', default: '', hint: 'For the normalized gain. Empty: not computed.' },
       { key: 'pre_code', label: 'Code for before', type: 'text', default: '1', hint: 'With two groups: the code (or text) of the administration before.' },
       { key: 'post_code', label: 'Code for after', type: 'text', default: '2' },
+      { key: 'roi', label: 'Level 5, Return on investment', type: 'toggle', default: false, hint: 'Values the Level 4 before-and-after changes in money and sets them against the cost.' },
+      { key: 'roi_values', label: 'Money per unit more of each Level 4 pair', type: 'text', default: '', hint: 'One per before-and-after pair, in order, separated by commas. Negative when less is better: −45 if each error costs 45.', showWhen: { option: 'roi', values: ['true'] } },
+      { key: 'roi_cost', label: 'Cost of the training (total)', type: 'number', default: '', hint: 'Or move a variable with each participant\'s cost into the box above.', showWhen: { option: 'roi', values: ['true'] } },
+      {
+        key: 'roi_credit',
+        label: 'How much of the change is due to the training',
+        type: 'radio',
+        default: 'share',
+        showWhen: { option: 'roi', values: ['true'] },
+        choices: [
+          { value: 'share', label: 'A share I type', hint: 'The same percentage for everyone.' },
+          { value: 'estimates', label: "Participants' own estimates", hint: 'Each one\'s estimate times their confidence in it.' },
+          { value: 'comparison', label: 'A comparison group', hint: 'The trained group\'s change less the comparison group\'s.' },
+        ],
+      },
+      { key: 'roi_share', label: 'Share due to the training (%)', type: 'number', default: '100', showWhen: { option: 'roi_credit', values: ['share'] } },
+      { key: 'roi_trained', label: 'Code of the trained group', type: 'text', default: '1', hint: 'Every other code is the comparison group.', showWhen: { option: 'roi_credit', values: ['comparison'] } },
+      { key: 'roi_covers', label: 'Each results measure covers (months)', type: 'number', default: '12', hint: '1 for a monthly count, 12 for a yearly one.', showWhen: { option: 'roi', values: ['true'] } },
+      { key: 'roi_months', label: 'Months of benefit counted', type: 'number', default: '12', hint: 'One year is the cautious custom.', showWhen: { option: 'roi', values: ['true'] } },
+      { key: 'roi_currency', label: 'Currency sign', type: 'text', default: '$', showWhen: { option: 'roi', values: ['true'] } },
       LEVEL,
     ],
     build: (c) => {
@@ -2050,6 +2101,7 @@ export const ANALYSES: Record<string, AnalysisDef> = {
         behavior_items: c.roles.behavior_items ?? [],
         results: pairsOf('results'),
         results_items: c.roles.results_items ?? [],
+        ...(c.options.roi === true ? { roi: roiSpec(c) } : {}),
         level: level(c),
       };
     },
@@ -2693,6 +2745,22 @@ export function problem(def: AnalysisDef, c: Collected): string | null {
       if (v && !Number.isFinite(Number(v))) return 'The scale and points must be numbers.';
     }
     if (String(c.options.learning_max ?? '').trim() && !(Number(c.options.learning_max) > 0)) return 'The test points possible must be above zero.';
+    if (c.options.roi === true) {
+      const pairs = c.pairs.results?.length ?? 0;
+      if (!pairs) return 'Return on investment values the Level 4 changes: move at least one pair into Level 4, Results: before and after.';
+      const vals = roiValues(String(c.options.roi_values ?? ''));
+      if (!vals) return 'Type the money values as numbers, separated by commas.';
+      if (vals.length !== pairs) return `Give one money value for each Level 4 before-and-after pair: ${vals.length} ${vals.length === 1 ? 'value' : 'values'} for ${pairs} ${pairs === 1 ? 'pair' : 'pairs'}.`;
+      const cost = String(c.options.roi_cost ?? '').trim();
+      const costVar = (r.roi_cost_var?.length ?? 0) > 0;
+      if (cost && costVar) return 'Give the cost once: typed as a total, or as a variable with each participant\'s cost.';
+      if (!cost && !costVar) return "Give the training's cost: type the total, or move a variable with each participant's cost into its box.";
+      if (cost && !(Number(cost) > 0)) return 'The cost must be a number above zero.';
+      if (c.options.roi_credit === 'share' && !(Number(c.options.roi_share) > 0 && Number(c.options.roi_share) <= 100)) return 'The share due to the training must be above 0% and at most 100%.';
+      if (c.options.roi_credit === 'estimates' && (!r.roi_share_var?.length || !r.roi_conf_var?.length)) return "Move the participants' estimates and their confidence into the two Level 5 boxes.";
+      if (c.options.roi_credit === 'comparison' && (!r.roi_group?.length || !String(c.options.roi_trained ?? '').trim())) return 'Move the variable saying who was trained into its box, and give the code of the trained group.';
+      for (const k of ['roi_covers', 'roi_months']) if (!(Number(c.options[k]) > 0)) return 'The months must be numbers above zero.';
+    }
   }
   if (def.id === 'item_analysis') {
     const n = c.roles.items?.length ?? 0;
@@ -2738,6 +2806,37 @@ export function problem(def: AnalysisDef, c: Collected): string | null {
 }
 
 // ---------------------------------------------------------------- reopening a result's dialog
+
+/** The Level 5 options from saved settings (none: the switch off). */
+function roiOptions(v: unknown): Record<string, OptionValue> {
+  const roi = (v ?? null) as Args | null;
+  if (!roi) return { roi: false };
+  const cr = (roi.credit ?? {}) as Args;
+  const minus = (x: number) => String(x).replace('-', '−');
+  return {
+    roi: true,
+    roi_values: (Array.isArray(roi.values) ? roi.values : []).map((x) => minus(Number(x))).join(', '),
+    roi_cost: roi.cost == null ? '' : String(roi.cost),
+    roi_credit: String(cr.kind ?? 'share'),
+    roi_share: cr.kind === 'share' ? String(Math.round(Number(cr.share) * 1e6) / 1e4) : '100',
+    roi_trained: cr.kind === 'comparison' ? String(cr.trained) : '1',
+    roi_covers: String(roi.covers_months ?? 12),
+    roi_months: String(roi.months ?? 12),
+    roi_currency: String(roi.currency ?? '$'),
+  };
+}
+
+/** The Training Evaluation's boxes and options from its saved settings, Level 5 included. */
+function kirkpatrickBase(a: Args) {
+  const pr = (v: unknown): [string, string][] => (Array.isArray(v) ? v.map((p) => [String((p as Args).pre), String((p as Args).post)] as [string, string]) : []);
+  const g = (a.learning_groups ?? null) as Args | null;
+  const nul = (v: unknown) => (v == null ? '' : String(v));
+  return {
+    roles: { reaction: strs(a.reaction), learning_score: g ? [String(g.score)] : [], learning_time: g ? [String(g.time)] : [], behavior_items: strs(a.behavior_items), results_items: strs(a.results_items) },
+    pairs: { learning: pr(a.learning), behavior: pr(a.behavior), results: pr(a.results) },
+    options: { favorable: nul(a.favorable), reaction_max: nul(a.reaction_max), learning_max: nul(a.learning_max), pre_code: g ? String(g.pre) : '1', post_code: g ? String(g.post) : '2', level: String(Math.round(Number(a.level ?? 0.95) * 1e6) / 1e4), ...roiOptions(a.roi) },
+  };
+}
 
 type Args = Record<string, unknown>;
 const strs = (v: unknown): string[] => (Array.isArray(v) ? v.map(String) : typeof v === 'string' ? [v] : []);
@@ -2853,14 +2952,14 @@ const ROLE_ARGS: Record<string, (a: Args) => Partial<Collected>> = {
   },
   reliability: (a) => ({ roles: { items: strs(a.items).filter((i) => !strs(a.reverse).includes(i)), reverse: strs(a.reverse) } }),
   kirkpatrick: (a) => {
-    const pr = (v: unknown): [string, string][] => (Array.isArray(v) ? v.map((p) => [String((p as Args).pre), String((p as Args).post)] as [string, string]) : []);
-    const g = (a.learning_groups ?? null) as Args | null;
-    const nul = (v: unknown) => (v == null ? '' : String(v));
-    return {
-      roles: { reaction: strs(a.reaction), learning_score: g ? [String(g.score)] : [], learning_time: g ? [String(g.time)] : [], behavior_items: strs(a.behavior_items), results_items: strs(a.results_items) },
-      pairs: { learning: pr(a.learning), behavior: pr(a.behavior), results: pr(a.results) },
-      options: { favorable: nul(a.favorable), reaction_max: nul(a.reaction_max), learning_max: nul(a.learning_max), pre_code: g ? String(g.pre) : '1', post_code: g ? String(g.post) : '2', level: String(Math.round(Number(a.level ?? 0.95) * 1e6) / 1e4) },
-    };
+    const roi = (a.roi ?? null) as Args | null;
+    const cr = (roi?.credit ?? null) as Args | null;
+    const roles = (v: unknown) => (typeof v === 'string' && v ? [v] : []);
+    const extra: Record<string, string[]> = roi
+      ? { roi_cost_var: roles(roi.cost_variable), roi_share_var: cr?.kind === 'estimates' ? roles(cr.share) : [], roi_conf_var: cr?.kind === 'estimates' ? roles(cr.confidence) : [], roi_group: cr?.kind === 'comparison' ? roles(cr.group) : [] }
+      : {};
+    const base = kirkpatrickBase(a);
+    return { ...base, roles: { ...base.roles, ...extra } };
   },
   item_analysis: (a) => {
     const key = (Array.isArray(a.key) ? a.key : []) as KeyEntry[];

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ANALYSES, dialogFor, optionShown, parseKey, restore } from './analyses';
+import { ANALYSES, dialogFor, optionShown, parseKey, restore, roiValues } from './analyses';
 
 // The arguments each dialog would send, as recorded in a project. Reopening a result (Settings…) must give a dialog that
 // sends exactly these again.
@@ -108,6 +108,26 @@ for (const [id, args] of Object.entries(SAMPLES)) {
     assert.deepEqual(def.build(restore(def, args)), args);
   });
 }
+
+test('a training evaluation with each kind of return on investment reopens the same', () => {
+  const def = ANALYSES.kirkpatrick;
+  const base = { reaction: [], favorable: null, reaction_max: null, learning: [], learning_groups: null, learning_max: null, behavior: [], behavior_items: [], results: [{ pre: 'pre', post: 'post' }, { pre: 'hours', post: 'i3' }], results_items: [] };
+  for (const [cost, cost_variable, credit] of [
+    [12000, null, { kind: 'share', share: 0.35 }],
+    [null, 'hours', { kind: 'estimates', share: 'i1', confidence: 'i2' }],
+    [5000, null, { kind: 'comparison', group: 'cond', trained: '1' }],
+  ] as const) {
+    const args = { ...base, roi: { values: [-45, 12.5], cost, cost_variable, credit, covers_months: 1, months: 12, currency: '$' }, level: 0.95 };
+    assert.deepEqual(def.build(restore(def, args)), args);
+  }
+});
+
+test('money values may carry a true minus sign or a currency sign', () => {
+  assert.deepEqual(roiValues('−45, 12.5'), [-45, 12.5]);
+  assert.deepEqual(roiValues('$1200'), [1200]);
+  assert.equal(roiValues('45, x'), null);
+  assert.deepEqual(roiValues(''), []);
+});
 
 test('a reliability analysis without reversed items and with empty endpoints', () => {
   const def = ANALYSES.reliability;

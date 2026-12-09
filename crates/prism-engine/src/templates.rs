@@ -2576,8 +2576,14 @@ fn cronbach(r: &ResultBundle) -> Option<String> {
 }
 
 fn kirkpatrick_paragraph(r: &ResultBundle) -> Option<String> {
-    let levels = r.text("levels")?;
-    let mut parts = vec![format!("The training was evaluated at Kirkpatrick level{} {}.", if levels.contains(',') { "s" } else { "" }, series(&levels.split(',').map(str::to_string).collect::<Vec<_>>()))];
+    let all: Vec<String> = r.text("levels")?.split(',').map(str::to_string).collect();
+    let four: Vec<String> = all.iter().filter(|l| *l != "5").cloned().collect();
+    let roi = all.iter().any(|l| l == "5");
+    let mut parts = vec![if four.is_empty() {
+        "The training's return on investment was estimated.".to_string()
+    } else {
+        format!("The training was evaluated at Kirkpatrick level{} {}{}.", if four.len() > 1 { "s" } else { "" }, series(&four), if roi { ", with its return on investment" } else { "" })
+    }];
     if let (Some(m), Some(n), Some(fav)) = (r.number("reaction.scale.mean"), r.number("reaction.scale.n"), r.number("reaction.favorable")) {
         let mut t = format!("Participants rated the training *M* = {} (*SD* = {}, *n* = {}), with {}% of ratings favorable", num(m, 2), num(r.number("reaction.scale.sd").unwrap_or(f64::NAN), 2), n as usize, num(fav * 100.0, 0));
         if let Some(a) = r.number("reaction.alpha") {
@@ -2599,6 +2605,23 @@ fn kirkpatrick_paragraph(r: &ResultBundle) -> Option<String> {
             s += &format!(", a normalized gain of {}", no_leading_zero(g, 2));
         }
         parts.push(s + ".");
+    }
+    if let (Some(ben), Some(cost), Some(bcr), Some(pct), Some(lo), Some(hi), Some(months), Some(cur), Some(valued), Some(credit)) = (r.number("roi.benefit"), r.number("roi.cost"), r.number("roi.bcr"), r.number("roi.percent"), r.number("roi.percent.ci.lower"), r.number("roi.percent.ci.upper"), r.number("roi.months"), r.text("roi.currency"), r.text("roi.valued"), r.text("roi.credit.text")) {
+        let m = |x: f64| crate::analysis::kirkpatrick::money(cur, x);
+        let m0 = |x: f64| crate::analysis::kirkpatrick::money("", x);
+        let lv = crate::apa::num(r.number("roi.level").unwrap_or(0.95) * 100.0, 0);
+        let mut s = format!("Counting {} {} of benefit, the changes in the results were worth {} against costs of {}, a benefit-cost ratio of {} and a return on investment of {}% ({}% CI [{}%, {}%])", crate::apa::plain(months), if months == 1.0 { "month" } else { "months" }, m(ben), m(cost), num(bcr, 2), m0(pct), lv, m0(lo), m0(hi));
+        if let Some(pb) = r.number("roi.payback.months") {
+            s += &format!(", paying back in {} months", num(pb, 1));
+        }
+        s += &format!(". These figures rest on values typed in rather than measured ({valued}), and {credit}.");
+        if let (Some(w), Some(n)) = (r.number("roi.with_data"), r.number("roi.participants")) {
+            if w < n {
+                let k = (n - w) as usize;
+                s += &if k == 1 { " The participant without the results data was counted as no benefit.".to_string() } else { format!(" The {k} participants without the results data were counted as no benefit.") };
+            }
+        }
+        parts.push(s);
     }
     Some(parts.join(" "))
 }
