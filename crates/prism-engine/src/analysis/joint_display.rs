@@ -71,7 +71,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     }
     let themes: Vec<String> = if spec.themes.is_empty() { ds.variables.iter().map(|v| v.name.clone()).filter(|n| code_id(n).is_some()).collect() } else { spec.themes.clone() };
     if themes.is_empty() {
-        return Err(Error::Invalid("This data has no PrismQDA codes (variables named code_<id>_present). Open a PrismQDA case table, or add one to survey data with Data › Add Variables, matching on case_id.".into()));
+        return Err(Error::Invalid("This data has no PrismQDA codes (variables named code_<id>_present). Open a PrismQDA case table, or add one to survey data with Data › Merge Files › Add Variables, matching on case_id.".into()));
     }
     for t in &themes {
         ds.variable(t)?;

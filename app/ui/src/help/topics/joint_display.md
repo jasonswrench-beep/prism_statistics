@@ -8,7 +8,7 @@ Sets a qualitative project's themes beside a quantitative result, case by case: 
 - For how often each code appears and nothing more, **Frequencies** of the code variables is enough.
 
 ## How to run it
-Open the case table PrismQDA writes (File › Open, a .pstat file), or open survey data and add the case table with **Data › Add Variables**, matching on `case_id`. Then choose **Analyze › Mixed Methods › Joint Display**. Leave **Themes** empty for every code, or move in the codes you want (their variables are named `code_<id>_present` and labelled with the code's path, such as *Barriers > Cost*). Add an **Outcome** to compare, and a **Group** to break the themes down by.
+Open the case table PrismQDA writes (File › Open, a .pstat file), or open survey data and add the case table with **Data › Merge Files › Add Variables**, matching on `case_id`. Then choose **Analyze › Mixed Methods › Joint Display**. Leave **Themes** empty for every code, or move in the codes you want (their variables are named `code_<id>_present` and labelled with the code's path, such as *Barriers > Cost*). Add an **Outcome** to compare, and a **Group** to break the themes down by.
 
 Opening a case table offers the joint display straight away.
 

@@ -267,7 +267,7 @@ pub fn profile_suggestions(p: &Project) -> Option<(String, Vec<Suggestion>)> {
                 out.push(Suggestion { dialog: "joint_display".into(), label: "Themes case by case, with the cases as evidence (joint display)".into(), args: serde_json::json!({ "themes": present, "names": false, "level": 0.95 }) });
             }
             let about = format!(
-                "This file is {}'s case table: {} cases, with {} code{} applied in each. To set it beside survey data, open the survey file and use Data › Add Variables with this file, matching on case_id.",
+                "This file is {}'s case table: {} cases, with {} code{} applied in each. To set it beside survey data, open the survey file and use Data › Merge Files › Add Variables with this file, matching on case_id.",
                 by("PrismQDA"),
                 p.dataset.n_rows(),
                 present.len(),
