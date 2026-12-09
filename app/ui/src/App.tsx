@@ -4,6 +4,7 @@
 import { fileName } from './format';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { call, inTauri } from './bridge';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import { DataView, type FindRequest } from './components/DataView';
 import { SettingsDialog } from './components/SettingsDialog';
 import { ExamplesDialog } from './components/ExamplesDialog';
@@ -439,6 +440,25 @@ export function App() {
     window.addEventListener('beforeunload', onUnload);
     return () => window.removeEventListener('beforeunload', onUnload);
   }, [project?.dirty]);
+
+  // In the app window, closing it with unsaved changes asks the same question as opening another file: save, don't
+  // save, or cancel and keep the window open.
+  const closeCheck = useRef(okToReplace);
+  closeCheck.current = okToReplace;
+  useEffect(() => {
+    if (!inTauri()) return;
+    let unlisten: (() => void) | undefined;
+    let gone = false;
+    void getCurrentWindow()
+      .onCloseRequested(async (event) => {
+        if (!(await closeCheck.current())) event.preventDefault();
+      })
+      .then((f) => (gone ? f() : (unlisten = f)));
+    return () => {
+      gone = true;
+      unlisten?.();
+    };
+  }, []);
 
   // A project from another version: what that means here (ARCH-04).
   const [migration, setMigration] = useState<Migration | null>(null);
