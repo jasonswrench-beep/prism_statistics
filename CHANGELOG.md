@@ -10,6 +10,7 @@
 - **A blank template opens ready for typing.** File › Open Example Data › Blank template opened the variables with Data View set to browse only, so there was no row to type the first case into.
 - **A file another program wrote opens without an empty notice.** Opening an OpenAssess results file or a PrismQDA case table showed "A project from another version" with nothing to say, naming the program as a PrismStatistics version; it now opens straight away, and a notice that has something to say names the program as it is.
 - **File › Open data also opens projects.** Its dialog lists .pstat files beside the data files, and choosing one opens it as File › Open project does, since that is where many people look for it first.
+- Add Variables' preview says "1 (ID 4)" for one unmatched case, where it said "1 IDs 4".
 - Add Variables says to tick the key variable when none is ticked, instead of leaving Merge greyed out without a word, and forgets the keys ticked for a file when another is chosen.
 - Data View says "1 case" and "1 variable".
 - In Variable View, a missing-values cell that also has a range (such as `99 and 97 to 98`) keeps it inside the cell instead of running over the Measure column.

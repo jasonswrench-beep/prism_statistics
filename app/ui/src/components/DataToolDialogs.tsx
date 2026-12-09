@@ -252,7 +252,7 @@ function MergePreviewView({ p, join, otherName }: { p: MergePreview; join: 'left
             <th scope="row">Here, without a match</th>
             <td>
               {p.unmatched_here.count}
-              {p.unmatched_here.ids.length > 0 && <span className="fieldhint"> IDs {ids(p.unmatched_here)}</span>}
+              {p.unmatched_here.ids.length > 0 && <span className="fieldhint"> ({p.unmatched_here.count === 1 ? 'ID' : 'IDs'} {ids(p.unmatched_here)})</span>}
               {p.missing_key_here > 0 && <span className="fieldhint"> ({p.missing_key_here} with no ID)</span>}
             </td>
           </tr>
@@ -260,7 +260,7 @@ function MergePreviewView({ p, join, otherName }: { p: MergePreview; join: 'left
             <th scope="row">In {otherName}, without a match</th>
             <td>
               {p.unmatched_other.count} of {p.rows_other}
-              {p.unmatched_other.ids.length > 0 && <span className="fieldhint"> IDs {ids(p.unmatched_other)}</span>}
+              {p.unmatched_other.ids.length > 0 && <span className="fieldhint"> ({p.unmatched_other.count === 1 ? 'ID' : 'IDs'} {ids(p.unmatched_other)})</span>}
               {p.missing_key_other > 0 && <span className="fieldhint"> ({p.missing_key_other} with no ID)</span>}
             </td>
           </tr>
