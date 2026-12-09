@@ -433,7 +433,31 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    // Warn before the window or tab closes with unsaved changes.
+    // In the app window, the browser's reload keys do nothing: a reload there throws away the open work.
+    if (!inTauri()) return;
+    const noReload = (e: KeyboardEvent) => {
+      if (e.key === 'F5' || (e.ctrlKey && e.key.toLowerCase() === 'r')) e.preventDefault();
+    };
+    // Nor does the browser's own right-click menu, which offers Refresh, except in text boxes and on selected text, where
+    // it gives Cut, Copy and Paste.
+    const noMenu = (e: MouseEvent) => {
+      const el = e.target as HTMLElement | null;
+      const editable = !!el && (el.isContentEditable || ['INPUT', 'TEXTAREA'].includes(el.tagName));
+      const selected = (window.getSelection()?.toString() ?? '') !== '';
+      if (!editable && !selected) e.preventDefault();
+    };
+    window.addEventListener('keydown', noReload, true);
+    window.addEventListener('contextmenu', noMenu);
+    return () => {
+      window.removeEventListener('keydown', noReload, true);
+      window.removeEventListener('contextmenu', noMenu);
+    };
+  }, []);
+
+  useEffect(() => {
+    // In a browser tab, warn before the tab closes with unsaved changes. Not in the app window: its close asks below,
+    // and the window has no answer for this browser question, so a reload there would wait on it for ever.
+    if (inTauri()) return;
     const onUnload = (e: BeforeUnloadEvent) => {
       if (project?.dirty) e.preventDefault();
     };

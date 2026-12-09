@@ -4,6 +4,7 @@
 
 - **Prism Codebook's files open as its dictionary describes them.** A clean .csv file with its `.dictionary.json` beside it (File › Open Data in the window now finds it), its workbook, and its .dta file with the missing codes it wrote as `.a` come in with their labels, value labels, measures, roles and missing codes.
 - **Closing the window with unsaved changes asks first.** The X now offers the same Save, Don't save and Cancel choice as opening another file; before, the window closed without asking and the work could only be found again under Recover unsaved work.
+- **Pressing F5 or Ctrl+R with unsaved changes no longer freezes the window.** The browser's reload keys (F5 and Ctrl+R, with or without Shift) do nothing in the app window, and right-clicking shows the browser's menu (with its Refresh) only in text boxes and on selected text; before, a reload with unsaved changes left the window waiting for ever.
 - In Variable View, a missing-values cell that also has a range (such as `99 and 97 to 98`) keeps it inside the cell instead of running over the Measure column.
 - Opening the window from the source (`tauri dev`) works again: the interface's start and build commands now point at `app/ui` from the folder Tauri runs them in.
 
