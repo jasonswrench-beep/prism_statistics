@@ -28,11 +28,12 @@ they belong to (November 2026 list). Tick a box when it's done; add what you fou
 
 ## Item 2. Test scoring and item analysis
 
-- [ ] **Run it in the window once.** Open `crates/prism-engine/tests/reference/item_letters.csv`, choose Analyze ›
+- [x] **Run it in the window once.** Open `crates/prism-engine/tests/reference/item_letters.csv`, choose Analyze ›
   Scale › Test Scoring and Item Analysis, move q01 to q12 into Items and type the key
   `B, A, D/B, C, B, A, C, D, B, AC, C, D`. Expected: N = 119, KR-20 = .62, KR-21 = .58, and the checks name q12 as
   correlating negatively with the rest of the test. The figures are tested; the dialog has been checked only by its
   unit tests, not by eye.
+  Run on 2026-12-09 in a browser through `prism serve` (the same interface): N = 119, KR-20 = .62, KR-21 = .56 (R's 0.558; this item said .58 by mistake), q12 named as correlating negatively.
 - [ ] **Decide the two labels.** The shared test set asks for "Point-biserial (total includes the question)" and
   "Corrected item-total r (total leaves the item out)". Item Analysis shows both, and Reliability Analysis now shows
   the second. If you want other words, change them in openstage-core first (its TESTING-TODO asks the same).
@@ -60,30 +61,34 @@ they belong to (November 2026 list). Tick a box when it's done; add what you fou
 - [ ] **Decide the case-table layout.** R6 in `CORE-REQUESTS.md` proposes a `.pstat` profile for PrismQDA's case table.
   Meanwhile Data › Add Variables takes a `.pstat` file, so a case table saved as a project merges onto survey data by
   its case id (tested through the API, not yet in the window).
-- [ ] **Try Add Variables with a project in the window once.** Open any survey CSV with a `case_id` column, then Data ›
+- [x] **Try Add Variables with a project in the window once.** Open any survey CSV with a `case_id` column, then Data ›
   Add Variables and choose a `.pstat` file that also has `case_id`. The file picker should now list `.pstat` files.
+  Tried on 2026-12-09 in a browser with a synthetic survey file and `case-table.pstat`: the picker takes `.pstat`, case_id is offered as the key, and the merge added 11 variables (4 of 5 cases matched). The key starts unticked and Merge was greyed out without a word; it now says to tick the key. The window's own dialog was not tried.
 
 ## Item 6. Item fit and M2
 
-- [ ] **Look at the new tables once.** Open `crates/prism-engine/tests/reference/lsat7.csv`, run Analyze › Scale › Item
+- [x] **Look at the new tables once.** Open `crates/prism-engine/tests/reference/lsat7.csv`, run Analyze › Scale › Item
   Response Theory on i1 to i5 with the 2PL model. Expected: a "Limited-information model fit" table with M2 = 11.94,
   df = 5, RMSEA = .037 [.009, .065], SRMSR = .032, TLI = .937, CFI = .968 (mirt's values), and an "Item fit" table with
   S-X² for each item. With `science.csv` (four items, four categories) the M2 table is missing and a check says M2 could
   not be computed, which is what mirt does too.
+  Run on 2026-12-09 in a browser: the M2 table and the item fit table as expected, and with `science.csv` the check that M2 could not be computed. The paragraph said "*M*2(5) = 11.94, = .036", without its *p*; fixed.
 - [ ] **The wording of the fit check.** It flags RMSEA or SRMSR above .08 as "Review needed" and names items whose S-X²
   is significant at .05 without adjusting for the number of items. Say if you want a different cut or an adjustment
   (mirt's itemfit takes one).
 
 ## Item 7. Training evaluation
 
-- [ ] **Run the report once in the window.** File › Open Example Data › Training evaluation, then Analyze › Training
+- [x] **Run the report once in the window.** File › Open Example Data › Training evaluation, then Analyze › Training
   Evaluation (Kirkpatrick Levels): react_1 to react_4 into Reaction; pre_test then post_test into Learning before and
   after; behav_pre then behav_post into Behavior before and after; errors_pre then errors_post into Results; 20 as the
   test points possible. Expected: Learning mean gain 3.88 points, d_z = 1.69, normalized gain .35; Behavior N = 54 (six
   not rated at follow-up). The figures are tested against R; the dialog has not been tried by eye, and it has eight
   boxes, so say whether it is clear enough or should be split by level.
-- [ ] **Try the blank template.** The same dialog's "Blank template" button opens the variables with no cases. Check
+  Run on 2026-12-09 in a browser with the boxes as above: Learning mean gain 3.93 points, d_z = 1.69, normalized gain .36 (the 3.88 and .35 above were wrong; R gives 3.933 and 0.357), Behavior N = 54. The paragraph left out the *p* of both learning sentences; fixed. Still for you: whether eight boxes in one dialog are clear enough.
+- [x] **Try the blank template.** The same dialog's "Blank template" button opens the variables with no cases. Check
   that you can type cases into Data View from there.
+  Tried on 2026-12-09: it opened browse only, with no row to type a case into. It now opens ready for typing, and a typed case is added.
 - [ ] **A real xAPI export.** Only hand-made statements have been read. If any of your LMSs or an LRS can export
   statements as JSON, open one (File › Open data, choose the .json file) and check the verbs, activities and scores.
   Learners show as "Learner 1", "Learner 2"; nothing identifying is read.
@@ -111,12 +116,14 @@ never runs in the private repository, where Mac minutes are charged. The unsigne
 
 ## Core's second round (PSTAT-1 1.1, test set 1.1.0)
 
-- [ ] **Open a profile-2 file in the window.** Double-click
+- [x] **Open a profile-2 file in the window.** Double-click
   `crates/prism-engine/tests/reference/c3-item-analysis/cases/letters-60/letters-60.pstat`. The banner should offer
   "Item analysis of the answers marked, with the file's key" first; it should open with r01 to r11 and the key
   `C, A, D, B, A, D, B, B/E, AC, B, *` filled in, and the result should show the options by score group.
-- [ ] **Open a case table.** Double-click `crates/prism-engine/tests/reference/pstat-examples/case-table.pstat` (the
+  Opened on 2026-12-09 in a browser (Open project with its path): the banner offers the item analysis with the file's key first. It was preceded by an empty "A project from another version" notice naming OpenAssess as a PrismStatistics version; it no longer appears. Double-clicking in the window was not tried.
+- [x] **Open a case table.** Double-click `crates/prism-engine/tests/reference/pstat-examples/case-table.pstat` (the
   spec's example): the banner should offer code frequencies and excerpts per case.
+  Opened on 2026-12-09 in a browser: the banner offers how many cases each code appears in, excerpts per case, and the joint display; the first two run. The same empty notice as above, now gone.
 - [x] **Publishing and the core.** The core went public on 2026-11-15, so the public `prism_statistics` copy builds
   its statistics from the core's tag like this one. Publishing waits only on your word.
 - [x] **Student ids in profile 2.** Answered 2026-11-15: ids and names are both fine, since the files stay on the
@@ -139,11 +146,12 @@ never runs in the private repository, where Mac minutes are charged. The unsigne
 
 ## After 0.2.1
 
-- [ ] **Subscores in the window.** Open `crates/prism-engine/tests/reference/item_letters.csv`, run Test Scoring and
+- [x] **Subscores in the window.** Open `crates/prism-engine/tests/reference/item_letters.csv`, run Test Scoring and
   Item Analysis on q01 to q12 with the key `B, A, D/B, C, B, A, C, D, B, AC, C, D`, and in **Subscores: a label for
   each item** type `2; 2; 2; 10; 10; 10; 10; 1; 1; ; 3;` with **The labels are** `Chapter`. The table "Subscores by
   chapter" should list 1, 2, 3, 10 in that order, chapter 3 with no reliability, and a note that q10 and q12 have no
   chapter. A wrong number of labels should be refused with a sentence saying so.
+  Run on 2026-12-09 in a browser: chapters 1, 2, 3, 10 in that order, chapter 3 without reliability, the note naming q10 and q12, and three labels for twelve items refused with "The subscore labels give 3 places for 12 items; give one per item, separated by semicolons."
 - [ ] **Question details from OpenAssess.** When OpenAssess writes a results file whose questions have a chapter,
   objective or Bloom level, open it: the banner should offer "Item analysis of the points, with subscores by …" for
   each. (The core's sample files leave the details empty, so only the tests have tried this so far.)

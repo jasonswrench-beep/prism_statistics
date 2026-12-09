@@ -62,6 +62,13 @@ type OpenDataReply = { choose_sheet: string[] } | { report: ImportReport; datase
 type Screen = 'home' | 'data' | 'output' | 'report' | 'script' | 'record';
 type DataTab = 'data' | 'variables';
 
+/** Who saved a project: a version number is PrismStatistics', anything else names the program that wrote it. */
+function savedBy(v: string | null | undefined): string {
+  const t = (v ?? '').trim();
+  if (!t) return 'another program';
+  return /^\d/.test(t) ? `PrismStatistics ${t}` : t;
+}
+
 export function App() {
   const [dataset, setDataset] = useState<DatasetInfo | null>(null);
   const [cases, setCases] = useState<DataSettings>({});
@@ -191,6 +198,11 @@ export function App() {
       setHelp(undefined);
       const r = await call<Exclude<OpenDataReply, { choose_sheet: string[] }>>('open_example', { id, blank });
       opened(r, r.dataset.name);
+      // A blank template has no cases yet, so it opens ready for typing, as a new dataset does.
+      if (blank) {
+        setEntering(true);
+        say(`Opened the blank template of ${r.dataset.name}: ${r.dataset.variables.length} variables and no cases. Type each case in a row.`);
+      }
     } catch (e) {
       setError((e as Error).message);
     }
@@ -741,7 +753,7 @@ export function App() {
         <span className="proj">{rail.find((r) => r.id === screen)?.label}</span>
         {project && <span className={`saved ${project.dirty ? 'unsaved' : ''}`}>{project.dirty ? (project.path ? 'Unsaved changes' : 'Not saved yet') : 'Saved'}</span>}
         {project?.read_only && (
-          <span className="saved unsaved" title={`Saved by PrismStatistics ${project.read_only} in a newer project format: open read-only`}>
+          <span className="saved unsaved" title={`Saved by ${savedBy(project.read_only)} in a newer project format: open read-only`}>
             Read-only
           </span>
         )}
@@ -1127,7 +1139,7 @@ export function App() {
           }
         >
           <p>
-            Saved by {migration.saved_by ? `PrismStatistics ${migration.saved_by}` : 'another program'}; this is PrismStatistics {migration.now}.
+            Saved by {savedBy(migration.saved_by)}; this is PrismStatistics {migration.now}.
           </p>
           <ul className="checklist">
             {migration.notes.map((n) => (

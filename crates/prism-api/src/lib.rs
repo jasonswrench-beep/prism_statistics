@@ -308,6 +308,10 @@ fn migration_report(opened: &project::Opened, results: &[OutputItem]) -> Option<
     if !stale.is_empty() {
         notes.push(format!("{} result{} out of date here, because the method or its defaults changed between versions (the changelog says how); every result is kept, and Run again updates it: {}.", stale.len(), if stale.len() == 1 { " is" } else { "s are" }, stale.join("; ")));
     }
+    // A file another program wrote (an OpenAssess results file, say) that this version reads whole has nothing to report.
+    if notes.is_empty() {
+        return None;
+    }
     Some(json!({ "saved_by": by, "now": now, "newer_format": opened.newer_format, "read_only": opened.newer_format, "unknown": opened.unknown, "out_of_date": stale, "notes": notes }))
 }
 
@@ -3665,6 +3669,8 @@ mod tests {
         std::fs::copy(reference.join("c3-item-analysis/cases/letters-60/letters-60.pstat"), &path).unwrap();
         let mut s = Session::new();
         let r = s.handle("open_project", json!({ "path": path.to_string_lossy() })).unwrap();
+        // Written by another program and read whole, so there is no "another version" notice to show.
+        assert!(r.get("migration").is_none(), "{}", r["migration"]);
         let offer = &r["profile"];
         assert!(offer["about"].as_str().unwrap().contains("the letters marked and the key"), "{offer}");
         let first = &offer["suggestions"][0];

@@ -161,7 +161,15 @@ export function AddVariablesDialog({ dataset, onClose, onDone }: { dataset: Data
       footer={<Footer onClose={onClose} onRun={() => other && run('merge_variables', { file_name: other.file_name, base64: other.base64, keys, join })} disabled={!other || keys.length === 0 || !!preview?.many_to_many} running={running} action="Merge" />}
     >
       <p className="fieldhint">Adds another file’s variables, matching cases on key variables that both files share (such as an ID). A key can repeat in one file (one-to-many) but not in both.</p>
-      <OtherFile other={other} setOther={setOther} setError={setError} />
+      <OtherFile
+        other={other}
+        setOther={(o) => {
+          // Keys ticked for an earlier file may not be in this one.
+          setKeys([]);
+          setOther(o);
+        }}
+        setError={setError}
+      />
       {other && (
         <fieldset className="pickbox" style={{ maxHeight: 160, overflowY: 'auto', border: '1px solid var(--line, #ccc)', padding: 8, marginTop: 8 }}>
           <legend className="fieldlabel">Key variables (in both files)</legend>
@@ -171,6 +179,7 @@ export function AddVariablesDialog({ dataset, onClose, onDone }: { dataset: Data
               <input type="checkbox" checked={keys.includes(v.name)} onChange={(e) => setKeys(e.target.checked ? [...keys, v.name] : keys.filter((k) => k !== v.name))} /> {v.name}
             </label>
           ))}
+          {candidates.length > 0 && keys.length === 0 && <div className="fieldhint">Tick the variable that identifies a case in both files to merge.</div>}
         </fieldset>
       )}
       <fieldset className="cfaest">

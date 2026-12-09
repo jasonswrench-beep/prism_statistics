@@ -2021,7 +2021,7 @@ fn irt_paragraph(r: &ResultBundle) -> Option<String> {
     if let (Some(m2), Some(df), Some(p), Some(rmsea), Some(srmsr)) = (r.number("m2"), r.number("m2.df"), r.number("m2.p"), r.number("m2.rmsea"), r.number("m2.srmsr")) {
         let star = if r.title == "Graded Response Model" { "*" } else { "" };
         text += &format!(
-            " Limited-information fit was *M*2{star}({}) = {}, {}, RMSEA = {}, 90% CI [{}, {}], SRMSR = {}.",
+            " Limited-information fit was *M*2{star}({}) = {}, *p* {}, RMSEA = {}, 90% CI [{}, {}], SRMSR = {}.",
             df as usize,
             num(m2, 2),
             crate::apa::p_clause(p),
@@ -2587,14 +2587,14 @@ fn kirkpatrick_paragraph(r: &ResultBundle) -> Option<String> {
     }
     for (key, what) in [("learning.1", "Test scores"), ("behavior.1", "Ratings of on-the-job behavior"), ("results.1", "The results measure")] {
         let (Some(pre), Some(post), Some(t), Some(df), Some(p), Some(d)) = (r.number(&format!("{key}.pre.mean")), r.number(&format!("{key}.post.mean")), r.number(&format!("{key}.t")), r.number(&format!("{key}.df")), r.number(&format!("{key}.p")), r.number(&format!("{key}.d"))) else { continue };
-        let mut s = format!("{what} went from *M* = {} before to *M* = {} after, *t*({}) = {}, {}, *d_z* = {}", num(pre, 2), num(post, 2), df as usize, num(t, 2), crate::apa::p_clause(p), num(d, 2));
+        let mut s = format!("{what} went from *M* = {} before to *M* = {} after, *t*({}) = {}, *p* {}, *d*<sub>z</sub> = {}", num(pre, 2), num(post, 2), df as usize, num(t, 2), crate::apa::p_clause(p), num(d, 2));
         if let Some(g) = r.number(&format!("{key}.hake")) {
             s += &format!(", a normalized gain of {}", no_leading_zero(g, 2));
         }
         parts.push(s + ".");
     }
     if let (Some(pre), Some(post), Some(t), Some(df), Some(p)) = (r.number("learning.groups.pre.mean"), r.number("learning.groups.post.mean"), r.number("learning.groups.t"), r.number("learning.groups.df"), r.number("learning.groups.p")) {
-        let mut s = format!("Scores after the training (*M* = {}) were compared with scores before it (*M* = {}) by Welch's test, *t*({}) = {}, {}", num(post, 2), num(pre, 2), num(df, 2), num(t, 2), crate::apa::p_clause(p));
+        let mut s = format!("Scores after the training (*M* = {}) were compared with scores before it (*M* = {}) by Welch's test, *t*({}) = {}, *p* {}", num(post, 2), num(pre, 2), num(df, 2), num(t, 2), crate::apa::p_clause(p));
         if let Some(g) = r.number("learning.groups.hake") {
             s += &format!(", a normalized gain of {}", no_leading_zero(g, 2));
         }

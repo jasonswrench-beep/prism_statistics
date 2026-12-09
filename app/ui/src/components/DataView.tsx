@@ -476,7 +476,7 @@ export function DataView({ dataset, onEdited, onGrew, onCopied, request, enterin
           </span>
         )}
         <span className="muted">
-          {dataset.rows.toLocaleString()} cases · {dataset.variables.length} variables · empty cells are blank; <i>italic amber</i> values are user-missing codes
+          {dataset.rows.toLocaleString()} {dataset.rows === 1 ? 'case' : 'cases'} · {dataset.variables.length} {dataset.variables.length === 1 ? 'variable' : 'variables'} · empty cells are blank; <i>italic amber</i> values are user-missing codes
           {entryRow ? ' · type in the last row to add a case' : ''}
         </span>
       </div>

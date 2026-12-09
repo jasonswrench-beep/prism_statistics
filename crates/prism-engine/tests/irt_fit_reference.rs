@@ -57,6 +57,12 @@ fn rasch_and_2pl_fit_match_mirt() {
 }
 
 #[test]
+fn the_paragraph_gives_the_p_of_m2() {
+    let text = prism_engine::templates::paragraph(&fit("lsat7.csv", "graded")).unwrap();
+    assert!(text.contains("*M*2(5) = 11.94, *p* = .036, RMSEA = .037"), "{text}");
+}
+
+#[test]
 fn graded_model_fit_matches_mirt() {
     let sci = fit("science.csv", "graded");
     assert!(compare(&sci, "grm") >= 16);

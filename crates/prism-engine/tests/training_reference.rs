@@ -60,6 +60,8 @@ fn every_level_matches_r() {
     assert!(n > 50, "only {n}");
     // Behavior has six cases fewer than the others: each level uses its own complete cases.
     assert_eq!(b.number("behavior.1.n"), Some(54.0));
+    let text = prism_engine::templates::paragraph(&b).unwrap();
+    assert!(text.contains("*t*(59) = 13.09, *p* < .001, *d*<sub>z</sub> = 1.69"), "{text}");
     assert_eq!(b.number("learning.1.n"), Some(60.0));
     assert!(b.diagnostics.iter().any(|d| d.id == "design" && d.message.contains("comparison group")));
     assert_eq!(b.tables[0].id, "summary");
@@ -82,6 +84,8 @@ fn learning_from_two_unlinked_groups_matches_welch() {
     let spec = Spec { learning_groups: Some(Grouped { score: "score".into(), time: "time".into(), pre: "1".into(), post: "2".into() }), learning_max: Some(20.0), level: 0.95, ..Default::default() };
     let b = kirkpatrick::run(&ds, &spec).unwrap();
     assert!(check(&b, |k| k.starts_with("learning.groups")) >= 10);
+    let text = prism_engine::templates::paragraph(&b).unwrap();
+    assert!(text.contains("by Welch's test, *t*(") && text.contains(", *p* "), "{text}");
     // Levels with nothing chosen are named as not covered.
     assert!(b.diagnostics.iter().any(|d| d.id == "levels" && d.message.contains("1, 3")), "{:?}", b.diagnostics);
 }
