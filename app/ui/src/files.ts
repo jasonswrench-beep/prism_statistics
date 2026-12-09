@@ -12,6 +12,18 @@ export async function chooseProjectToOpen(): Promise<string | null | undefined> 
   return typeof picked === 'string' ? picked : null;
 }
 
+/** The data files File › Open Data offers. */
+export const DATA_EXTENSIONS = ['csv', 'tsv', 'txt', 'xlsx', 'xlsm', 'sav', 'zsav', 'dta', 'sas7bdat', 'jasp', 'json'];
+
+/** The data file to open, by its path, so the engine can find what sits beside it (a Prism Codebook dictionary, a
+ * .sas7bcat catalog). undefined in a browser, where a file input chooses the file instead. */
+export async function chooseDataToOpen(): Promise<string | null | undefined> {
+  if (!inTauri()) return undefined;
+  const { open } = await import('@tauri-apps/plugin-dialog');
+  const picked = await open({ multiple: false, directory: false, filters: [{ name: 'Data files', extensions: DATA_EXTENSIONS }] });
+  return typeof picked === 'string' ? picked : null;
+}
+
 export async function chooseProjectToSave(suggested: string): Promise<string | null | undefined> {
   if (!inTauri()) return undefined;
   const { save } = await import('@tauri-apps/plugin-dialog');

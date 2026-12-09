@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Prism Codebook's files open as its dictionary describes them.** A clean .csv file with its `.dictionary.json` beside it (File › Open Data in the window now finds it), its workbook, and its .dta file with the missing codes it wrote as `.a` come in with their labels, value labels, measures, roles and missing codes.
+- Opening the window from the source (`tauri dev`) works again: the interface's start and build commands now point at `app/ui` from the folder Tauri runs them in.
+
 ## 1.0.1
 
 A signed Mac version for Apple silicon Macs, alongside the Windows one.

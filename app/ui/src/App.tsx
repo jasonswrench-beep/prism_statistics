@@ -49,7 +49,7 @@ import { DataSettingsDialog, settingChips, type DataSettings } from './component
 import { VariableView } from './components/VariableView';
 import logo from './assets/PrismStatistics.svg';
 import { SharedSheetDialog, Modal, PathDialog, SheetDialog, UnsavedDialog } from './components/Modal';
-import { chooseDataPath, chooseExportPath, type ExportFormat, chooseProjectToOpen, chooseProjectToSave, download, fileToBase64, PROJECT_EXT } from './files';
+import { chooseDataPath, chooseDataToOpen, chooseExportPath, type ExportFormat, chooseProjectToOpen, chooseProjectToSave, download, fileToBase64, PROJECT_EXT } from './files';
 import { ANALYSES, dialogFor, restore } from './analyses';
 import type { AiStatus, DatasetInfo, ImportReport, Migration, OutputItem, ProfileOffer, ProjectState, TTestSpec } from './types';
 
@@ -196,7 +196,12 @@ export function App() {
   };
 
   const openFile = async () => {
-    if (await okToReplace()) fileRef.current?.click();
+    if (!(await okToReplace())) return;
+    // In the window the file is chosen by its path, so a Prism Codebook dictionary or a .sas7bcat catalog beside it is
+    // found; in a browser (the test server) a file input chooses it.
+    const path = await chooseDataToOpen();
+    if (path === undefined) fileRef.current?.click();
+    else if (path) await loadPath(path);
   };
 
   /** Opens a project: the one given (a double-clicked .pstat file), or one the user chooses. */
@@ -264,6 +269,30 @@ export function App() {
     }
   };
 
+  /** Opens a data file the window chose by its path. A CSV file with Prism Codebook's dictionary beside it opens as the
+   * dictionary describes it; any other text file shows the import preview first. */
+  const loadPath = async (path: string, sheet?: string) => {
+    setError(null);
+    const name = fileName(path);
+    try {
+      if (!sheet && isTextFile(name)) {
+        const { dictionary } = await call<{ dictionary: string | null }>('dictionary_beside', { path });
+        if (!dictionary) {
+          setImporting({ kind: 'path', fileName: name, path });
+          return;
+        }
+      }
+      const r = await call<OpenDataReply>('open_file', { path, sheet });
+      if ('choose_sheet' in r) {
+        setSheetChoice({ fileName: name, sheets: r.choose_sheet, pick: (s) => loadPath(path, s) });
+        return;
+      }
+      opened(r, name);
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
+
   /** Opens an online spreadsheet shared as "anyone with the link". Throws so the dialog can show the reason. */
   const loadSharedSheet = async (url: string, sheet?: string) => {
     setError(null);
@@ -282,9 +311,11 @@ export function App() {
     const r =
       importing.kind === 'file'
         ? await call<Exclude<OpenDataReply, { choose_sheet: string[] }>>('open_bytes', { file_name: importing.fileName, base64: importing.base64, options })
-        : await call<Exclude<OpenDataReply, { choose_sheet: string[] }>>('paste_dataset', { text, options });
+        : importing.kind === 'path'
+          ? await call<Exclude<OpenDataReply, { choose_sheet: string[] }>>('open_file', { path: importing.path, options })
+          : await call<Exclude<OpenDataReply, { choose_sheet: string[] }>>('paste_dataset', { text, options });
     setImporting(null);
-    opened(r, importing.kind === 'file' ? importing.fileName : 'the pasted data');
+    opened(r, importing.kind === 'paste' ? 'the pasted data' : importing.fileName);
   };
 
   /** File › New Dataset: no variables and no cases, ready for typing (FAM-01, DAT-04). */

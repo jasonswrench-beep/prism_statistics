@@ -429,6 +429,13 @@ impl Session {
 
     fn dispatch(&mut self, command: &str, args: Value) -> Result<Value, String> {
         match command {
+            "dictionary_beside" => {
+                // Whether Prism Codebook's dictionary sits beside a CSV file. The window then opens the file by its path,
+                // as the dictionary describes it, instead of showing the text import preview.
+                let a: PathArgs = parse(args)?;
+                let found = prism_engine::codebook::dictionary_path(&local_path(&a.path)?);
+                Ok(json!({ "dictionary": found.as_ref().and_then(|p| p.file_name()).and_then(|n| n.to_str()) }))
+            }
             "open_file" => {
                 let a: PathArgs = parse(args)?;
                 let bytes = std::fs::read(local_path(&a.path)?).map_err(|e| format!("Could not read the file: {e}"))?;
@@ -3428,6 +3435,31 @@ mod tests {
         assert_eq!(r["blocks"].as_array().unwrap().iter().filter(|b| b["kind"] == "result").count(), 2);
         assert!(s.handle("export", json!({ "format": "pdf", "report": true })).is_ok());
         assert!(s.handle("export", json!({ "format": "docx", "report": true })).is_ok());
+    }
+
+    #[test]
+    fn a_codebook_csv_opens_by_its_path_with_its_dictionary() {
+        let dir = std::env::temp_dir().join(format!("prism-dictionary-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let csv = dir.join("clean.csv");
+        std::fs::write(&csv, "id,q1\n0007,2\n0010,99\n").unwrap();
+        let path = csv.to_str().unwrap();
+        let mut s = Session::new();
+        // The window asks first, and shows the text import preview when there is no dictionary.
+        assert!(s.handle("dictionary_beside", json!({ "path": path })).unwrap()["dictionary"].is_null());
+        std::fs::write(
+            dir.join("clean.dictionary.json"),
+            r#"{"format":"prism-codebook-dictionary","formatVersion":1,"variables":[
+                {"name":"id","label":"","type":"text","level":"nominal","role":"identifier","valueLabels":[],"missing":{"codes":[]}},
+                {"name":"q1","label":"I like it","type":"numeric","level":"ordinal","role":"normal","valueLabels":[],"missing":{"codes":[{"value":99.0,"meaning":"Refused"}]}}]}"#,
+        )
+        .unwrap();
+        assert_eq!(s.handle("dictionary_beside", json!({ "path": path })).unwrap()["dictionary"], "clean.dictionary.json");
+        s.handle("open_file", json!({ "path": path })).unwrap();
+        let ds = &s.project.as_ref().unwrap().dataset;
+        assert_eq!(ds.columns[0], Column::Text(vec![Some("0007".into()), Some("0010".into())]));
+        assert_eq!((ds.variables[1].label.as_str(), ds.variables[1].missing_values.clone()), ("I like it", vec![99.0]));
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

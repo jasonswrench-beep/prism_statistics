@@ -28,7 +28,7 @@ interface Preview {
 }
 
 /** Where the text comes from: a file's bytes, or text pasted into the dialog. */
-export type PreviewSource = { kind: 'file'; fileName: string; base64: string } | { kind: 'paste' };
+export type PreviewSource = { kind: 'file'; fileName: string; base64: string } | { kind: 'path'; fileName: string; path: string } | { kind: 'paste' };
 
 const ENCODINGS: [string, string][] = [
   ['UTF-8', 'UTF-8 (most files)'],
@@ -79,7 +79,7 @@ export function ImportPreviewDialog({ source, onOpen, onClose }: { source: Previ
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const pasteRef = useRef<HTMLTextAreaElement>(null);
-  const name = source.kind === 'file' ? source.fileName : text.split('\n')[0]?.includes('\t') ? 'Pasted data.tsv' : 'Pasted data.csv';
+  const name = source.kind !== 'paste' ? source.fileName : text.split('\n')[0]?.includes('\t') ? 'Pasted data.tsv' : 'Pasted data.csv';
 
   useEffect(() => {
     if (source.kind === 'paste') pasteRef.current?.focus();
@@ -89,7 +89,12 @@ export function ImportPreviewDialog({ source, onOpen, onClose }: { source: Previ
     if (source.kind === 'paste' && !text.trim()) return setPreview(null);
     let live = true;
     const t = window.setTimeout(() => {
-      const args = source.kind === 'file' ? { file_name: source.fileName, base64: source.base64, options: chosen } : { file_name: name, text, options: chosen };
+      const args =
+        source.kind === 'file'
+          ? { file_name: source.fileName, base64: source.base64, options: chosen }
+          : source.kind === 'path'
+            ? { file_name: source.fileName, path: source.path, options: chosen }
+            : { file_name: name, text, options: chosen };
       call<Preview>('preview_text', args).then(
         (p) => live && (setPreview(p), setError(null)),
         (e: Error) => live && (setError(e.message), setPreview(null)),
@@ -156,7 +161,7 @@ export function ImportPreviewDialog({ source, onOpen, onClose }: { source: Previ
         </label>
       )}
       <div className="importopts" role="group" aria-label="How to read the text">
-        {source.kind === 'file' && select('Encoding', 'encoding', ENCODINGS)}
+        {source.kind !== 'paste' && select('Encoding', 'encoding', ENCODINGS)}
         {select('Delimiter', 'delimiter', DELIMITERS)}
         {select('Decimal mark', 'decimal', MARKS)}
         {select('Between thousands', 'thousands', THOUSANDS)}
@@ -177,7 +182,7 @@ export function ImportPreviewDialog({ source, onOpen, onClose }: { source: Previ
       )}
       {preview && (
         <>
-          {source.kind === 'file' && (
+          {source.kind !== 'paste' && (
             <details className="rawlines" open>
               <summary>
                 The file as it is ({preview.lines.length < preview.total_lines ? `first ${preview.lines.length} of ${preview.total_lines.toLocaleString()} lines` : `${preview.total_lines} lines`})
@@ -230,7 +235,7 @@ export function ImportPreviewDialog({ source, onOpen, onClose }: { source: Previ
             </ul>
           )}
           <p className="fieldhint">
-            {source.kind === 'file'
+            {source.kind !== 'paste'
               ? 'The settings are kept with the import, so the R script reads the file the same way. Workbooks, .sav, .dta and other files open without this step.'
               : 'Pasted data have no file to open again; File › Export › Data keeps a copy.'}
           </p>
