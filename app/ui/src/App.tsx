@@ -214,10 +214,10 @@ export function App() {
     // found; in a browser (the test server) a file input chooses it.
     const path = await chooseDataToOpen();
     if (path === undefined) fileRef.current?.click();
+    else if (path && path.toLowerCase().endsWith(`.${PROJECT_EXT}`)) await openProject(path);
     else if (path) await loadPath(path);
   };
 
-  /** Opens a project: the one given (a double-clicked .pstat file), or one the user chooses. */
   /** File › Open for Review: a copy of a submitted project, which saving never replaces. */
   const openForReview = async () => {
     if (!(await okToReplace())) return;
@@ -238,6 +238,7 @@ export function App() {
     }
   };
 
+  /** Opens a project: the one given (a double-clicked .pstat file, or one chosen under Open data), or one the user chooses. */
   const openProject = async (given?: string) => {
     let path: string | null | undefined = given;
     if (!path) {

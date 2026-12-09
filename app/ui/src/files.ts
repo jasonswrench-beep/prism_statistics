@@ -20,7 +20,16 @@ export const DATA_EXTENSIONS = ['csv', 'tsv', 'txt', 'xlsx', 'xlsm', 'sav', 'zsa
 export async function chooseDataToOpen(): Promise<string | null | undefined> {
   if (!inTauri()) return undefined;
   const { open } = await import('@tauri-apps/plugin-dialog');
-  const picked = await open({ multiple: false, directory: false, filters: [{ name: 'Data files', extensions: DATA_EXTENSIONS }] });
+  // A project chosen here opens as a project (File › Open project), since people look for it under Open data too.
+  const picked = await open({
+    multiple: false,
+    directory: false,
+    filters: [
+      { name: 'Data files and projects', extensions: [...DATA_EXTENSIONS, PROJECT_EXT] },
+      { name: 'Data files', extensions: DATA_EXTENSIONS },
+      { name: 'PrismStatistics project', extensions: [PROJECT_EXT] },
+    ],
+  });
   return typeof picked === 'string' ? picked : null;
 }
 

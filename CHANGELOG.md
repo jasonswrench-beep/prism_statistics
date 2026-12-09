@@ -9,6 +9,7 @@
 - **Result paragraphs give every *p*.** Three sentences left out the *p* before its value: the limited-information fit of Item Response Theory ("*M*2(5) = 11.94, = .036") and the paired and two-group learning sentences of the Training Evaluation report ("*t*(59) = 13.09, < .001"). The Training Evaluation report now also writes *d*<sub>z</sub> as the t tests do.
 - **A blank template opens ready for typing.** File › Open Example Data › Blank template opened the variables with Data View set to browse only, so there was no row to type the first case into.
 - **A file another program wrote opens without an empty notice.** Opening an OpenAssess results file or a PrismQDA case table showed "A project from another version" with nothing to say, naming the program as a PrismStatistics version; it now opens straight away, and a notice that has something to say names the program as it is.
+- **File › Open data also opens projects.** Its dialog lists .pstat files beside the data files, and choosing one opens it as File › Open project does, since that is where many people look for it first.
 - Add Variables says to tick the key variable when none is ticked, instead of leaving Merge greyed out without a word, and forgets the keys ticked for a file when another is chosen.
 - Data View says "1 case" and "1 variable".
 - In Variable View, a missing-values cell that also has a range (such as `99 and 97 to 98`) keeps it inside the cell instead of running over the Measure column.
