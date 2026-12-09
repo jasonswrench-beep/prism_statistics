@@ -3,6 +3,7 @@
 ## Unreleased
 
 - **Prism Codebook's files open as its dictionary describes them.** A clean .csv file with its `.dictionary.json` beside it (File › Open Data in the window now finds it), its workbook, and its .dta file with the missing codes it wrote as `.a` come in with their labels, value labels, measures, roles and missing codes.
+- In Variable View, a missing-values cell that also has a range (such as `99 and 97 to 98`) keeps it inside the cell instead of running over the Measure column.
 - Opening the window from the source (`tauri dev`) works again: the interface's start and build commands now point at `app/ui` from the folder Tauri runs them in.
 
 ## 1.0.1

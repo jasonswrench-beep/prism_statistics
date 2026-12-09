@@ -185,6 +185,9 @@ table.dg{border-collapse:separate;border-spacing:0;font-size:13px;font-feature-s
 table.dg:not(.vv){table-layout:fixed}
 table.dg:not(.vv) th,table.dg:not(.vv) td{overflow:hidden;text-overflow:ellipsis}
 .vv td.missing{min-width:170px}
+.vv .misscell{display:flex;align-items:center;gap:6px}
+.vv .misscell input{flex:0 1 auto;width:auto;field-sizing:content;min-width:40px}
+.vv .misscell .fieldhint{flex:none}
 .vv td.meas{min-width:130px}
 table.dg .sp{padding:0;border:0;background:transparent}
 table.dg tr.sp td{padding:0;border:0;height:auto}

@@ -81,6 +81,7 @@ export function VariableView({ dataset, onChange }: { dataset: DatasetInfo; onCh
                   </button>
                 </td>
                 <td className="missing">
+                  <div className="misscell">
                   <input
                     aria-label={`Missing-value codes for ${v.name}`}
                     placeholder="None (e.g. -9, 99)"
@@ -97,6 +98,7 @@ export function VariableView({ dataset, onChange }: { dataset: DatasetInfo; onCh
                     onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()}
                   />
                   {v.missing_ranges?.length ? <span className="fieldhint">{v.missing_values.length ? ' and ' : ''}{v.missing_ranges.map(([lo, hi]) => `${lo} to ${hi}`).join(', ')}</span> : null}
+                  </div>
                 </td>
                 <td className="meas">
                   <span className="measure">
