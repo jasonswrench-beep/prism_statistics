@@ -209,6 +209,15 @@ pub(crate) fn csv_cells(bytes: &[u8]) -> Option<(Vec<String>, Vec<Vec<RawCell>>)
     Some((headers, rows))
 }
 
+/// The opening message's words for text missing codes, which are made empty because only numbers can be declared
+/// missing here. Shared with the .sav reader.
+pub(crate) const TEXT_CODES_BLANKED: &str = "Cells holding a missing code of a text variable were made empty, so they count as missing (only numbers can be declared missing here):";
+
+/// "1 cell", "3 cells".
+pub(crate) fn cells_word(n: usize) -> String {
+    if n == 1 { "1 cell".into() } else { format!("{n} cells") }
+}
+
 /// The dataset, every column read as the dictionary says. None when the dictionary doesn't describe these columns (other
 /// names, or a value that isn't what its type says), so the file is read the usual way.
 pub(crate) fn build(name: &str, headers: &[String], rows: &[Vec<RawCell>], dict: &[Entry], report: &mut ImportReport) -> Option<Dataset> {
@@ -220,7 +229,26 @@ pub(crate) fn build(name: &str, headers: &[String], rows: &[Vec<RawCell>], dict:
     for (j, e) in dict.iter().enumerate() {
         let cells: Vec<RawCell> = rows.iter().map(|r| r.get(j).cloned().unwrap_or(RawCell::Empty)).collect();
         let (column, date) = match e.kind {
-            Kind::Text => (Column::Text(cells.iter().map(|c| (!matches!(c, RawCell::Empty)).then(|| cell_text(c))).collect()), None),
+            Kind::Text => {
+                // Only numbers can be declared missing here, so a cell holding one of the variable's text missing
+                // codes is made empty (system missing), and the message counts them.
+                let mut blanked = 0;
+                let v: Vec<Option<String>> = cells
+                    .iter()
+                    .map(|c| (!matches!(c, RawCell::Empty)).then(|| cell_text(c)))
+                    .map(|t| match t {
+                        Some(t) if e.text_codes.contains(&t) => {
+                            blanked += 1;
+                            None
+                        }
+                        t => t,
+                    })
+                    .collect();
+                if !e.text_codes.is_empty() {
+                    text_codes.push(format!("{} ({}: {})", e.name, e.text_codes.join(", "), cells_word(blanked)));
+                }
+                (Column::Text(v), None)
+            }
             Kind::Numeric => {
                 let mut v = Vec::with_capacity(cells.len());
                 for c in &cells {
@@ -254,9 +282,6 @@ pub(crate) fn build(name: &str, headers: &[String], rows: &[Vec<RawCell>], dict:
             v.measure = Measure::Nominal;
         }
         if e.kind == Kind::Text {
-            if !e.text_codes.is_empty() {
-                text_codes.push(format!("{} ({})", e.name, e.text_codes.join(", ")));
-            }
             if e.text_labels {
                 text_labels.push(e.name.clone());
             }
@@ -273,7 +298,7 @@ pub(crate) fn build(name: &str, headers: &[String], rows: &[Vec<RawCell>], dict:
         report.notes.push(format!("Value labels on text variables were not kept: {}.", text_labels.join(", ")));
     }
     if !text_codes.is_empty() {
-        report.notes.push(format!("Missing codes on text variables stay as ordinary text, since only numbers can be declared missing here: {}.", text_codes.join("; ")));
+        report.notes.push(format!("{} {}.", TEXT_CODES_BLANKED, text_codes.join("; ")));
     }
     Some(ds)
 }
@@ -321,8 +346,8 @@ mod tests {
         assert_eq!((q1.label.as_str(), q1.measure, q1.missing_values.clone(), q1.missing_ranges.clone()), ("I like it", Measure::Ordinal, vec![99.0], vec![(90.0, 98.0)]));
         assert_eq!(q1.value_labels.len(), 3);
         assert_eq!(q1.notes, "Asked twice.");
-        assert_eq!(ds.columns[3], Column::Text(vec![Some(" Ottawa ".into()), Some("n/a".into())]));
-        assert!(report.notes.iter().any(|n| n.contains("city (n/a)")));
+        assert_eq!(ds.columns[3], Column::Text(vec![Some(" Ottawa ".into()), None]), "the text missing code is made empty");
+        assert!(report.notes.iter().any(|n| n.contains("were made empty") && n.contains("city (n/a: 1 cell)")), "{:?}", report.notes);
     }
 
     #[test]
@@ -351,7 +376,8 @@ mod tests {
         assert_eq!(ds.columns[0], Column::Text(vec![Some("0007".into()), Some("0010".into())]));
         let inc = &ds.variables[1];
         assert_eq!((inc.missing_values.clone(), inc.missing_ranges.clone(), inc.value_labels.len(), inc.measure), (vec![999.0], vec![(900.0, 998.0)], 1, Measure::Ordinal));
-        assert_eq!(ds.columns[2], Column::Text(vec![Some("n/a".into()), Some(" Ottawa".into())]));
+        assert_eq!(ds.columns[2], Column::Text(vec![None, Some(" Ottawa".into())]));
+        assert!(report.notes.iter().any(|n| n.contains("city (n/a: 1 cell)")), "{:?}", report.notes);
         assert!(!is_variables_sheet(&labels));
     }
 

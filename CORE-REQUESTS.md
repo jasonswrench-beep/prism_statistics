@@ -219,9 +219,9 @@ encrypt its recovery copies, and say in the open file's title that it is encrypt
 
 Prism Codebook, the suite's data-preparation tool, lets a text variable declare missing codes (`n/a` meaning "Not
 applicable", say), and writes them into its .sav files and its dictionary. A PSTAT-1 variable declares missing values as
-numbers only (`missing_values`, `missing_ranges`), so PrismStatistics keeps such a code as ordinary text and the opening
-message names it; an analysis of that variable then counts `n/a` as an answer.
+numbers only (`missing_values`, `missing_ranges`), so PrismStatistics makes a cell holding such a code empty (system
+missing) and the opening message names the codes and counts the cells. The code itself is then gone from the data.
 
 Asked: an optional member of a text variable, say `"missing_text"` (a list of strings), meaning cells equal to one of
 them are missing, with a reader case.
-**Done when:** it is in PSTAT-1 and the reader check has the case. Until then the codes stay text, as the message says.
+**Done when:** it is in PSTAT-1 and the reader check has the case. Until then the cells are made empty, as the message says.

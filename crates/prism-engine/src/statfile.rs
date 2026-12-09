@@ -157,7 +157,8 @@ pub fn read_sav(bytes: &[u8], name: &str) -> Result<(Dataset, ImportReport)> {
     let (batch, meta) = ambers::read_sav_from_reader(Cursor::new(bytes)).map_err(damaged)?;
     let mut notes = Notes::default();
     notes.other.extend(meta.warnings.iter().map(|w| format!("The file may be damaged: {w}")));
-    // PrismStatistics declares missing values on numbers only, so a text variable's missing codes stay ordinary text.
+    // PrismStatistics declares missing values on numbers only, so a cell holding a text variable's missing code is made
+    // empty (system missing), and the message counts them.
     let mut text_missing: Vec<String> = Vec::new();
     let mut cols = Vec::new();
     for (i, field) in batch.schema().fields().iter().enumerate() {
@@ -213,12 +214,23 @@ pub fn read_sav(bytes: &[u8], name: &str) -> Result<(Dataset, ImportReport)> {
             }
             c.value_labels.sort_by(|a, b| a.value.total_cmp(&b.value));
         }
+        let mut text_codes: Vec<String> = Vec::new();
         for spec in meta.variable_missing_values.get(&var).into_iter().flatten() {
             match spec {
                 ambers::MissingSpec::Value(v) => c.missing_values.push(if let Data::Date(k, _) = &c.data { from_sav(*k, *v) } else { *v }),
                 ambers::MissingSpec::Range { lo, hi } => c.missing_ranges.push(if let Data::Date(k, _) = &c.data { (from_sav(*k, *lo), from_sav(*k, *hi)) } else { (*lo, *hi) }),
-                ambers::MissingSpec::StringValue(s) => text_missing.push(format!("{var} ({})", s.trim_end())),
+                ambers::MissingSpec::StringValue(s) => text_codes.push(s.trim_end().to_string()),
             }
+        }
+        if !text_codes.is_empty() {
+            let mut blanked = 0;
+            if let Data::Text(cells) = &mut c.data {
+                for cell in cells.iter_mut().filter(|t| t.as_ref().is_some_and(|t| text_codes.contains(t))) {
+                    *cell = None;
+                    blanked += 1;
+                }
+            }
+            text_missing.push(format!("{var} ({}: {})", text_codes.join(", "), crate::codebook::cells_word(blanked)));
         }
         c.measure = match meta.variable_measures.get(&var) {
             Some(ambers::Measure::Nominal) => Some(Measure::Nominal),
@@ -235,7 +247,7 @@ pub fn read_sav(bytes: &[u8], name: &str) -> Result<(Dataset, ImportReport)> {
         cols.push(c);
     }
     if !text_missing.is_empty() {
-        notes.other.push(format!("Missing codes on text variables stay as ordinary text, since only numbers can be declared missing here: {}.", text_missing.join(", ")));
+        notes.other.push(format!("{} {}.", crate::codebook::TEXT_CODES_BLANKED, text_missing.join("; ")));
     }
     assemble(name, cols, notes)
 }
@@ -776,5 +788,33 @@ mod codebook_tests {
         assert_eq!(super::codebook_codes("a=99|Prefer not to answer;b=98|Don't know"), vec![(1, 99.0), (2, 98.0)]);
         assert_eq!(super::codebook_codes(r"a=-9|One\;two;c=7|x\\"), vec![(1, -9.0), (3, 7.0)]);
         assert!(super::codebook_codes("something else").is_empty());
+    }
+}
+
+#[cfg(test)]
+mod text_missing_tests {
+    use std::sync::Arc;
+
+    use arrow_array::{ArrayRef, RecordBatch, StringArray};
+    use arrow_schema::{DataType, Field, Schema};
+
+    use crate::model::Column;
+
+    #[test]
+    fn a_text_missing_code_in_a_sav_file_is_made_empty() {
+        let mut meta = ambers::SpssMetadata::default();
+        meta.variable_names.push("city".into());
+        meta.variable_formats.insert("city".into(), "A6".into());
+        meta.variable_storage_widths.insert("city".into(), 6);
+        meta.variable_missing_values.insert("city".into(), vec![ambers::MissingSpec::StringValue("n/a".into())]);
+        meta.number_columns = 1;
+        meta.number_rows = Some(3);
+        let city: ArrayRef = Arc::new(StringArray::from(vec![Some("Ottawa"), Some("n/a"), Some("Nome")]));
+        let batch = RecordBatch::try_new(Arc::new(Schema::new(vec![Field::new("city", DataType::Utf8, true)])), vec![city]).unwrap();
+        let mut buf = std::io::Cursor::new(Vec::new());
+        ambers::write_sav_to_writer(&mut buf, &batch, &meta, ambers::Compression::None, None).unwrap();
+        let (ds, report) = super::read_sav(&buf.into_inner(), "t").unwrap();
+        assert_eq!(ds.columns[0], Column::Text(vec![Some("Ottawa".into()), None, Some("Nome".into())]));
+        assert!(report.notes.iter().any(|n| n.contains("were made empty") && n.contains("city (n/a: 1 cell)")), "{:?}", report.notes);
     }
 }
