@@ -66,17 +66,17 @@ fn design_rows(ds: &Dataset, d: &Design, tally: &mut Tally, candidates: &[usize]
     let mut fpc = Vec::new();
     let (mut rows, mut w, mut stratum, mut psu_raw) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for &r in candidates {
-        if tally.check(&wc[r], "weight") {
+        if tally.check(&wc[r], &d.weight) {
             continue;
         }
         let wv = wc[r].value().expect("checked");
         if wv <= 0.0 {
-            tally.add("weight zero or below");
+            tally.add(format!("{} zero or below", d.weight));
             continue;
         }
         let s = match &st {
             Some((slots, _)) => {
-                if tally.check(&slots[r], "stratum") {
+                if tally.check(&slots[r], d.strata.as_deref().unwrap_or_default()) {
                     continue;
                 }
                 slots[r].value().expect("checked")
@@ -85,7 +85,7 @@ fn design_rows(ds: &Dataset, d: &Design, tally: &mut Tally, candidates: &[usize]
         };
         let c = match &cl {
             Some((slots, _)) => {
-                if tally.check(&slots[r], "cluster") {
+                if tally.check(&slots[r], d.cluster.as_deref().unwrap_or_default()) {
                     continue;
                 }
                 Some(slots[r].value().expect("checked"))
@@ -93,7 +93,7 @@ fn design_rows(ds: &Dataset, d: &Design, tally: &mut Tally, candidates: &[usize]
             None => None,
         };
         if let Some(f) = &fc {
-            if tally.check(&f[r], "finite population correction") {
+            if tally.check(&f[r], d.fpc.as_deref().unwrap_or_default()) {
                 continue;
             }
             let v = f[r].value().expect("checked");

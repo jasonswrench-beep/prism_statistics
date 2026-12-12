@@ -21,7 +21,7 @@ pub const FLEISS: &str = "agree.fleiss";
 pub const KRIPP: &str = "agree.kripp";
 pub const ICC: &str = "agree.icc";
 /// 2: weighted kappa keeps the exact agreement apart from the weighted one; one-way consistency ICC is refused.
-pub const METHOD_VERSION: u32 = 2;
+pub const METHOD_VERSION: u32 = 3;
 
 fn level95() -> f64 {
     0.95
@@ -213,6 +213,9 @@ pub fn fleiss(ds: &Dataset, spec: &RatersSpec) -> Result<ResultBundle> {
         set(&mut b, key, v);
     }
     b.tables.push(Table { id: "kappa".into(), title: "Fleiss' kappa".into(), columns: vec!["Kappa".into(), "z".into(), "p".into(), "Observed agreement".into(), "Chance agreement".into(), "Raters".into(), "N".into()], rows: vec![vec![num(kap, 3), num(z, 3), p(pv), num(pbar, 3), num(pe, 3), count(spec.raters.len()), count(complete.len())]], footnotes: Vec::new() });
+    b.diagnostics.push(size_diagnostic(complete.len(), format!("{} cases were rated by every rater", complete.len())));
+    b.diagnostics.push(not_assessed("prevalence", "Prevalence and bias", "Kappa falls when one category is very common, even when agreement is high. Read it with the observed agreement and the share of each category."));
+    b.diagnostics.push(not_assessed("interval", "Confidence interval", "No interval is given: the z test is of no agreement (kappa = 0), and its standard error holds only under that hypothesis, as in R's irr::kappam.fleiss."));
     Ok(b)
 }
 
@@ -312,6 +315,8 @@ pub fn kripp(ds: &Dataset, spec: &KrippSpec) -> Result<ResultBundle> {
     set(&mut b, "units", units_used as f64);
     set(&mut b, "values", pairable);
     b.tables.push(Table { id: "alpha".into(), title: "Krippendorff's alpha".into(), columns: vec!["Alpha".into(), "Metric".into(), "Units".into(), "Pairable values".into(), "Raters".into()], rows: vec![vec![num(a, 3), text(mname), count(units_used), num(pairable, 0), count(spec.raters.len())]], footnotes: vec!["Krippendorff suggests relying on data with alpha of at least .800, and drawing only tentative conclusions from .667 to .800.".into()] });
+    b.diagnostics.push(size_diagnostic(units_used, format!("{units_used} units had two or more ratings")));
+    b.diagnostics.push(not_assessed("interval", "Confidence interval", "No interval or test is given (as R's irr::kripp.alpha). Krippendorff suggests a bootstrap of the units for one; alpha below .667 is usually taken as too low to rely on, and .800 as good."));
     Ok(b)
 }
 

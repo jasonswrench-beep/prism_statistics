@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
 use crate::model::{format_code, Dataset, NumericCell};
-use crate::result::{CaseAccounting, Cell, Diagnostic, DiagnosticState, Exclusion, Field, ResultBundle, Status, Table};
+use crate::result::{Cell, Diagnostic, DiagnosticState, Field, ResultBundle, Status, Table};
 
 pub const METHOD_ID: &str = "ttest.independent";
 pub const METHOD_VERSION: u32 = 4;
@@ -75,21 +75,22 @@ fn run_one(ds: &Dataset, spec: &Spec, group_var: &crate::model::Variable, groups
 
     let mut x1 = Vec::new();
     let mut x2 = Vec::new();
-    let mut excluded: BTreeMap<&str, usize> = BTreeMap::new();
-    // Each excluded case is counted once, for the first reason that applies.
+    let mut excluded = crate::analysis::common::Tally::default();
+    // Each excluded case is counted once, for the first reason that applies, naming the variable.
+    let (gname, yname) = (&spec.grouping_variable, name);
     for (g, y) in groups.iter().zip(&ys) {
         let reason = match g {
-            NumericCell::SystemMissing => Some("grouping variable empty"),
-            NumericCell::UserMissing(_) => Some("grouping variable user-missing"),
-            NumericCell::Value(v) if *v != c1 && *v != c2 => Some("in neither compared group"),
+            NumericCell::SystemMissing => Some(format!("{gname} empty")),
+            NumericCell::UserMissing(_) => Some(format!("{gname} user-missing")),
+            NumericCell::Value(v) if *v != c1 && *v != c2 => Some("in neither compared group".to_string()),
             NumericCell::Value(_) => match y {
-                NumericCell::SystemMissing => Some("test variable empty"),
-                NumericCell::UserMissing(_) => Some("test variable user-missing"),
+                NumericCell::SystemMissing => Some(format!("{yname} empty")),
+                NumericCell::UserMissing(_) => Some(format!("{yname} user-missing")),
                 NumericCell::Value(_) => None,
             },
         };
         match (reason, g, y) {
-            (Some(r), _, _) => *excluded.entry(r).or_default() += 1,
+            (Some(r), _, _) => excluded.add(r),
             (None, NumericCell::Value(gv), NumericCell::Value(yv)) => {
                 if *gv == c1 {
                     x1.push(*yv)
@@ -103,11 +104,9 @@ fn run_one(ds: &Dataset, spec: &Spec, group_var: &crate::model::Variable, groups
 
     let label1 = group_var.value_text(c1);
     let label2 = group_var.value_text(c2);
-    let cases = CaseAccounting { by_variable: false,
-        total: ys.len(),
-        analyzed: x1.len() + x2.len(),
-        excluded: excluded.into_iter().map(|(reason, count)| Exclusion { reason: reason.to_string(), count }).collect(),
-    };
+    let cases = excluded
+        .in_order(&[&format!("{gname} "), "in neither compared group", &format!("{yname} ")])
+        .accounting(ys.len(), x1.len() + x2.len());
     let settings = serde_json::to_value(spec).expect("a spec always serializes");
     let method_name = match spec.estimator {
         Estimator::Welch => "Welch's unequal-variances t test",

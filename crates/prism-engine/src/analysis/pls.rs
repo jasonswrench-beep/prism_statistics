@@ -28,7 +28,7 @@ use crate::result::{Diagnostic, DiagnosticState, ResultBundle, Table};
 pub const PLS: &str = "pls.model";
 /// 2: Q²predict by the earliest antecedents (PLSpredict as Shmueli et al. describe it), not the direct ones; no
 /// reliability, AVE or HTMT for formative blocks.
-pub const METHOD_VERSION: u32 = 2;
+pub const METHOD_VERSION: u32 = 3;
 
 fn default_level() -> f64 {
     0.95
@@ -450,7 +450,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
             row.push(c[r].value().expect("checked"));
         }
         if let Some((slots, _)) = &groups {
-            if tally.check(&slots[r], "group") {
+            if tally.check(&slots[r], spec.group.as_deref().unwrap_or_default()) {
                 continue;
             }
             group_of.push(slots[r].value().expect("checked"));
@@ -562,6 +562,8 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     for (pi, &(a, c)) in model.paths.iter().enumerate() {
         let key = format!("path.{}.{}", names[a], names[c]);
         set(&mut b, key.clone(), est.paths[pi]);
+        // The model's order, for the paragraph (fields are kept sorted by name).
+        set_text(&mut b, format!("order.path.{}", pi + 1), format!("{}.{}", names[a], names[c]));
         set(&mut b, format!("f2.{}.{}", names[a], names[c]), f2[pi]);
         let ante = model.antecedents(c);
         let vif = if ante.len() >= 2 {
@@ -598,6 +600,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         let ante = model.antecedents(c).len() as f64;
         let adj = 1.0 - (1.0 - est.r2[c]) * (n as f64 - 1.0) / (n as f64 - ante - 1.0);
         set(&mut b, format!("r2.{}", names[c]), est.r2[c]);
+        set_text(&mut b, format!("order.r2.{}", r2_rows.len() + 1), names[c].to_string());
         set(&mut b, format!("adjr2.{}", names[c]), adj);
         r2_rows.push(vec![text(names[c]), num(est.r2[c], 3), num(adj, 3)]);
     }

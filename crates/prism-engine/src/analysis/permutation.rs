@@ -293,7 +293,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
                 let (mut x1, mut x2) = (Vec::new(), Vec::new());
                 // The group first, then the outcome, as the t test counts them.
                 for (y, g) in ys.iter().zip(&gs) {
-                    if tally.check(g, "grouping variable") {
+                    if tally.check(g, gname) {
                         continue;
                     }
                     let gv = g.value().expect("checked");
@@ -301,7 +301,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
                         tally.add("in neither compared group");
                         continue;
                     }
-                    if tally.check(y, "test variable") {
+                    if tally.check(y, yname) {
                         continue;
                     }
                     if gv == c1 { x1.push(y.value().expect("checked")) } else { x2.push(y.value().expect("checked")) }
@@ -312,7 +312,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
                 let diff = mean(&x1) - mean(&x2);
                 let gv = ds.variable(gname)?;
                 let o = two_groups(&x1, &x2, spec.resamples, spec.exact_limit, spec.seed);
-                (format!("Permutation Test: {ylab} by {glab}"), "Difference in means", diff, o, x1.len() + x2.len(), ys.len(), tally, vec![(format!("Mean, {} ({})", gv.value_text(c1), format_code(c1)), mean(&x1)), (format!("Mean, {} ({})", gv.value_text(c2), format_code(c2)), mean(&x2))])
+                (format!("Permutation Test: {ylab} by {glab}"), "Difference in means", diff, o, x1.len() + x2.len(), ys.len(), tally.in_order(&[&format!("{gname} "), "in neither compared group", &format!("{yname} ")]), vec![(format!("Mean, {} ({})", gv.value_text(c1), format_code(c1)), mean(&x1)), (format!("Mean, {} ({})", gv.value_text(c2), format_code(c2)), mean(&x2))])
             } else {
                 let super::anova_oneway::Split { groups, tally, total, .. } = super::anova_oneway::split(ds, yname, gname)?;
                 if groups.len() < 2 {
@@ -351,7 +351,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     } else {
         format!("Permutation test, two-sided: the p value is the share of rearrangements of the data whose statistic ({}) is at least as far from the null as the one observed ({}). It assumes only that, if there is no effect, the rearranged data were as likely as those observed (exchangeability). Computed by PrismStatistics.", crate::apa::lower_name(stat_name), how(&o))
     };
-    let mut b = common::bundle(METHOD_ID, METHOD_VERSION, title, serde_json::to_value(spec).expect("a spec always serializes"), tally.in_order(&["grouping variable", "in neither compared group", "test variable"]).accounting(total, n), note);
+    let mut b = common::bundle(METHOD_ID, METHOD_VERSION, title, serde_json::to_value(spec).expect("a spec always serializes"), tally.accounting(total, n), note);
     set_text(&mut b, "test", serde_json::to_value(spec.test).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default());
     set_text(&mut b, "statistic.name", stat_name);
     if let (Kind::Anova, Some(g)) = (spec.test, spec.group.as_ref()) {

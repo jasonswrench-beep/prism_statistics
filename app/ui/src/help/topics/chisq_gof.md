@@ -17,7 +17,7 @@ Choose **Analyze › Nonparametric Tests › Chi-Square (goodness of fit)**. Put
 - **Observed and expected counts**: each category's observed N and expected N, both as percentages, and the residual, (observed − expected) / √expected. Residuals beyond about ±2 show which categories are over- or under-represented.
 - **Chi-square test**: the chi-square statistic, df (the number of categories minus 1), p and Cohen's w as the effect size. A small p value says the counts don't fit the expected proportions.
 
-Small expected counts are flagged, and categories are never merged automatically. User-missing codes and empty cells are left out.
+Expected counts are flagged by Cochran's rule, as in Crosstabs: any below 1, or more than 20% below 5. Categories are never merged automatically. User-missing codes and empty cells are left out.
 
 ## Checked against
 R's `chisq.test(table(x), p = ...)`.

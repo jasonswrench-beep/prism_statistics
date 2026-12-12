@@ -91,7 +91,7 @@ fn yuen_one(ds: &Dataset, spec: &YuenSpec, name: &str) -> Result<ResultBundle> {
     let (mut x1, mut x2) = (Vec::new(), Vec::new());
     // Each case is counted once, for the first reason, in the order the t test uses: the group, then the outcome.
     for (y, g) in ys.iter().zip(&gs) {
-        if tally.check(g, "grouping variable") {
+        if tally.check(g, &spec.grouping_variable) {
             continue;
         }
         let gv = g.value().expect("checked");
@@ -99,7 +99,7 @@ fn yuen_one(ds: &Dataset, spec: &YuenSpec, name: &str) -> Result<ResultBundle> {
             tally.add("in neither compared group");
             continue;
         }
-        if tally.check(y, "test variable") {
+        if tally.check(y, name) {
             continue;
         }
         if gv == c1 {
@@ -112,7 +112,7 @@ fn yuen_one(ds: &Dataset, spec: &YuenSpec, name: &str) -> Result<ResultBundle> {
     let pct = apa::num(spec.trim * 100.0, 0);
     let lv = level_text(spec.level);
     let note = format!("Yuen’s test of {pct}% trimmed means for two independent groups ({l1} = {}, {l2} = {}), with winsorized variances and Welch-type degrees of freedom, as R's WRS2::yuen; {lv} confidence interval for the difference ({l1} minus {l2}). Cases were used when both variables had valid values. Computed by PrismStatistics.", format_code(c1), format_code(c2));
-    let mut b = common::bundle(YUEN, METHOD_VERSION, format!("Yuen’s Test: {}", y_var.display_name()), serde_json::to_value(spec).expect("a spec always serializes"), tally.in_order(&["grouping variable", "in neither compared group", "test variable"]).accounting(ys.len(), x1.len() + x2.len()), note);
+    let mut b = common::bundle(YUEN, METHOD_VERSION, format!("Yuen’s Test: {}", y_var.display_name()), serde_json::to_value(spec).expect("a spec always serializes"), tally.in_order(&[&format!("{} ", spec.grouping_variable), "in neither compared group", &format!("{name} ")]).accounting(ys.len(), x1.len() + x2.len()), note);
     set_text(&mut b, "y.label", y_var.display_name());
     set_text(&mut b, "g1.label", l1.clone());
     set_text(&mut b, "g2.label", l2.clone());

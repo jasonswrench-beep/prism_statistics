@@ -56,7 +56,7 @@ fn run_one(ds: &Dataset, spec: &Spec, name: &str) -> Result<ResultBundle> {
     let mut tally = Tally::default();
     let x: Vec<f64> = cells
         .iter()
-        .filter(|c| !tally.check(*c, "test variable"))
+        .filter(|c| !tally.check(*c, name))
         .filter_map(Slot::value)
         .collect();
     let mu = spec.test_value;

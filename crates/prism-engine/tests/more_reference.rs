@@ -108,7 +108,7 @@ fn mcnemar_test() {
     let text = paragraph(b).unwrap();
     // 20 cases changed, so the exact p value is reported.
     assert!(text.contains("The share answering Yes changed significantly, exact *p* < .001 (20 of the 79 cases changed)."), "{text}");
-    assert_eq!(b.cases.excluded[0].reason, "second variable empty");
+    assert_eq!(b.cases.excluded[0].reason, "after empty");
     // A variable with three categories is refused.
     let b = &related::mcnemar(&scale(), &related::McNemarSpec { pairs: vec![("i1".into(), "i5".into())] }).unwrap()[0];
     assert!(matches!(&b.status, Status::Failed { reason } if reason.contains("same two categories")));
@@ -365,7 +365,7 @@ fn classic_nonparametric_tests() {
     close(f(&g2, "p"), &r["gof2.p"], 1e-9);
     assert!(classic_np::goodness_of_fit(&ds, &classic_np::GofSpec { variable: "region".into(), expected: Some(vec![1.0, 2.0]) }).is_err());
 
-    let b = &classic_np::binomial(&ds, &classic_np::BinomialSpec { variables: vec!["sex".into()], test_proportion: 0.5, success: None, level: 0.95 }).unwrap()[0];
+    let b = &classic_np::binomial(&ds, &classic_np::BinomialSpec { variables: vec!["sex".into()], test_proportion: 0.5, success: None, level: 0.95, alternative: Default::default() }).unwrap()[0];
     close(f(b, "x"), &r["bin.x"], 0.0);
     close(f(b, "p"), &r["bin.p"], 1e-9);
     close(f(b, "ci.lower"), &r["bin.lo"], 1e-8);

@@ -404,7 +404,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     let mut order: Vec<usize> = Vec::new();
     let mut rows: Vec<Vec<Vec<f64>>> = Vec::new();
     'case: for r in 0..total {
-        if tally.check(&cslots[r], "cluster") {
+        if tally.check(&cslots[r], cluster) {
             continue;
         }
         let mut row = Vec::with_capacity(vars.len());

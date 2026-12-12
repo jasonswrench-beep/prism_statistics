@@ -112,7 +112,9 @@ export interface AnalysisDef {
   build: (c: Collected) => unknown;
 }
 
-const LEVEL: OptionDef = { key: 'level', label: 'Confidence interval (%)', type: 'number', default: '95', hint: 'Tests are two-sided unless a one-sided hypothesis is chosen.' };
+const LEVEL: OptionDef = { key: 'level', label: 'Confidence interval (%)', type: 'number', default: '95' };
+/** The level of a dialog that has a Hypothesis choice: its intervals follow the hypothesis. */
+const LEVEL_SIDED: OptionDef = { ...LEVEL, hint: 'Tests and intervals are two-sided unless a one-sided hypothesis is chosen.' };
 const level = (c: Collected) => Number(c.options.level) / 100;
 
 /** A chart's error bars, for means. */
@@ -341,7 +343,7 @@ export const ANALYSES: Record<string, AnalysisDef> = {
     command: 'ttest_one_sample',
     title: 'One-Sample T Test',
     roles: [{ key: 'test', label: 'Test Variables', hint: 'one result each', kind: 'many', accepts: 'numeric' }],
-    options: [{ key: 'test_value', label: 'Test value', type: 'number', default: '0', hint: 'The mean is compared with this value.' }, alternative('the mean is above the test value', 'the mean is below the test value'), { key: 'bayes', label: 'Bayes factor', type: 'toggle', default: false, hint: 'BF₁₀ with R’s BayesFactor default prior; with a one-sided hypothesis, BF₊₀ or BF₋₀.' }, LEVEL],
+    options: [{ key: 'test_value', label: 'Test value', type: 'number', default: '0', hint: 'The mean is compared with this value.' }, alternative('the mean is above the test value', 'the mean is below the test value'), { key: 'bayes', label: 'Bayes factor', type: 'toggle', default: false, hint: 'BF₁₀ with R’s BayesFactor default prior; with a one-sided hypothesis, BF₊₀ or BF₋₀.' }, LEVEL_SIDED],
     build: (c) => ({ test_variables: c.roles.test, test_value: Number(c.options.test_value), alternative: c.options.alternative, bayes: c.options.bayes, level: level(c) }),
   },
   ttest_paired: {
@@ -349,7 +351,7 @@ export const ANALYSES: Record<string, AnalysisDef> = {
     command: 'ttest_paired',
     title: 'Paired-Samples T Test',
     roles: [{ key: 'pairs', label: 'Paired Variables', hint: 'difference = first − second', kind: 'pairs', accepts: 'numeric' }],
-    options: [alternative('the first is higher', 'the first is lower'), { key: 'bayes', label: 'Bayes factor', type: 'toggle', default: false, hint: 'BF₁₀ with R’s BayesFactor default prior; with a one-sided hypothesis, BF₊₀ or BF₋₀.' }, LEVEL],
+    options: [alternative('the first is higher', 'the first is lower'), { key: 'bayes', label: 'Bayes factor', type: 'toggle', default: false, hint: 'BF₁₀ with R’s BayesFactor default prior; with a one-sided hypothesis, BF₊₀ or BF₋₀.' }, LEVEL_SIDED],
     build: (c) => ({ pairs: c.pairs.pairs, alternative: c.options.alternative, bayes: c.options.bayes, level: level(c) }),
   },
   anova_oneway: {
@@ -443,7 +445,7 @@ export const ANALYSES: Record<string, AnalysisDef> = {
         ],
         default: 'none',
       },
-      { key: 'bayes', label: 'Bayes factor', type: 'toggle', default: false, hint: 'BF₁₀ with R’s BayesFactor default prior; with a one-sided hypothesis, BF₊₀ or BF₋₀.' }, LEVEL,
+      { key: 'bayes', label: 'Bayes factor', type: 'toggle', default: false, hint: 'BF₁₀ with R’s BayesFactor default prior; with a one-sided hypothesis, BF₊₀ or BF₋₀.' }, LEVEL_SIDED,
     ],
     build: (c) => ({ variables: c.roles.variables, coefficients: c.options.coefficients, missing: c.options.missing, alternative: c.options.alternative, adjust: c.options.adjust, bayes: c.options.bayes, level: level(c) }),
   },
@@ -2249,8 +2251,13 @@ export const ANALYSES: Record<string, AnalysisDef> = {
     command: 'binomial',
     title: 'Binomial Test',
     roles: [{ key: 'variables', label: 'Test Variables', hint: 'two categories each', kind: 'many', accepts: 'any' }],
-    options: [{ key: 'test_proportion', label: 'Test proportion', type: 'number', default: '0.5', hint: 'For the first category (lowest code).' }, LEVEL],
-    build: (c) => ({ variables: c.roles.variables, test_proportion: Number(c.options.test_proportion), level: level(c) }),
+    options: [
+      { key: 'success', label: 'Success category', type: 'text', default: '', hint: 'The code (or text) of the category tested; empty for the lowest code.' },
+      { key: 'test_proportion', label: 'Test proportion', type: 'number', default: '0.5', hint: 'For the success category.' },
+      alternative('the proportion is above the test proportion', 'the proportion is below the test proportion'),
+      LEVEL_SIDED,
+    ],
+    build: (c) => ({ variables: c.roles.variables, test_proportion: Number(c.options.test_proportion), ...(String(c.options.success ?? '').trim() ? { success: String(c.options.success).trim() } : {}), alternative: c.options.alternative, level: level(c) }),
   },
   runs: {
     id: 'runs',

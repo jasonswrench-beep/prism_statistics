@@ -37,7 +37,7 @@ pub const SEM: &str = "sem.model";
 /// Satorra-Bentler standard errors leave the predictors' own moments out, as lavaan. 3: in a two-level model a fixed
 /// predictor named at both levels keeps its within mean at 0 and gives up one mean in the df, not two; with a scaled
 /// test the fit table lists the scaled values first and the unscaled ones last, labeled.
-pub const METHOD_VERSION: u32 = 3;
+pub const METHOD_VERSION: u32 = 4;
 
 /// The method note's sentence on the fit indices of a robust fit with missing data.
 const ROBUST_FIML_NOTE: &str = " Scaled CFI, TLI and RMSEA use the scaled χ²; robust CFI, TLI and RMSEA (with a 90% interval) are the FIML-corrected ones of Zhang and Savalei (2020), as lavaan computes them: the complete-data χ² of the estimates against the EM (unrestricted) moments, corrected by its own scaling factor.";
@@ -1024,6 +1024,8 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
             }
         }
         v = boot::covariance(&bt.thetas);
+        // The bootstrap replaces the information-based standard errors and the Wald intervals; the note says so once.
+        b.method_note = b.method_note.replace(", with standard errors from the expected information", "").replace(&format!("; z tests and {lv} Wald intervals"), "");
         b.method_note = b.method_note.replace(
             " Computed by PrismStatistics.",
             &format!(
@@ -1090,12 +1092,13 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         sections[sec].2.push(row);
     }
     set(&mut b, "par.count", names.len() as f64);
+    let ci_kind = if spec.bootstrap == 0 { "" } else if spec.bias_corrected { "BC bootstrap " } else { "bootstrap " };
     let cols = |first: &str| {
         let mut c = vec![first.to_string()];
         if multi {
             c.push("Group".into());
         }
-        c.extend(["Estimate".to_string(), "SE".into(), "z".into(), "p".into(), format!("{lv} CI lower"), format!("{lv} CI upper"), "Standardized".into()]);
+        c.extend(["Estimate".to_string(), "SE".into(), "z".into(), "p".into(), format!("{lv} {ci_kind}CI lower"), format!("{lv} {ci_kind}CI upper"), "Standardized".into()]);
         c
     };
     let mut param_tables = Vec::new();

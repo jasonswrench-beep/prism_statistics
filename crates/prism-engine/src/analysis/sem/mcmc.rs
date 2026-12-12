@@ -548,7 +548,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     let n = estimate::total_n(&pr.blocks);
     let lv = level_text(spec.level);
     let note = format!(
-        "Bayesian SEM with blavaan's default priors (normal(0, 10) on loadings and paths, normal(0, 32) on intercepts, gamma(1, 0.5) on standard deviations, uniform on correlations), sampled by the No-U-Turn sampler: {} chains of {} draws after {} of warm-up (seed {}), started near the ML estimates. Posterior means, standard deviations and {lv} equal-tail intervals; PSRF is the split R̂ and ESS the effective sample size (bulk, as Stan's basic estimate). PPP is the posterior predictive p of the χ² discrepancy; DIC, WAIC and LOOIC as blavaan (LOOIC by Pareto-smoothed importance sampling as R's loo, with relative efficiencies from the chains). Computed by PrismStatistics.",
+        "Bayesian SEM with blavaan's default priors (normal(0, 10) on loadings and paths, normal(0, 32) on intercepts, gamma(1, 0.5) on standard deviations, uniform on correlations), sampled by the No-U-Turn sampler: {} chains of {} draws after {} of warm-up (seed {}), started near the ML estimates. Posterior means, standard deviations and {lv} equal-tail intervals; PSRF is the split R-hat and ESS the effective sample size (bulk, as Stan's basic estimate). PPP is the posterior predictive p of the χ² discrepancy; DIC, WAIC and LOOIC as blavaan (LOOIC by Pareto-smoothed importance sampling as R's loo, with relative efficiencies from the chains). Computed by PrismStatistics.",
         spec.chains, spec.samples, spec.burnin, spec.seed
     );
     let mut b = common::bundle(super::SEM, super::METHOD_VERSION, "Bayesian Structural Equation Model".into(), serde_json::to_value(spec).expect("a spec always serializes"), pr.tally.clone().accounting(pr.total, n as usize), note);
@@ -772,7 +772,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
             vec![text("Cases"), count(n as usize)],
         ],
         footnotes: vec![
-            "A PPP near .5 means the model reproduces the data's covariances about as well as data simulated from it; values near 0 point to misfit. PSRF (split R̂) above 1.05 means the chains have not mixed; an effective sample size (ESS) below 100 per chain means too few independent draws for stable means and intervals.".into(),
+            "A PPP near .5 means the model reproduces the data's covariances about as well as data simulated from it; values near 0 point to misfit. PSRF (split R-hat) above 1.05 means the chains have not mixed; an effective sample size (ESS) below 100 per chain means too few independent draws for stable means and intervals.".into(),
             format!("LOOIC is leave-one-out cross-validation by Pareto-smoothed importance sampling (as R's loo), from {} draws; a case's Pareto k above {} means its leave-one-out estimate is unreliable. Lower DIC, WAIC and LOOIC mean better expected predictive fit.", used.len(), crate::apa::num(lo.k_threshold, 2)),
         ],
     });

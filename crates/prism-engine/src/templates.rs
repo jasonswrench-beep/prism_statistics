@@ -1393,6 +1393,18 @@ fn sem_paragraph(r: &ResultBundle) -> Option<String> {
     if !paths.is_empty() {
         text += &format!(" Standardized paths: {}.", series(&paths));
     }
+    // Defined parameters, such as indirect effects, with their intervals (bootstrap ones when the run had a bootstrap).
+    let level = r.settings.get("level").and_then(serde_json::Value::as_f64).unwrap_or(0.95);
+    let mut defined = Vec::new();
+    for k in 1..=count {
+        let Some(label) = r.text(&format!("par.{k}.label")) else { continue };
+        let Some((d, _)) = label.split_once(" := ") else { continue };
+        let (Some(e), Some(lo), Some(hi)) = (r.number(&format!("par.{k}.est")), r.number(&format!("par.{k}.lower")), r.number(&format!("par.{k}.upper"))) else { continue };
+        defined.push(format!("{d} = {}, {}", num(e, 2), ci(level, lo, hi, 2)));
+    }
+    if !defined.is_empty() {
+        text += &format!(" Defined effects: {}.", series(&defined));
+    }
     Some(text)
 }
 
@@ -2104,22 +2116,22 @@ fn irt_paragraph(r: &ResultBundle) -> Option<String> {
 
 fn pls_paragraph(r: &ResultBundle) -> Option<String> {
     let n = r.number("n")? as usize;
+    // In the model's order, not the fields' alphabetical one.
     let mut r2 = Vec::new();
     let mut paths = Vec::new();
-    for (k, f) in &r.fields {
-        if let (Some(c), crate::result::Field::Number(v)) = (k.strip_prefix("r2."), f) {
-            r2.push(format!("{} for {c}", no_leading_zero(*v, 2)));
-        }
-        if let (Some(rest), crate::result::Field::Number(v)) = (k.strip_prefix("path."), f) {
-            if rest.matches('.').count() == 1 {
-                let (a, c) = rest.split_once('.')?;
-                let tail = match r.number(&format!("{k}.p")) {
-                    Some(p) => format!(", *t* = {}, *p* {}", num(r.number(&format!("{k}.t"))?, 2), p_clause(p)),
-                    None => String::new(),
-                };
-                paths.push(format!("{a} → {c} (β = {}{tail})", no_leading_zero(*v, 2)));
-            }
-        }
+    for i in 1.. {
+        let Some(c) = r.text(&format!("order.r2.{i}")) else { break };
+        r2.push(format!("{} for {c}", no_leading_zero(r.number(&format!("r2.{c}"))?, 2)));
+    }
+    for i in 1.. {
+        let Some(rest) = r.text(&format!("order.path.{i}")) else { break };
+        let k = format!("path.{rest}");
+        let (a, c) = rest.split_once('.')?;
+        let tail = match r.number(&format!("{k}.p")) {
+            Some(p) => format!(", *t* = {}, *p* {}", num(r.number(&format!("{k}.t"))?, 2), p_clause(p)),
+            None => String::new(),
+        };
+        paths.push(format!("{a} → {c} (β = {}{tail})", no_leading_zero(r.number(&k)?, 2)));
     }
     let mut text = format!("A PLS-SEM model was estimated (*N* = {n}){}.", if r.number("boot.used").is_some() { ", with bootstrap tests of the paths" } else { "" });
     if !paths.is_empty() {
@@ -2334,7 +2346,7 @@ fn roc_paragraph(r: &ResultBundle) -> Option<String> {
         }
         k += 1;
     }
-    Some(format!("ROC analysis assessed how well each variable distinguished {} on {}: {}.", r.text("positive.label")?, r.text("state.label")?, series(&items)))
+    Some(format!("ROC analysis assessed how well each variable separated the cases whose {} was {} from the others: {}.", r.text("state.label")?, r.text("positive.label")?, series(&items)))
 }
 
 fn permutation_paragraph(r: &ResultBundle) -> Option<String> {
@@ -2883,7 +2895,8 @@ fn binomial_paragraph(r: &ResultBundle) -> Option<String> {
     let l = r.text("var.label")?;
     let s = r.text("success.label")?;
     let (n, x, p0, prop, p, lo, hi, level) = (r.number("n")? as usize, r.number("x")? as usize, r.number("p0")?, r.number("prop")?, r.number("p")?, r.number("ci.lower")?, r.number("ci.upper")?, r.number("level")?);
-    let stats = format!("{} of {n}, proportion = {}, {}, exact *p* {}", x, no_leading_zero(prop, 2), ci(level, lo, hi, 2), p_clause(p));
+    let side = if r.text("alternative").is_some_and(|a| a != "two_sided") { "one-sided " } else { "" };
+    let stats = format!("{} of {n}, proportion = {}, {}, exact {side}*p* {}", x, no_leading_zero(prop, 2), ci(level, lo, hi, 2), p_clause(p));
     Some(if p < 0.05 {
         format!("An exact binomial test compared the proportion of {l} that was {s} with {}. The proportion was significantly {} than {}, {stats}.", no_leading_zero(p0, 2), if prop > p0 { "higher" } else { "lower" }, no_leading_zero(p0, 2))
     } else {

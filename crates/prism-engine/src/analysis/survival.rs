@@ -23,7 +23,7 @@ pub const KM: &str = "surv.km";
 pub const COX: &str = "surv.cox";
 pub const ROC: &str = "roc.analysis";
 /// 2: Cox regression tests proportional hazards (as cox.zph).
-pub const METHOD_VERSION: u32 = 2;
+pub const METHOD_VERSION: u32 = 3;
 
 fn default_level() -> f64 {
     0.95
@@ -37,7 +37,7 @@ fn time_status(ds: &Dataset, time: &str, status: &str, events: &[f64], tally: &m
     let (ts, ss) = (numeric(ds, time)?, numeric(ds, status)?);
     let mut out = Vec::new();
     for &r in rows {
-        if tally.check(&ts[r], "time") || tally.check(&ss[r], "status") {
+        if tally.check(&ts[r], time) || tally.check(&ss[r], status) {
             continue;
         }
         let t = ts[r].value().expect("checked");
@@ -132,7 +132,7 @@ pub fn km(ds: &Dataset, spec: &KmSpec) -> Result<ResultBundle> {
         }
         None => (None, Vec::new()),
     };
-    let rows: Vec<(usize, f64, bool)> = rows.into_iter().filter(|(r, _, _)| gslots.as_ref().is_none_or(|gs| !tally.check(&gs[*r], "group"))).collect();
+    let rows: Vec<(usize, f64, bool)> = rows.into_iter().filter(|(r, _, _)| gslots.as_ref().is_none_or(|gs| !tally.check(&gs[*r], spec.group.as_deref().unwrap_or_default()))).collect();
     let t_label = ds.variable(&spec.time)?.display_name().to_string();
     let g_label = spec.group.as_ref().map(|g| ds.variable(g).map(|v| v.display_name().to_string())).transpose()?;
     let lv = level_text(spec.level);
@@ -528,12 +528,14 @@ pub fn roc(ds: &Dataset, spec: &RocSpec) -> Result<ResultBundle> {
     let mut rows = Vec::new();
     let mut curves = Vec::new();
     let mut analyzed = 0;
+    let mut below_half: Vec<String> = Vec::new();
+    let mut smallest = usize::MAX;
     for (k, v) in spec.variables.iter().enumerate() {
         let lab = ds.variable(v)?.display_name().to_string();
         let xs = numeric(ds, v)?;
         let (mut pos, mut neg) = (Vec::new(), Vec::new());
         for (s, x) in state.iter().zip(&xs) {
-            if tally.check(s, "state") || tally.check(x, "test variable") {
+            if tally.check(s, &spec.state) || tally.check(x, v) {
                 continue;
             }
             if s.value() == Some(spec.positive) { pos.push(x.value().expect("checked")) } else { neg.push(x.value().expect("checked")) }
@@ -544,7 +546,7 @@ pub fn roc(ds: &Dataset, spec: &RocSpec) -> Result<ResultBundle> {
         set(&mut b, format!("{key}.n.pos"), pos.len() as f64);
         set(&mut b, format!("{key}.n.neg"), neg.len() as f64);
         let Some((auc, se)) = super::logistic::delong(&pos, &neg) else {
-            rows.push(vec![text(&lab), Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty]);
+            rows.push(vec![text(&lab), Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty]);
             continue;
         };
         let (lo, hi) = ((auc - z * se).max(0.0), (auc + z * se).min(1.0));
@@ -565,20 +567,39 @@ pub fn roc(ds: &Dataset, spec: &RocSpec) -> Result<ResultBundle> {
         }
         pts.push((1.0, 1.0));
         pts.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
-        for (f, val) in [("auc", auc), ("se", se), ("lower", lo), ("upper", hi), ("p", pv), ("youden", best.0), ("cutoff", best.1), ("sens", best.2), ("spec", best.3)] {
+        // Predictive values at the best cutoff, with the sample's share of positive cases as the prevalence.
+        let prev = pos.len() as f64 / (pos.len() + neg.len()) as f64;
+        let ppv = best.2 * prev / (best.2 * prev + (1.0 - best.3) * (1.0 - prev));
+        let npv = best.3 * (1.0 - prev) / (best.3 * (1.0 - prev) + (1.0 - best.2) * prev);
+        for (f, val) in [("auc", auc), ("se", se), ("lower", lo), ("upper", hi), ("p", pv), ("youden", best.0), ("cutoff", best.1), ("sens", best.2), ("spec", best.3), ("ppv", ppv), ("npv", npv)] {
             set(&mut b, format!("{key}.{f}"), val);
         }
-        rows.push(vec![text(&lab), num(auc, 3), num(se, 3), num(lo, 3), num(hi, 3), p(pv), num(best.1, 3), num(best.2, 3), num(best.3, 3)]);
+        rows.push(vec![text(&lab), num(auc, 3), num(se, 3), num(lo, 3), num(hi, 3), p(pv), num(best.1, 3), num(best.2, 3), num(best.3, 3), num(ppv, 3), num(npv, 3)]);
+        if auc < 0.5 {
+            below_half.push(lab.clone());
+        }
+        smallest = smallest.min(pos.len().min(neg.len()));
         curves.push((lab, pts));
     }
     b.cases = tally.accounting(total, analyzed);
     b.tables.push(Table {
         id: "auc".into(),
         title: "Area under the curve".into(),
-        columns: vec!["Test variable".into(), "AUC".into(), "SE".into(), format!("{lv} CI lower"), format!("{lv} CI upper"), "p (AUC = 0.5)".into(), "Best cutoff".into(), "Sensitivity".into(), "Specificity".into()],
+        columns: vec!["Test variable".into(), "AUC".into(), "SE".into(), format!("{lv} CI lower"), format!("{lv} CI upper"), "p (AUC = 0.5)".into(), "Best cutoff".into(), "Sensitivity".into(), "Specificity".into(), "PPV".into(), "NPV".into()],
         rows,
-        footnotes: vec![format!("A case counts as positive for {pos_label} when its value is at or above the cutoff. The best cutoff maximizes Youden's J.")],
+        footnotes: vec![
+            format!("A case counts as positive for {pos_label} when its value is at or above the cutoff. The best cutoff maximizes Youden's J; it lies halfway between two observed values, as R's pROC reports it."),
+            "PPV and NPV: the positive and negative predictive values at the best cutoff, at the sample's share of positive cases; at another prevalence they differ.".into(),
+        ],
     });
+    if !below_half.is_empty() {
+        b.diagnostics.push(Diagnostic { id: "direction".into(), title: "Direction".into(), state: DiagnosticState::ReviewNeeded, message: format!("The AUC of {} is below .5: higher values point away from {pos_label}, not toward it. Reverse the variable (or read 1 − AUC) if lower values were meant to signal the positive state.", apa::series(&below_half)) });
+    } else if smallest != usize::MAX {
+        b.diagnostics.push(Diagnostic { id: "direction".into(), title: "Direction".into(), state: DiagnosticState::NoConcernDetected, message: format!("Every AUC is at least .5: higher values point toward {pos_label}.") });
+    }
+    if smallest != usize::MAX {
+        b.diagnostics.push(size_diagnostic(smallest, format!("The smaller state has {smallest} cases")));
+    }
     if spec.plot && !curves.is_empty() {
         let alt = format!("ROC curves for predicting {pos_label} on {s_label}, with the diagonal of chance.");
         let mut all = curves.clone();

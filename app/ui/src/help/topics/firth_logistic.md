@@ -11,7 +11,7 @@ Choose **Analyze › Regression › Firth Logistic (penalized)**, put the two-ca
 
 ## What you get
 - **Coefficients** with standard errors, odds ratios, and for each a **penalized likelihood-ratio test** (chi-square, 1 df) and a **profile penalized likelihood interval**. These are more trustworthy than Wald tests here, where the likelihood is far from symmetric.
-- **Test of the model**: the penalized likelihood of the model against the intercept-only model.
+- **Test of the model**: the penalized likelihood of the model against the intercept-only model. As in logistf, the intercept-only model keeps the full model's penalty (the information matrix of all the predictors), so this chi-square is not the difference of two separately fitted Firth models.
 
 ## Notes
 The penalty is half the log of the determinant of the Fisher information (Jeffreys' prior). It pulls estimates toward zero a little, more in small samples. The method and its tests are those of R's logistf with its defaults.

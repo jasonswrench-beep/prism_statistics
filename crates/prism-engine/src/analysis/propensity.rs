@@ -118,7 +118,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     let pr = regression::prepare_with(ds, &reg, tcells)?;
     let mut tally = pr.tally;
     let ys = spec.outcome.as_ref().map(|o| numeric(ds, o)).transpose()?;
-    let keep: Vec<usize> = (0..pr.used.len()).filter(|&k| ys.as_ref().is_none_or(|y| !tally.check(&y[pr.used[k]], "outcome"))).collect();
+    let keep: Vec<usize> = (0..pr.used.len()).filter(|&k| ys.as_ref().is_none_or(|y| !tally.check(&y[pr.used[k]], spec.outcome.as_deref().unwrap_or_default()))).collect();
     let t_label = ds.variable(&spec.treatment)?.display_name().to_string();
     let present: Vec<usize> = (0..tlev.len()).filter(|&l| keep.iter().any(|&k| pr.y[k] as usize == l)).collect();
     let n = keep.len();

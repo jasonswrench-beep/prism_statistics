@@ -106,7 +106,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     let mut tally = Tally::default();
     let mut rows = Vec::new();
     for r in 0..total {
-        if cells.iter().zip(&spec.dependent).any(|(c, n)| tally.check(&c[r], n)) || tally.check(&gslots[r], "factor") {
+        if cells.iter().zip(&spec.dependent).any(|(c, n)| tally.check(&c[r], n)) || tally.check(&gslots[r], &spec.factor) {
             continue;
         }
         rows.push(r);

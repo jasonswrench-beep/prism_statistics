@@ -178,7 +178,7 @@ pub fn prepare_with(ds: &Dataset, spec: &Spec, ys: Vec<Slot<f64>>) -> Result<Pre
     let total = ys.len();
     let mut tally = Tally::default();
     let used: Vec<usize> = (0..total)
-        .filter(|&r| !(tally.check(&ys[r], "dependent variable") || covs.iter().zip(&xs).any(|(n, x)| tally.check(&x[r], n)) || facs.iter().zip(&fs).any(|(f, (s, _))| tally.check(&s[r], &f.name))))
+        .filter(|&r| !(tally.check(&ys[r], &spec.dependent) || covs.iter().zip(&xs).any(|(n, x)| tally.check(&x[r], n)) || facs.iter().zip(&fs).any(|(f, (s, _))| tally.check(&s[r], &f.name))))
         .collect();
     let y: Vec<f64> = used.iter().map(|&r| ys[r].value().expect("checked")).collect();
     let in_interaction = |n: &str| spec.interactions.iter().any(|(a, c)| ds.find(a) == ds.find(n) || ds.find(c) == ds.find(n));

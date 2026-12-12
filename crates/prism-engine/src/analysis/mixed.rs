@@ -234,11 +234,11 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         None => {
             let ys = numeric(ds, &spec.dependent)?;
             let mut t = Tally::default();
-            let used: Vec<usize> = (0..ys.len()).filter(|&r| !t.check(&ys[r], "dependent variable")).collect();
+            let used: Vec<usize> = (0..ys.len()).filter(|&r| !t.check(&ys[r], &spec.dependent)).collect();
             (used.iter().map(|&r| ys[r].value().expect("checked")).collect(), Vec::new(), Vec::new(), used, t, ys.len(), ds.variable(&spec.dependent)?.display_name().to_string())
         }
     };
-    let keep: Vec<usize> = (0..used.len()).filter(|&i| !tally.check(&gslots[used[i]], "grouping variable")).collect();
+    let keep: Vec<usize> = (0..used.len()).filter(|&i| !tally.check(&gslots[used[i]], &spec.group)).collect();
     let y: Vec<f64> = keep.iter().map(|&i| y_all[i]).collect();
     let cols: Vec<Vec<f64>> = cols_all.iter().map(|c| keep.iter().map(|&i| c[i]).collect()).collect();
     let gidx: Vec<usize> = keep.iter().map(|&i| gslots[used[i]].value().expect("checked")).collect();

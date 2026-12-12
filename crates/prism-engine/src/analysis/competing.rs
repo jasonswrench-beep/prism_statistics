@@ -237,7 +237,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     } else {
         let ts = numeric(ds, &spec.time)?;
         let mut t = Tally::default();
-        let used: Vec<usize> = (0..ts.len()).filter(|&r| !t.check(&ts[r], "time")).collect();
+        let used: Vec<usize> = (0..ts.len()).filter(|&r| !t.check(&ts[r], &spec.time)).collect();
         (used, Vec::new(), Vec::new(), t, ts.len(), ds.variable(&spec.time)?.display_name().to_string())
     };
     let ss = numeric(ds, &spec.status)?;
@@ -245,11 +245,11 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     let groups = spec.group.as_ref().map(|g| categories(ds, g)).transpose()?;
     let mut keep = Vec::new();
     for (k, &r) in used.iter().enumerate() {
-        if tally.check(&ss[r], "status") {
+        if tally.check(&ss[r], &spec.status) {
             continue;
         }
         if let Some((gs, _)) = &groups {
-            if tally.check(&gs[r], "group") {
+            if tally.check(&gs[r], spec.group.as_deref().unwrap_or_default()) {
                 continue;
             }
         }

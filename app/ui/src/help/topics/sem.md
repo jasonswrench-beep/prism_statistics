@@ -20,6 +20,8 @@ Choose **Analyze › Structural Equation Modeling › Structural Equation Model*
 - **Confidence interval (%)**: 95.
 
 ## What you get
+The card's title follows the model you specify, not the menu item: a model with no latent variables is titled Path Analysis, one with latent variables but no regression paths (~) Confirmatory Factor Analysis, a growth model Latent Growth Model, and anything else Structural Equation Model. The estimates are the same whichever dialog you start from.
+
 Fit indices (chi-square, CFI, TLI, RMSEA with its 90% interval, SRMR), unstandardized and standardized estimates with tests, R² for each outcome, defined effects such as indirect effects, and modification indices. With MLM or MLR you also get the scaled chi-square and the robust CFI, TLI and RMSEA (with its interval and p value); with missing values and MLR these are the FIML-corrected robust indices of Zhang and Savalei, reported beside the scaled ones. Bayesian runs report posterior summaries, PPP, DIC, WAIC and LOOIC (leave-one-out cross-validation by Pareto-smoothed importance sampling, as R's loo package computes it for blavaan) with its standard error; a check flags cases whose Pareto k is too high for the leave-one-out estimate to be trusted.
 
 ## Checked against

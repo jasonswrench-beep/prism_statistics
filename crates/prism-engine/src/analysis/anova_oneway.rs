@@ -172,7 +172,7 @@ pub(crate) fn split(ds: &Dataset, outcome: &str, factor: &str) -> Result<Split> 
     let mut tally = Tally::default();
     let mut groups = vec![Vec::new(); levels.len()];
     for (g, y) in slots.iter().zip(&ys) {
-        if tally.check(g, "factor") || tally.check(y, "dependent variable") {
+        if tally.check(g, factor) || tally.check(y, outcome) {
             continue;
         }
         groups[g.value().expect("checked")].push(y.value().expect("checked"));

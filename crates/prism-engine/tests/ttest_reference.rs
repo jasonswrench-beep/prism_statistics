@@ -93,7 +93,7 @@ fn every_excluded_case_has_one_reason() {
     let excluded: usize = b.cases.excluded.iter().map(|e| e.count).sum();
     assert_eq!(b.cases.analyzed + excluded, b.cases.total);
     let reasons: Vec<&str> = b.cases.excluded.iter().map(|e| e.reason.as_str()).collect();
-    for want in ["grouping variable empty", "grouping variable user-missing", "in neither compared group", "test variable empty", "test variable user-missing"] {
+    for want in ["site empty", "site user-missing", "in neither compared group", "stress empty", "stress user-missing"] {
         assert!(reasons.contains(&want), "missing reason {want}: {reasons:?}");
     }
 }

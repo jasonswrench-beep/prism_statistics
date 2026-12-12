@@ -22,7 +22,7 @@ pub const RUNS: &str = "np.runs";
 pub const SIGN: &str = "np.sign";
 pub const MEDIAN: &str = "np.median";
 pub const KS2: &str = "np.ks2";
-pub const METHOD_VERSION: u32 = 1;
+pub const METHOD_VERSION: u32 = 2;
 
 fn label(ds: &Dataset, name: &str) -> Result<String> {
     Ok(ds.variable(name)?.display_name().to_string())
@@ -90,10 +90,13 @@ pub fn goodness_of_fit(ds: &Dataset, spec: &GofSpec) -> Result<ResultBundle> {
     rows.push(vec![text("Total"), count(n), num(g.n, 2), num(100.0, 1), num(100.0, 1), Cell::Empty]);
     b.tables.push(Table { id: "counts".into(), title: format!("Observed and expected counts: {l}"), columns: vec![l.clone(), "Observed N".into(), "Expected N".into(), "Observed %".into(), "Expected %".into(), "Residual".into()], rows, footnotes: vec!["Residual: (observed − expected) / √expected.".into()] });
     b.tables.push(Table { id: "test".into(), title: "Chi-square test".into(), columns: vec!["Chi-square".into(), "df".into(), "p".into(), "Cohen's w".into()], rows: vec![vec![num(g.chi2, 3), num(g.df, 0), p(g.p), num(w, 3)]], footnotes: Vec::new() });
-    b.diagnostics.push(if g.smallest_expected < 5.0 {
-        Diagnostic { id: "expected".into(), title: "Expected counts".into(), state: DiagnosticState::ReviewNeeded, message: format!("The smallest expected count is {}. Below 5, the chi-square p value can be inaccurate; an exact multinomial test or more cases would help.", apa::num(g.smallest_expected, 2)) }
+    // Cochran's rule, as in Crosstabs: no expected count below 1 and no more than 20% below 5.
+    let below5 = g.expected.iter().filter(|e| **e < 5.0).count();
+    let share = below5 as f64 / g.expected.len() as f64;
+    b.diagnostics.push(if g.smallest_expected < 1.0 || share > 0.2 {
+        Diagnostic { id: "expected".into(), title: "Expected counts".into(), state: DiagnosticState::ReviewNeeded, message: format!("{below5} of {} categories ({}%) have an expected count below 5 and the smallest is {}. The chi-square p value may be inaccurate with expected counts this small; an exact multinomial test or more cases would help.", g.expected.len(), apa::num(share * 100.0, 0), apa::num(g.smallest_expected, 2)) }
     } else {
-        Diagnostic { id: "expected".into(), title: "Expected counts".into(), state: DiagnosticState::NoConcernDetected, message: format!("Every expected count is at least 5 (smallest: {}).", apa::num(g.smallest_expected, 2)) }
+        Diagnostic { id: "expected".into(), title: "Expected counts".into(), state: DiagnosticState::NoConcernDetected, message: format!("Every expected count is at least 1 and no more than 20% are below 5 (smallest: {}).", apa::num(g.smallest_expected, 2)) }
     });
     b.diagnostics.push(not_assessed("independence", "Independent observations", "Each case must be counted once, in one category."));
     Ok(b)
@@ -112,6 +115,9 @@ pub struct BinomialSpec {
     pub success: Option<String>,
     #[serde(default = "level95")]
     pub level: f64,
+    /// Two-sided, or one-sided: `greater` asks whether the success proportion is above the test proportion.
+    #[serde(default)]
+    pub alternative: super::sided::Alternative,
 }
 
 fn half() -> f64 {
@@ -145,7 +151,7 @@ fn binomial_one(ds: &Dataset, spec: &BinomialSpec, name: &str) -> Result<ResultB
     }
     let n: u64 = counts.iter().sum();
     let lv = level_text(spec.level);
-    let mut b = mk(BINOMIAL, format!("Binomial Test: {l}"), spec, tally.accounting(slots.len(), n as usize), format!("Exact two-sided binomial test of the proportion in one category against {}, with a {lv} Clopper-Pearson interval.", apa::plain(spec.test_proportion)));
+    let mut b = mk(BINOMIAL, format!("Binomial Test: {l}"), spec, tally.accounting(slots.len(), n as usize), format!("Exact {} binomial test of the proportion in one category against {}, with a {}{lv} Clopper-Pearson interval.", spec.alternative.words(), apa::plain(spec.test_proportion), if spec.alternative.is_two_sided() { "" } else { "one-sided " }));
     set_text(&mut b, "var.label", l.clone());
     let present: Vec<usize> = (0..levels.len()).filter(|&i| counts[i] > 0).collect();
     if present.len() != 2 {
@@ -157,10 +163,12 @@ fn binomial_one(ds: &Dataset, spec: &BinomialSpec, name: &str) -> Result<ResultB
         Some(key) => present.iter().copied().find(|&i| levels[i].key() == *key || levels[i].code.is_some_and(|c| key.parse::<f64>().ok() == Some(c))).ok_or_else(|| Error::Invalid(format!("The category {key} of {l} has no cases.")))?,
     };
     let other = if present[0] == success { present[1] } else { present[0] };
-    let Some(t) = prismqda_stats::discrete::binomial_test(counts[success], n, spec.test_proportion, spec.level) else {
+    let Some(mut t) = prismqda_stats::discrete::binomial_test(counts[success], n, spec.test_proportion, spec.level) else {
         fail(&mut b, "The test could not be computed.");
         return Ok(b);
     };
+    one_sided_binomial(&mut t, spec.alternative);
+    set_text(&mut b, "alternative", spec.alternative.key());
     set_text(&mut b, "success.label", levels[success].label.clone());
     set_text(&mut b, "other.label", levels[other].label.clone());
     for (k, v) in [("n", n as f64), ("x", counts[success] as f64), ("p0", spec.test_proportion), ("prop", t.estimate), ("p", t.p), ("ci.lower", t.ci.0), ("ci.upper", t.ci.1), ("level", spec.level)] {
@@ -169,16 +177,44 @@ fn binomial_one(ds: &Dataset, spec: &BinomialSpec, name: &str) -> Result<ResultB
     b.tables.push(Table {
         id: "test".into(),
         title: format!("Binomial test: {l}"),
-        columns: vec!["Category".into(), "N".into(), "Observed proportion".into(), "Test proportion".into(), format!("{lv} CI lower"), format!("{lv} CI upper"), "p (exact, two-sided)".into()],
+        columns: vec!["Category".into(), "N".into(), "Observed proportion".into(), "Test proportion".into(), format!("{lv} CI lower"), format!("{lv} CI upper"), format!("p (exact, {})", spec.alternative.header())],
         rows: vec![
             vec![text(&levels[success].label), count(counts[success] as usize), num(t.estimate, 3), num(spec.test_proportion, 3), num(t.ci.0, 3), num(t.ci.1, 3), p(t.p)],
             vec![text(&levels[other].label), count(counts[other] as usize), num(1.0 - t.estimate, 3), Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty],
             vec![text("Total"), count(n as usize), num(1.0, 3), Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty],
         ],
-        footnotes: vec![format!("The test and interval are for the proportion {}.", levels[success].label)],
+        footnotes: super::sided::footnotes(
+            spec.alternative,
+            &format!("The test and interval are for the proportion {}.", levels[success].label),
+            &format!("the proportion {} is above {}", levels[success].label, apa::plain(spec.test_proportion)),
+            &format!("the proportion {} is below {}", levels[success].label, apa::plain(spec.test_proportion)),
+        ),
     });
     b.diagnostics.push(not_assessed("independence", "Independent observations", "Each case must be one independent trial."));
     Ok(b)
+}
+
+/// A binomial test made one-sided, as R's `binom.test`: the exact tail probability and the one-sided Clopper-Pearson
+/// interval (open at 0 or 1).
+fn one_sided_binomial(t: &mut prismqda_stats::discrete::Binomial, alt: super::sided::Alternative) {
+    use super::sided::Alternative;
+    use prismqda_stats::dist::beta_inc;
+    let (x, n, p0, level) = (t.successes, t.n, t.p0, t.level);
+    // The one-sided bound at `level` is the two-sided bound at 2·level − 1.
+    let bounds = || prismqda_stats::discrete::binomial_test(x, n, p0, 2.0 * level - 1.0).map(|o| o.ci);
+    match alt {
+        Alternative::TwoSided => {}
+        Alternative::Greater => {
+            // P(X ≥ x).
+            t.p = if x == 0 { 1.0 } else { beta_inc(p0, x as f64, (n - x) as f64 + 1.0) };
+            t.ci = (bounds().map_or(t.ci.0, |c| c.0), 1.0);
+        }
+        Alternative::Less => {
+            // P(X ≤ x).
+            t.p = if x == n { 1.0 } else { beta_inc(1.0 - p0, (n - x) as f64, x as f64 + 1.0) };
+            t.ci = (0.0, bounds().map_or(t.ci.1, |c| c.1));
+        }
+    }
 }
 
 // ---------------------------------------------------------------- runs test
@@ -365,7 +401,7 @@ pub fn ks2(ds: &Dataset, spec: &Ks2Spec) -> Result<Vec<ResultBundle>> {
             let mut tally = Tally::default();
             let (mut a, mut c) = (Vec::new(), Vec::new());
             for (g, v) in gs.iter().zip(&ys) {
-                if tally.check(g, "grouping variable") {
+                if tally.check(g, &spec.grouping_variable) {
                     continue;
                 }
                 let gv = g.value().expect("checked");
@@ -395,4 +431,27 @@ pub fn ks2(ds: &Dataset, spec: &Ks2Spec) -> Result<Vec<ResultBundle>> {
             Ok(b)
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::analysis::sided::Alternative;
+
+    /// R 4.6.1: binom.test(7, 20, p, alternative = ...).
+    #[test]
+    fn one_sided_binomial_matches_r() {
+        let close = |a: f64, b: f64| assert!((a - b).abs() < 1e-10, "{a} vs {b}");
+        for (p0, alt, p, lo, hi) in [
+            (0.5, Alternative::Greater, 0.942340850830078, 0.177310917574449, 1.0),
+            (0.5, Alternative::Less, 0.131587982177734, 0.0, 0.558034511315489),
+            (0.1, Alternative::Greater, 0.00238608940896613, 0.177310917574449, 1.0),
+        ] {
+            let mut t = prismqda_stats::discrete::binomial_test(7, 20, p0, 0.95).unwrap();
+            one_sided_binomial(&mut t, alt);
+            close(t.p, p);
+            close(t.ci.0, lo);
+            close(t.ci.1, hi);
+        }
+    }
 }

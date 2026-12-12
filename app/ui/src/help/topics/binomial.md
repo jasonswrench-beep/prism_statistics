@@ -11,7 +11,9 @@ An exact test of whether the proportion of cases in one category of a two-catego
 Choose **Analyze › Nonparametric Tests › Binomial**. Put one or more two-category variables, of any type, in **Test Variables** (two categories each).
 
 ## Options
-- **Test proportion**: default 0.5. It applies to the first category, the one with the lowest code.
+- **Success category**: the code (or text) of the category the test is about. Leave it empty for the first category, the one with the lowest code.
+- **Test proportion**: default 0.5, for the success category.
+- **Hypothesis**: two-sided (default), or one-sided: the proportion is above, or below, the test proportion. A one-sided test gives a one-sided interval, as R's `binom.test()` does.
 - **Confidence interval (%)**: default 95.
 
 ## What you get
@@ -19,9 +21,9 @@ Choose **Analyze › Nonparametric Tests › Binomial**. Put one or more two-cat
 - **N** and the **Observed proportion**.
 - **Test proportion**: the share you are testing against.
 - A Clopper-Pearson confidence interval for the observed proportion. This exact interval is a little wider than simpler ones but never falls short of its stated level.
-- **p (exact, two-sided)**: a small value says the observed share differs from the test proportion.
+- **p (exact)**, two-sided or one-sided as chosen: a small value says the observed share differs from the test proportion (in the direction chosen, for a one-sided test).
 
-Check which category has the lowest code before setting a test proportion other than .5; the test is always stated for that first category.
+The table and its footnote name the category the test is about; with a test proportion other than .5, check it is the one you meant.
 
 ## Checked against
 R's `binom.test()`.

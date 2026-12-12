@@ -31,7 +31,7 @@ use crate::result::{Diagnostic, DiagnosticState, ResultBundle, Table};
 
 pub const PREDICT: &str = "predict.penalized";
 /// 3: test cases are set aside before cases without a fold are dropped, so a test case needs no fold.
-pub const METHOD_VERSION: u32 = 3;
+pub const METHOD_VERSION: u32 = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
@@ -343,12 +343,14 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     let binary = spec.outcome == Outcome::Binary;
     let reg = regression::Spec { dependent: spec.dependent.clone(), covariates: spec.covariates.clone(), factors: spec.factors.clone(), level: 0.95, blocks: Vec::new(), interactions: Vec::new(), center: false, plots: false, robust: Default::default(), bayes: Default::default(), prior_scale: Default::default() };
     let mut event = None;
+    let mut other = None;
     let mut pr = if binary {
         let (ys, levels) = categories(ds, &spec.dependent)?;
         if levels.len() != 2 {
             return Err(Error::Invalid(format!("{} needs exactly two categories for a binary outcome (it has {}).", ds.variable(&spec.dependent)?.display_name(), levels.len())));
         }
         event = Some(levels[1].label.clone());
+        other = Some(levels[0].label.clone());
         regression::prepare_with(ds, &reg, ys.iter().map(|s| match s { Slot::Valid(i) => Slot::Valid(*i as f64), Slot::Empty => Slot::Empty, Slot::UserMissing => Slot::UserMissing }).collect())?
     } else {
         regression::prepare(ds, &reg)?
@@ -589,7 +591,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     b.diagnostics.push(common::size_diagnostic(n, format!("{n} cases")));
     if let Some(h) = &spec.holdout {
         let eta: Vec<f64> = (0..test_y.len()).map(|i| predict(&coefs[chosen], &test_x, i)).collect();
-        let classes: Vec<String> = if binary { vec!["the other category".into(), event.clone().unwrap_or_default()] } else { Vec::new() };
+        let classes: Vec<String> = if binary { vec![other.clone().unwrap_or_default(), event.clone().unwrap_or_default()] } else { Vec::new() };
         let preds: Vec<f64> = if binary { eta.iter().map(|e| if *e > 0.0 { 1.0 } else { 0.0 }).collect() } else { eta };
         common::holdout_report(&mut b, &test_y, &preds, &classes, n, &h.words());
         b.method_note = format!("{} The path was fitted and cross-validated on the training cases, with {}.", b.method_note, h.words());

@@ -466,7 +466,7 @@ fn boxplot(ds: &Dataset, spec: &Spec) -> Result<Vec<ResultBundle>> {
             let mut tally = Tally::default();
             let mut groups: Vec<Vec<f64>> = vec![Vec::new(); levels.len()];
             for (gc, y) in gs.iter().zip(&ys) {
-                if tally.check(gc, "grouping variable") || tally.check(y, name) {
+                if tally.check(gc, g) || tally.check(y, name) {
                     continue;
                 }
                 groups[gc.value().expect("checked")].push(y.value().expect("checked"));
@@ -720,7 +720,7 @@ fn grouped(ds: &Dataset, spec: &Spec, name: &str, group: Option<&str>) -> Result
     let (gs, levels) = ordered(spec, categories(ds, g)?);
     let mut groups: Vec<Vec<f64>> = vec![Vec::new(); levels.len()];
     for (gc, y) in gs.iter().zip(&ys) {
-        if tally.check(gc, "grouping variable") || tally.check(y, name) {
+        if tally.check(gc, g) || tally.check(y, name) {
             continue;
         }
         groups[gc.value().expect("checked")].push(y.value().expect("checked"));

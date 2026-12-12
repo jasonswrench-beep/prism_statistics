@@ -23,5 +23,7 @@ Choose **Analyze › Regression › Binary Logistic**. Put the outcome in **Depe
 
 Perfect separation is reported as a failure, never as huge coefficients.
 
+The Hosmer-Lemeshow test groups cases by deciles of the predicted probability, and cases tied at a decile boundary fall on one side or the other depending on which category is the event. Its chi-square can therefore change a little when the event is switched (for example 7.39 with one coding and 6.97 with the other), while the coefficients, odds ratios and other tests only change sign or invert.
+
 ## Checked against
 R's `glm(family = binomial)` and pROC for the ROC curve.

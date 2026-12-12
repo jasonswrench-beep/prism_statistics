@@ -545,7 +545,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         title: "Eigenvalues of the correlation matrix".into(),
         columns: ecols,
         rows: eig_rows,
-        footnotes: suggested.map(|k| vec![format!("Parallel analysis suggests {k} {}: the eigenvalues above the random-data line.", if k == 1 { unit } else { units })]).unwrap_or_default(),
+        footnotes: suggested.map(|k| vec![format!("Parallel analysis suggests {k} {}: the eigenvalues above the random-data line, the 95th percentile of the eigenvalues of 100 random normal data sets of the same size (seed {}).", if k == 1 { unit } else { units }, spec.seed)]).unwrap_or_default(),
     });
     if spec.scree {
         let cats: Vec<String> = (1..=p).map(|k| k.to_string()).collect();

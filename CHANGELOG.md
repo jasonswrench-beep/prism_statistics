@@ -40,6 +40,16 @@ The fixes below came from working through every lesson of the book with the prog
 - **Numbers.** Small coefficients keep their digits: regression B and SE show two digits of the SE (0.0083, not 0.008), and GLM coefficients near 1e-5 no longer print as 0.0000. Bootstrap values in the thousands are whole numbers (79,349, not 79349.000). The GLM model-fit table gives the model test its own row and a p column.
 - **Hyphens in tables look like hyphens.** Text cells showed "Non - binary" and "18 - 24" because tabular figures widen the hyphen; only numbers use them now, and numbers and p values no longer wrap inside a cell.
 - **Compute: typing ln( suggests log(**, the natural logarithm.
+- **Cases left out name the variable.** "test variable empty", "factor empty", "second variable empty" and the like now read "score empty", "cond empty", "after empty", in every analysis and chart, so the same variable is described the same way everywhere.
+- **Binomial test: one-sided and a chosen category.** The dialog has a Hypothesis choice (one-sided p and interval as R's `binom.test()`) and a Success category, so the test no longer always uses the lowest code. The "tests are two-sided unless…" hint now appears only in dialogs that have a hypothesis choice.
+- **Goodness of fit flags expected counts by Cochran's rule**, as Crosstabs does (any below 1, or more than 20% below 5), instead of any count below 5.
+- **PLS-SEM paragraph lists paths and R² in the model's order**, not alphabetically. The Bayesian SEM note spells out "split R-hat", whose combining hat was lost in some fonts.
+- **Parallel analysis names its seed and its 100 random data sets** in the scree table's footnote, also when the number of factors is fixed.
+- **Fleiss' kappa and Krippendorff's alpha have Checks**: sample size, prevalence (kappa), and why no interval is given.
+- **Panel models.** A Hausman test that cannot be computed says why (see Checks; R's plm reports the absolute value). The GMM note no longer calls the Sargan test non-robust: it uses the two-step weights (Hansen's J).
+- **ROC curve: predictive values and Checks.** PPV and NPV at the best cutoff, a warning when an AUC is below .5, a sample-size check, a note that the cutoff is a midpoint, and a paragraph that reads "separated the cases whose … was … from the others".
+- **SEM with a bootstrap** no longer also claims Wald intervals; the interval columns say "bootstrap CI", and the paragraph reports defined effects such as indirect effects with their intervals.
+- **Help**: Hosmer-Lemeshow can change a little when the event coding is switched; the Firth model test keeps the full model's penalty, as logistf; SEM card titles follow the model.
 - **Dialogs.** These changes:
   - A dialog no longer opens showing an error before anything was chosen.
   - Power Analysis has Reset.

@@ -50,7 +50,7 @@ pub(crate) fn matched(
     let mut tally = Tally::default();
     let (mut x, mut y) = (Vec::new(), Vec::new());
     for (u, v) in a.iter().zip(&c) {
-        if tally.check(u, "first variable") || tally.check(v, "second variable") {
+        if tally.check(u, first) || tally.check(v, second) {
             continue;
         }
         x.push(u.value().expect("checked"));

@@ -29,7 +29,7 @@ pub const PANEL: &str = "panel.model";
 /// 2: random effects estimate predictors that do not vary within individuals (as plm, whose within part leaves them
 /// out); the specification tests are for the model's own effects (individual, time or both); a failed model analyzes no
 /// cases.
-pub const METHOD_VERSION: u32 = 2;
+pub const METHOD_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
@@ -726,8 +726,8 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
                 if h < 0.0 {
                     // The difference of the two covariance matrices is not positive definite here, so the statistic has no
                     // chi-square distribution; a negative value would only mislead.
-                    trows.push(vec![text("Hausman test (fixed vs. random effects)"), text("not computed"), text("")]);
-                    b.diagnostics.push(Diagnostic { id: "hausman".into(), title: "Fixed or random effects".into(), state: DiagnosticState::ReviewNeeded, message: "Hausman's test could not be computed: the fixed-effects covariance minus the random-effects covariance is not positive definite in these data, so the statistic came out negative. Choose between the models on substantive grounds.".into() });
+                    trows.push(vec![text("Hausman test (fixed vs. random effects)"), text("not computed (see Checks)"), text("")]);
+                    b.diagnostics.push(Diagnostic { id: "hausman".into(), title: "Fixed or random effects".into(), state: DiagnosticState::ReviewNeeded, message: "Hausman's test could not be computed: the fixed-effects covariance minus the random-effects covariance is not positive definite in these data, so the statistic came out negative and has no chi-square distribution (R's plm reports its absolute value instead). Choose between the models on substantive grounds.".into() });
                 } else {
                 let pv = chisq_sf(h, k as f64);
                 set(&mut b, "hausman.chisq", h);

@@ -146,7 +146,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
             continue;
         }
         if let Some(gs) = &gslots {
-            if tally.check(&gs[r], "between-subjects factor") {
+            if tally.check(&gs[r], spec.between.as_deref().unwrap_or_default()) {
                 continue;
             }
         }

@@ -72,7 +72,7 @@ const SAMPLES: Record<string, Record<string, unknown>> = {
   kirkpatrick: { reaction: ['i1', 'i2'], favorable: 4, reaction_max: 5, learning: [{ pre: 'pre', post: 'post' }], learning_groups: { score: 'score', time: 'cond', pre: '1', post: '2' }, learning_max: 20, behavior: [{ pre: 'hours', post: 'i3' }], behavior_items: ['i4'], results: [], results_items: ['i5'], level: 0.9 },
   item_analysis: { items: ['q1', 'q2', 'q3', 'q4'], key: [{ correct: ['B'], points: 1, adjustment: 'none' }, { correct: ['A', 'C'], points: 2, adjustment: 'none' }, { correct: [], points: 1, adjustment: 'dropped' }, { correct: [], points: 1, adjustment: 'credit_all' }], scored: false, group_fraction: 0.27 },
   chisq_gof: { variable: 'region', expected: [1, 2, 2] },
-  binomial: { variables: ['sex'], test_proportion: 0.5, level: 0.95 },
+  binomial: { variables: ['sex'], test_proportion: 0.5, alternative: 'two_sided', level: 0.95 },
   runs: { variables: ['score'], cut: 'value', value: 60 },
   sign_test: { pairs: [['pre', 'post']] },
   median_test: { dependent: ['score'], factor: 'cond' },

@@ -150,7 +150,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     let total = ys.len();
     let mut tally = Tally::default();
     let used: Vec<usize> = (0..total)
-        .filter(|&r| !(tally.check(&ys[r], "dependent variable") || spec.factors.iter().zip(&fs).any(|(f, (s, _))| tally.check(&s[r], f)) || spec.covariates.iter().zip(&cs).any(|(c, x)| tally.check(&x[r], c))))
+        .filter(|&r| !(tally.check(&ys[r], &spec.dependent) || spec.factors.iter().zip(&fs).any(|(f, (s, _))| tally.check(&s[r], f)) || spec.covariates.iter().zip(&cs).any(|(c, x)| tally.check(&x[r], c))))
         .collect();
     let y: Vec<f64> = used.iter().map(|&r| ys[r].value().expect("checked")).collect();
     let cov_cols: Vec<Vec<f64>> = cs.iter().map(|x| used.iter().map(|&r| x[r].value().expect("checked")).collect()).collect();

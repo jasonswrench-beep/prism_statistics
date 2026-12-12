@@ -129,7 +129,7 @@ fn run_one(ds: &Dataset, spec: &Spec, outcome: &str) -> Result<ResultBundle> {
     let mut tally = Tally::default();
     let (mut x, mut y) = (Vec::new(), Vec::new());
     for (yc, xc) in ys.iter().zip(&xs) {
-        if tally.check(yc, "dependent variable") || tally.check(xc, "independent variable") {
+        if tally.check(yc, outcome) || tally.check(xc, &spec.independent) {
             continue;
         }
         y.push(yc.value().expect("checked"));

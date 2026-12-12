@@ -275,7 +275,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     let keep: Vec<usize> = (0..pr.used.len())
         .filter(|&i| {
             let r = pr.used[i];
-            !tally.check(&gslots[r], "grouping variable") && off_cells.as_ref().is_none_or(|o| !tally.check(&o[r], "offset"))
+            !tally.check(&gslots[r], &spec.group) && off_cells.as_ref().is_none_or(|o| !tally.check(&o[r], spec.offset.as_deref().unwrap_or_default()))
         })
         .collect();
     let y: Vec<f64> = keep.iter().map(|&i| pr.y[i]).collect();

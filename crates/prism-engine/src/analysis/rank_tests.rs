@@ -55,7 +55,7 @@ fn mann_whitney_one(ds: &Dataset, spec: &MannWhitneySpec, name: &str) -> Result<
     let mut tally = Tally::default();
     let (mut x1, mut x2) = (Vec::new(), Vec::new());
     for (g, y) in gs.iter().zip(&ys) {
-        if tally.check(g, "grouping variable") {
+        if tally.check(g, &spec.grouping_variable) {
             continue;
         }
         let gv = g.value().expect("checked");
@@ -63,7 +63,7 @@ fn mann_whitney_one(ds: &Dataset, spec: &MannWhitneySpec, name: &str) -> Result<
             tally.add("in neither compared group");
             continue;
         }
-        if tally.check(y, "test variable") {
+        if tally.check(y, name) {
             continue;
         }
         if gv == c1 { &mut x1 } else { &mut x2 }.push(y.value().expect("checked"));

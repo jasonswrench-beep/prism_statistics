@@ -34,7 +34,7 @@ use crate::model::{Column, Dataset};
 use crate::result::{Diagnostic, DiagnosticState, ResultBundle, Table};
 
 pub const PGMM: &str = "panel.gmm";
-pub const METHOD_VERSION: u32 = 1;
+pub const METHOD_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
@@ -683,7 +683,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
             format!("{} observations (differenced) from {} individuals; {} instruments{}.", nobs, n_ind, p, if tdum > 0 { "; time dummies estimated but not shown" } else { "" })
         }],
     });
-    b.tables.push(Table { id: "tests".into(), title: "Specification tests".into(), columns: vec!["Test".into(), "Statistic".into(), "p".into()], rows: tests, footnotes: vec!["A valid model shows first-order but not second-order autocorrelation in the differenced residuals, and a nonsignificant Sargan test (the Sargan test is not robust to heteroscedasticity).".into()] });
+    b.tables.push(Table { id: "tests".into(), title: "Specification tests".into(), columns: vec!["Test".into(), "Statistic".into(), "p".into()], rows: tests, footnotes: vec!["A valid model shows first-order but not second-order autocorrelation in the differenced residuals, and a nonsignificant Sargan test. The Sargan statistic uses the two-step weight matrix (Hansen's J, as plm's sargan()), so it allows for heteroscedasticity; many instruments weaken it.".into()] });
     if g1 || g2 {
         b.diagnostics.push(Diagnostic { id: "singular".into(), title: "Weight matrix".into(), state: DiagnosticState::ReviewNeeded, message: "A weighting matrix was singular, so a generalized inverse was used (as plm does): there may be too many instruments for the number of individuals; consider collapsing them or limiting their lags.".into() });
     }
