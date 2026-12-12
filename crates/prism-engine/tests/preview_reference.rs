@@ -92,7 +92,7 @@ fn one_sample_t() {
     close(f(b, "d"), &r["one.d"], TOL);
     assert_eq!(b.cases.excluded[0].reason, "test variable empty");
     let text = paragraph(b).unwrap();
-    assert!(text.starts_with("A one-sample *t* test compared the mean exam score with 60. The mean exam score (*M* = 61.91, *SD* = 8.75) did not differ significantly from 60, *t*(58) = 1.68, *p* = .099"), "{text}");
+    assert!(text.starts_with("A one-sample *t* test compared the mean exam score with 60. The mean (*M* = 61.91, *SD* = 8.75) did not differ significantly from 60, *t*(58) = 1.68, *p* = .099"), "{text}");
     assert!(text.ends_with("(test variable empty: 1)."), "{text}");
 }
 

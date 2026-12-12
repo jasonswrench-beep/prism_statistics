@@ -13,7 +13,7 @@ use crate::model::{format_code, Dataset, NumericCell};
 use crate::result::{CaseAccounting, Cell, Diagnostic, DiagnosticState, Exclusion, Field, ResultBundle, Status, Table};
 
 pub const METHOD_ID: &str = "ttest.independent";
-pub const METHOD_VERSION: u32 = 3;
+pub const METHOD_VERSION: u32 = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -202,7 +202,7 @@ fn run_one(ds: &Dataset, spec: &Spec, group_var: &crate::model::Variable, groups
             "Test".into(),
             "t".into(),
             "df".into(),
-            format!("p ({})", spec.alternative.words()),
+            format!("p ({})", spec.alternative.header()),
             "Mean difference".into(),
             "SE".into(),
             format!("{level}% CI lower"),

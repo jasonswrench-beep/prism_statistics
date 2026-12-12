@@ -225,3 +225,13 @@ missing) and the opening message names the codes and counts the cells. The code 
 Asked: an optional member of a text variable, say `"missing_text"` (a list of strings), meaning cells equal to one of
 them are missing, with a reader case.
 **Done when:** it is in PSTAT-1 and the reader check has the case. Until then the cells are made empty, as the message says.
+
+## R11. ln() in the formula language (S)
+
+Compute Variable and Select Cases read formulas with `prismqda_stats::formula`, where `log(x)` is the natural
+logarithm, as in R. People coming from spreadsheets and other statistics programs type `ln(x)` and get an unknown
+function. PrismStatistics now says, beside that message, that `log(x)` is the natural logarithm.
+
+Asked: `ln(x)` as a second name for `log(x)` with one argument, with an R check case (`log(x)`).
+**Done when:** a release of prismqda-stats reads `ln`. PrismStatistics then adds it to its function list
+(`app/ui/src/formulas.ts`) and to the R export's function list (`crates/prism-api/src/rexpr.rs`, written as `log`).

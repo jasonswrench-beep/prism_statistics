@@ -363,7 +363,7 @@ export function OutputView({ items, onCopied, onChanged, onDataChanged, onExport
                         {t.rows.map((r, i) => (
                           <tr key={i} tabIndex={-1}>
                             {r.map((c, j) => (
-                              <td key={j}>{cellText(c)}</td>
+                              <td key={j} className={c.kind === 'text' ? 'txt' : undefined}>{cellText(c)}</td>
                             ))}
                           </tr>
                         ))}

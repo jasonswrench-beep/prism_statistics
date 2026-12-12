@@ -25,7 +25,7 @@ use crate::result::{Cell, ResultBundle, Table};
 
 pub const METHOD_ID: &str = "reg.glm";
 /// 2: an inverse Gaussian fit that fails from the usual starting means starts again from a gamma fit.
-pub const METHOD_VERSION: u32 = 2;
+pub const METHOD_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -416,7 +416,10 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         for (k, v) in [("b", est), ("se", se), (if fixed { "z" } else { "t" }, stat), ("p", pv), ("lower", est - q * se), ("upper", est + q * se)] {
             set(&mut b, format!("{key}.{k}"), v);
         }
-        let mut row = vec![text(&name), num(est, 4), num(se, 4), num(stat, 3), crate::analysis::common::p(pv), num(est - q * se, 4), num(est + q * se, 4)];
+        // 4 decimals, more when the SE would show fewer than two digits: a gamma model with an inverse link has
+        // coefficients near 1e-5, which 4 decimals print as 0.0000.
+        let d = (4..=10).find(|&d| !se.is_finite() || se == 0.0 || se * 10f64.powi(d as i32) >= 9.95).unwrap_or(10);
+        let mut row = vec![text(&name), num(est, d), num(se, d), num(stat, 3), crate::analysis::common::p(pv), num(est - q * se, d), num(est + q * se, d)];
         if ratio.is_some() {
             if j == 0 {
                 row.push(Cell::Empty);
@@ -443,33 +446,35 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         set(&mut b, k, v);
     }
     // Against the intercept-only model (with the same offset).
-    let mut fit_rows = vec![vec![text("Residual deviance"), num(f.deviance, 3), num(df_res, 0)]];
+    // Each row: statistic, value, df, p (only the model test has one).
+    let mut fit_rows = vec![vec![text("Residual deviance"), num(f.deviance, 3), num(df_res, 0), Cell::Empty]];
     if let Some(f0) = fit(&pr.y, &[], &offset, family, link) {
         let dfm = (p - 1) as f64;
         let change = f0.deviance - f.deviance;
         set(&mut b, "null.deviance", f0.deviance);
-        fit_rows.insert(0, vec![text("Null deviance"), num(f0.deviance, 3), num(n as f64 - 1.0, 0)]);
+        fit_rows.insert(0, vec![text("Null deviance"), num(f0.deviance, 3), num(n as f64 - 1.0, 0), Cell::Empty]);
         if dfm > 0.0 {
             if fixed {
                 let pv = chisq_sf(change, dfm);
                 for (k, v) in [("chi2", change), ("df", dfm), ("p", pv)] {
                     set(&mut b, k, v);
                 }
-                fit_rows.push(vec![text(format!("Change in deviance, χ²({}), p {}", apa::df(dfm), apa::p_clause(pv))), num(change, 3), num(dfm, 0)]);
+                fit_rows.push(vec![text("Change in deviance (χ² test against no predictors)"), num(change, 3), num(dfm, 0), crate::analysis::common::p(pv)]);
             } else {
                 let fv = change / dfm / phi;
                 let pv = f_sf(fv, dfm, df_res);
                 for (k, v) in [("F", fv), ("df1", dfm), ("df2", df_res), ("p", pv)] {
                     set(&mut b, k, v);
                 }
-                fit_rows.push(vec![text(format!("F({}, {}) = {}, p {}", apa::df(dfm), apa::df(df_res), apa::num(fv, 2), apa::p_clause(pv))), num(change, 3), num(dfm, 0)]);
+                fit_rows.push(vec![text("Change in deviance"), num(change, 3), num(dfm, 0), Cell::Empty]);
+                fit_rows.push(vec![text("F test against no predictors"), num(fv, 3), text(format!("{}, {}", apa::df(dfm), apa::df(df_res))), crate::analysis::common::p(pv)]);
             }
         }
     }
-    fit_rows.push(vec![text("Pearson chi-square"), num(pearson, 3), num(df_res, 0)]);
-    fit_rows.push(vec![text(if fixed { "Dispersion (fixed)" } else { "Dispersion (estimated)" }), num(phi, 4), Cell::Empty]);
-    fit_rows.push(vec![text("AIC"), num(aic, 3), Cell::Empty]);
-    b.tables.push(Table { id: "fit".into(), title: "Model fit".into(), columns: vec!["Statistic".into(), "Value".into(), "df".into()], rows: fit_rows, footnotes: Vec::new() });
+    fit_rows.push(vec![text("Pearson chi-square"), num(pearson, 3), num(df_res, 0), Cell::Empty]);
+    fit_rows.push(vec![text(if fixed { "Dispersion (fixed)" } else { "Dispersion (estimated)" }), num(phi, 4), Cell::Empty, Cell::Empty]);
+    fit_rows.push(vec![text("AIC"), num(aic, 3), Cell::Empty, Cell::Empty]);
+    b.tables.push(Table { id: "fit".into(), title: "Model fit".into(), columns: vec!["Statistic".into(), "Value".into(), "df".into(), "p".into()], rows: fit_rows, footnotes: Vec::new() });
     if fixed && pearson / df_res > 1.5 {
         b.diagnostics.push(crate::result::Diagnostic { id: "dispersion".into(), title: "Overdispersion".into(), state: crate::result::DiagnosticState::ReviewNeeded, message: format!("The Pearson chi-square is {} times its degrees of freedom: the outcome varies more than the {} family allows, so the standard errors are too small.", apa::num(pearson / df_res, 2), family.words()) });
     }

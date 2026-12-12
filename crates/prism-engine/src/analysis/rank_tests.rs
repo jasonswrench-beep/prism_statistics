@@ -16,7 +16,7 @@ use crate::result::{Cell, ResultBundle, Table};
 pub const MANN_WHITNEY: &str = "np.mann_whitney";
 pub const WILCOXON: &str = "np.wilcoxon";
 pub const KRUSKAL: &str = "np.kruskal";
-pub const METHOD_VERSION: u32 = 3;
+pub const METHOD_VERSION: u32 = 4;
 
 // ---------------------------------------------------------------- Mann-Whitney
 
@@ -158,7 +158,7 @@ fn mann_whitney_one(ds: &Dataset, spec: &MannWhitneySpec, name: &str) -> Result<
     b.tables.push(Table {
         id: "test".into(),
         title: "Mann-Whitney U test".into(),
-        columns: vec!["Test variable".into(), "U".into(), "z".into(), format!("p ({})", spec.alternative.words()), "p method".into()],
+        columns: vec!["Test variable".into(), "U".into(), "z".into(), format!("p ({})", spec.alternative.header()), "p method".into()],
         rows: vec![vec![text(y_var.display_name()), num(m.u, 1), opt(m.z, 3), p(m.p), text(if m.exact { "Exact" } else { "Normal approximation" })]],
         footnotes: vec![format!("U counts the pairs of cases, one from each group, in which the {l1} case has the higher value (ties count half). For {l2} relative to {l1} it is {}.", crate::apa::num(nn - m.u, 1))],
     });
@@ -334,7 +334,7 @@ fn wilcoxon_one(
             "Pair".into(),
             "V".into(),
             "z".into(),
-            format!("p ({})", spec.alternative.words()),
+            format!("p ({})", spec.alternative.header()),
             "p method".into(),
         ],
         rows: vec![vec![

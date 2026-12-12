@@ -13,7 +13,7 @@ use crate::result::{Cell, ResultBundle, Table};
 
 pub const METHOD_ID: &str = "bootstrap";
 /// 2: the resamples check draws them again with the next seed and reports how far the interval ends move.
-pub const METHOD_VERSION: u32 = 2;
+pub const METHOD_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -259,15 +259,21 @@ fn run_with(ds: &Dataset, spec: &Spec, check: bool) -> Result<ResultBundle> {
             set(&mut b, format!("{k}.bca.lower"), lo);
             set(&mut b, format!("{k}.bca.upper"), hi);
         }
+        // Decimals by size: a correlation keeps 3, a mean in the hundreds 2, dollars in the thousands none.
+        let d = match r.estimate.abs() {
+            a if a < 10.0 => 3,
+            a if a < 1000.0 => 2,
+            _ => 0,
+        };
         table.push(vec![
             text(name),
-            num(r.estimate, 3),
-            num(r.bias, 3),
-            num(r.se, 3),
-            num(r.percentile.0, 3),
-            num(r.percentile.1, 3),
-            opt(r.bca.map(|v| v.0), 3),
-            opt(r.bca.map(|v| v.1), 3),
+            num(r.estimate, d),
+            num(r.bias, d),
+            num(r.se, d),
+            num(r.percentile.0, d),
+            num(r.percentile.1, d),
+            opt(r.bca.map(|v| v.0), d),
+            opt(r.bca.map(|v| v.1), d),
             count(r.used),
         ]);
     }

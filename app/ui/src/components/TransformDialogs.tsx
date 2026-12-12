@@ -219,7 +219,8 @@ export function ComputeDialog({ dataset, onClose, onDone, onPaste }: { dataset: 
       <h3 className="previewhead">Preview</h3>
       {previewError && (
         <div className="errbox" role="alert">
-          {previewError} Nothing has changed.
+          {previewError}
+          {/\bln\s*\(/.test(formula) ? ' The natural logarithm is log(x); log10(x) and log2(x) give the other bases.' : ''} Nothing has changed.
         </div>
       )}
       {!preview && !previewError && <p className="fieldhint">Give a target and a formula to see the first cases' new values here before anything changes.</p>}

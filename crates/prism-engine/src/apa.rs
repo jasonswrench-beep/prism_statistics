@@ -78,6 +78,17 @@ pub fn thousands(n: usize) -> String {
     out
 }
 
+/// A number with a fixed number of decimals and thousands separators, with a true minus sign: 79,349.00, −1,250.5.
+pub fn grouped(x: f64, decimals: usize) -> String {
+    let s = num(x, decimals);
+    let (sign, rest) = if let Some(r) = s.strip_prefix('\u{2212}') { ("\u{2212}", r) } else { ("", s.as_str()) };
+    let (whole, frac) = rest.split_once('.').map_or((rest, None), |(w, f)| (w, Some(f)));
+    match whole.parse::<usize>() {
+        Ok(w) => format!("{sign}{}{}", thousands(w), frac.map(|f| format!(".{f}")).unwrap_or_default()),
+        Err(_) => s,
+    }
+}
+
 /// A number in powers of ten from its base-10 logarithm, as people write it: 7.91 × 10⁶¹, 3.20 × 10⁻⁵.
 pub fn sci_log10(l10: f64) -> String {
     let mut e = l10.floor();
@@ -377,6 +388,10 @@ mod tests {
     fn powers_of_ten_thousands_and_names_in_text() {
         assert_eq!(sci_log10(61.0 + 7.914765636306281f64.log10()), "7.91 × 10⁶¹");
         assert_eq!(sci_log10(3.2e-5f64.log10()), "3.20 × 10⁻⁵");
+        assert_eq!(grouped(79349.0, 0), "79,349");
+        assert_eq!(grouped(-1250.5, 1), "−1,250.5");
+        assert_eq!(grouped(999.994, 2), "999.99");
+        assert_eq!(grouped(999.996, 2), "1,000.00");
         // 9.996 rounds up to the next power, not to "10.00 × 10²".
         assert_eq!(sci_log10(999.6f64.log10()), "1.00 × 10³");
         assert_eq!(thousands(3_628_800), "3,628,800");

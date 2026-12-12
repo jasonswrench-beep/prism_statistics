@@ -13,7 +13,7 @@ use crate::model::Dataset;
 use crate::result::{ResultBundle, Table};
 
 pub const METHOD_ID: &str = "ttest.paired";
-pub const METHOD_VERSION: u32 = 4;
+pub const METHOD_VERSION: u32 = 5;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Spec {
@@ -181,7 +181,7 @@ fn run_one(ds: &Dataset, spec: &Spec, first: &str, second: &str) -> Result<Resul
             format!("{lv} CI upper"),
             "t".into(),
             "df".into(),
-            format!("p ({})", spec.alternative.words()),
+            format!("p ({})", spec.alternative.header()),
         ],
         rows: vec![vec![
             text(format!("{l1} − {l2}")),

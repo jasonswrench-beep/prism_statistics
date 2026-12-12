@@ -13,7 +13,7 @@ use crate::model::Dataset;
 use crate::result::{Cell, ResultBundle, Table};
 
 pub const METHOD_ID: &str = "corr.bivariate";
-pub const METHOD_VERSION: u32 = 4;
+pub const METHOD_VERSION: u32 = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -329,8 +329,8 @@ fn run_one(
         }
     }
     let p_label = match spec.adjust {
-        Adjust::None => format!("p ({})", spec.alternative.words()),
-        a => format!("p ({}, {}-adjusted)", spec.alternative.words(), a.name()),
+        Adjust::None => format!("p ({})", spec.alternative.header()),
+        a => format!("p ({}, {}-adjusted)", spec.alternative.header(), a.name()),
     };
 
     let adjusted_at = |i: usize, j: usize| if i < j { adjusted[i][j] } else { adjusted[j][i] };
@@ -388,7 +388,7 @@ fn run_one(
         pcols.push(format!("{lv} CI lower"));
         pcols.push(format!("{lv} CI upper"));
     }
-    pcols.push(format!("p ({})", spec.alternative.words()));
+    pcols.push(format!("p ({})", spec.alternative.header()));
     if spec.adjust != Adjust::None {
         pcols.push(format!("p ({}-adjusted)", spec.adjust.name()));
     }

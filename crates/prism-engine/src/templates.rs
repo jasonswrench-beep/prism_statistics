@@ -186,7 +186,7 @@ fn one_sample(r: &ResultBundle) -> Option<String> {
             "lower"
         };
         text += &format!(
-            "The mean {y} (*M* = {}, *SD* = {}) was significantly {dir} than {mu}, {stats}.",
+            "The mean (*M* = {}, *SD* = {}) was significantly {dir} than {mu}, {stats}.",
             num(m, 2),
             num(sd, 2)
         );
@@ -197,7 +197,7 @@ fn one_sample(r: &ResultBundle) -> Option<String> {
             Some("less") => format!("was not significantly lower than {mu}"),
             _ => format!("did not differ significantly from {mu}"),
         };
-        text += &format!("The mean {y} (*M* = {}, *SD* = {}) {claim}, {stats}. {NOT_SAME}", num(m, 2), num(sd, 2));
+        text += &format!("The mean (*M* = {}, *SD* = {}) {claim}, {stats}. {NOT_SAME}", num(m, 2), num(sd, 2));
     }
     Some(text)
 }
@@ -228,7 +228,7 @@ fn paired(r: &ResultBundle) -> Option<String> {
         ci(level, r.number("d.ci.lower")?, r.number("d.ci.upper")?, 2)
     );
     let n = r.number("n")? as usize;
-    let mut text = format!("A paired-samples *t* test compared {a} and {c} for the {n} participants with both measures. ");
+    let mut text = format!("A paired-samples *t* test compared {a} and {c} for the {n} cases with both measures. ");
     if p < alpha(r) {
         let dir = if diff > 0.0 { "higher" } else { "lower" };
         text += &format!("{} (*M* = {}, *SD* = {}) was significantly {dir} than {c} (*M* = {}, *SD* = {}), {stats}.", sentence_case(a), num(m1, 2), num(sd1, 2), num(m2, 2), num(sd2, 2));
@@ -519,7 +519,7 @@ fn mann_whitney(r: &ResultBundle) -> Option<String> {
         .unwrap_or_default();
     let stats = format!(
         "*U* = {}{z}, *p* {}, rank-biserial *r* = {}",
-        num(u, 1).trim_end_matches(".0"),
+        rank_sum(u),
         crate::apa::sided_p(r, p),
         no_leading_zero(rb, 2)
     );
@@ -536,6 +536,14 @@ fn mann_whitney(r: &ResultBundle) -> Option<String> {
     Some(text)
 }
 
+/// A rank statistic (U, V), always whole or a half: "3,505.5", "120".
+fn rank_sum(x: f64) -> String {
+    let s = num(x, 1);
+    let (whole, half) = s.split_once('.').unwrap_or((&s, "0"));
+    let whole = whole.parse::<usize>().map(crate::apa::thousands).unwrap_or_else(|_| whole.to_string());
+    if half == "0" { whole } else { format!("{whole}.{half}") }
+}
+
 fn wilcoxon(r: &ResultBundle) -> Option<String> {
     let (a, c) = (r.text("x1.label")?, r.text("x2.label")?);
     let (v, p, rb) = (r.number("V")?, r.number("p")?, r.number("r")?);
@@ -545,13 +553,13 @@ fn wilcoxon(r: &ResultBundle) -> Option<String> {
         .unwrap_or_default();
     let stats = format!(
         "*V* = {}{z}, *p* {}, matched-pairs rank-biserial *r* = {}",
-        num(v, 1).trim_end_matches(".0"),
+        rank_sum(v),
         crate::apa::sided_p(r, p),
         no_leading_zero(rb, 2)
     );
     let n = r.number("n")? as usize;
     let mut text = format!(
-        "A Wilcoxon signed-rank test compared {a} (*Mdn* = {}) and {c} (*Mdn* = {}) for the {n} participants with both measures. ",
+        "A Wilcoxon signed-rank test compared {a} (*Mdn* = {}) and {c} (*Mdn* = {}) for the {n} cases with both measures. ",
         num(r.number("x1.median")?, 2),
         num(r.number("x2.median")?, 2)
     );
@@ -792,7 +800,8 @@ fn bootstrap_paragraph(r: &ResultBundle) -> Option<String> {
     let level = r.number("level")?;
     let resamples = r.number("resamples")? as usize;
     let r_like = matches!(r.text("statistic"), Some("correlation"));
-    let fmt = |v: f64| if r_like { no_leading_zero(v, 2) } else { num(v, 2) };
+    // Large values (dollars in the thousands) are whole numbers with separators: 79,349, not 79349.00.
+    let fmt = |v: f64| if r_like { no_leading_zero(v, 2) } else if v.abs() >= 1000.0 { crate::apa::grouped(v, 0) } else { num(v, 2) };
     let mut items = Vec::new();
     let mut any_percentile = false;
     for i in 1..=(r.number("rows")? as usize) {

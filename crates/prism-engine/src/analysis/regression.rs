@@ -18,7 +18,7 @@ use prismqda_stats::regression::RegressionError;
 pub const METHOD_ID: &str = "reg.linear";
 /// 2: the residuals' shape is checked (standardized residuals past ±3, strong skew), and collinearity is flagged from
 /// a VIF above 2.5, with the factor by which it widens the standard error.
-pub const METHOD_VERSION: u32 = 2;
+pub const METHOD_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Factor {
@@ -451,15 +451,17 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         if let Some(v) = t.vif {
             set(&mut b, format!("{key}.vif"), v);
         }
+        // At least 3 decimals, more when the SE would otherwise show fewer than two digits (0.0083, not 0.008).
+        let d = (3..=6).find(|&d| !t.se.is_finite() || t.se == 0.0 || t.se * 10f64.powi(d as i32) >= 9.95).unwrap_or(6);
         rows.push(vec![
             text(name),
-            num(t.estimate, 3),
-            num(t.se, 3),
+            num(t.estimate, d),
+            num(t.se, d),
             opt(t.beta, 3),
             num(t.t, 3),
             p(t.p),
-            num(t.ci.0, 3),
-            num(t.ci.1, 3),
+            num(t.ci.0, d),
+            num(t.ci.1, d),
             opt(t.vif, 2),
         ]);
     }

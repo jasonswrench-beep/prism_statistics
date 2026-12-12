@@ -30,6 +30,15 @@ impl Alternative {
         }
     }
 
+    /// The words for a column heading that is already in parentheses: "p (one-sided, greater)", not "p (one-sided (greater))".
+    pub fn header(self) -> &'static str {
+        match self {
+            Alternative::TwoSided => "two-sided",
+            Alternative::Greater => "one-sided, greater",
+            Alternative::Less => "one-sided, less",
+        }
+    }
+
     /// The key written to results: "two_sided", "greater" or "less".
     pub fn key(self) -> &'static str {
         match self {

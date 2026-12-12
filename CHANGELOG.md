@@ -34,6 +34,12 @@ The fixes below came from working through every lesson of the book with the prog
   - Cohen's d<sub>z</sub> in the paired t test.
   - The Cox paragraph names the event, not the time variable.
   - Export buttons name formats as DOCX, Markdown and LaTeX.
+  - One-sided p columns read "p (one-sided, greater)", not "p (one-sided (greater))".
+  - Mann-Whitney U and Wilcoxon V have thousands separators (U = 3,505.5).
+  - The one-sample t test paragraph names the variable once.
+- **Numbers.** Small coefficients keep their digits: regression B and SE show two digits of the SE (0.0083, not 0.008), and GLM coefficients near 1e-5 no longer print as 0.0000. Bootstrap values in the thousands are whole numbers (79,349, not 79349.000). The GLM model-fit table gives the model test its own row and a p column.
+- **Hyphens in tables look like hyphens.** Text cells showed "Non - binary" and "18 - 24" because tabular figures widen the hyphen; only numbers use them now, and numbers and p values no longer wrap inside a cell.
+- **Compute: typing ln( suggests log(**, the natural logarithm.
 - **Dialogs.** These changes:
   - A dialog no longer opens showing an error before anything was chosen.
   - Power Analysis has Reset.

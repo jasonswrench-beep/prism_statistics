@@ -13,7 +13,7 @@ use crate::model::Dataset;
 use crate::result::{ResultBundle, Table};
 
 pub const METHOD_ID: &str = "ttest.one_sample";
-pub const METHOD_VERSION: u32 = 3;
+pub const METHOD_VERSION: u32 = 4;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Spec {
@@ -137,7 +137,7 @@ fn run_one(ds: &Dataset, spec: &Spec, name: &str) -> Result<ResultBundle> {
             "Variable".into(),
             "t".into(),
             "df".into(),
-            format!("p ({})", spec.alternative.words()),
+            format!("p ({})", spec.alternative.header()),
             "Mean difference".into(),
             format!("{lv} CI lower"),
             format!("{lv} CI upper"),
