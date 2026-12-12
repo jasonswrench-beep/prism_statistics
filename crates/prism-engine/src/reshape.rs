@@ -781,6 +781,12 @@ pub fn to_long(ds: &mut Dataset, spec: &LongSpec) -> Result<ReshapeReport> {
     }
     out.add_variable(&spec.index, Column::Numeric(plan.iter().map(|(_, p)| Some((*p + 1) as f64)).collect()))?;
     out.variable_mut(&spec.index)?.measure = Measure::Ordinal;
+    // The index says which variable each row's value came from: 1 = the first in each stack, and so on.
+    {
+        let v = out.variable_mut(&spec.index)?;
+        v.label = format!("Position in the stack ({})", spec.stacks.iter().map(|s| s.target.as_str()).collect::<Vec<_>>().join(", "));
+        v.value_labels = (0..k).map(|p| crate::model::ValueLabel { value: (p + 1) as f64, label: spec.stacks.iter().map(|s| s.variables[p].as_str()).collect::<Vec<_>>().join(" / ") }).collect();
+    }
     for s in &spec.stacks {
         if out.find(&s.target).is_some() {
             return invalid(format!("{} is already a variable name.", s.target));
@@ -793,8 +799,8 @@ pub fn to_long(ds: &mut Dataset, spec: &LongSpec) -> Result<ReshapeReport> {
         let first = ds.variables[idx[0]].clone();
         add_like(&mut out, &s.target, col, &first)?;
         // The label of the first variable usually names one occasion; keep it only if all share it.
-        if idx.iter().any(|&i| ds.variables[i].label != first.label) {
-            out.variable_mut(&s.target)?.label = String::new();
+        if first.label.trim().is_empty() || idx.iter().any(|&i| ds.variables[i].label != first.label) {
+            out.variable_mut(&s.target)?.label = format!("{} to {}, stacked", s.variables[0], s.variables[k - 1]);
         }
         let v = out.variable_mut(&s.target)?;
         for &i in &idx[1..] {

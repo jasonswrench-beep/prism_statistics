@@ -12,7 +12,7 @@ use crate::result::{CaseAccounting, Cell, Exclusion, Field, ResultBundle, Status
 
 pub const METHOD_ID: &str = "desc.descriptives";
 /// 2: several variables count the cases with a value in any of them (each uses its own valid values).
-pub const METHOD_VERSION: u32 = 3;
+pub const METHOD_VERSION: u32 = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -26,6 +26,10 @@ pub enum Statistic {
     Se,
     Variance,
     CiMean,
+    /// Skewness (G1, as in Explore).
+    Skewness,
+    /// Excess kurtosis (G2, as in Explore).
+    Kurtosis,
 }
 
 pub fn default_statistics() -> Vec<Statistic> {
@@ -131,6 +135,8 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
                 Statistic::Range => range,
                 Statistic::Se => d.se,
                 Statistic::Variance => d.variance,
+                Statistic::Skewness => d.skewness,
+                Statistic::Kurtosis => d.kurtosis,
                 Statistic::CiMean => {
                     let (lo, hi) = d.ci_mean.unzip();
                     row.push(place(lo));
@@ -165,6 +171,9 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     }
     if stats.contains(&Statistic::Median) {
         note += " The median is Hyndman-Fan type 7.";
+    }
+    if stats.iter().any(|s| matches!(s, Statistic::Skewness | Statistic::Kurtosis)) {
+        note += " Skewness is G1 and kurtosis is excess kurtosis G2, as in Explore (0 for a normal distribution); Explore also gives their standard errors.";
     }
     let mut footnotes: Vec<String> = if note.trim().is_empty() { Vec::new() } else { vec![note.trim().to_string()] };
     if !below_zero.is_empty() {
@@ -207,7 +216,7 @@ fn opt(v: Option<f64>) -> Cell {
 
 fn order(chosen: &[Statistic]) -> Vec<Statistic> {
     use Statistic::*;
-    [Mean, Sd, Se, Variance, CiMean, Median, Min, Max, Range].into_iter().filter(|s| chosen.contains(s)).collect()
+    [Mean, Sd, Se, Variance, CiMean, Median, Min, Max, Range, Skewness, Kurtosis].into_iter().filter(|s| chosen.contains(s)).collect()
 }
 
 fn heading(s: Statistic) -> &'static str {
@@ -221,6 +230,8 @@ fn heading(s: Statistic) -> &'static str {
         Statistic::Se => "SE of mean",
         Statistic::Variance => "Variance",
         Statistic::CiMean => "CI of mean",
+        Statistic::Skewness => "Skewness",
+        Statistic::Kurtosis => "Kurtosis",
     }
 }
 
@@ -235,5 +246,7 @@ pub fn field_name(s: Statistic) -> &'static str {
         Statistic::Se => "se",
         Statistic::Variance => "variance",
         Statistic::CiMean => "ci",
+        Statistic::Skewness => "skew",
+        Statistic::Kurtosis => "kurt",
     }
 }

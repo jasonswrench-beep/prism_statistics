@@ -109,6 +109,10 @@ fn mcnemar_test() {
     // 20 cases changed, so the exact p value is reported.
     assert!(text.contains("The share answering Yes changed significantly, exact *p* < .001 (20 of the 79 cases changed)."), "{text}");
     assert_eq!(b.cases.excluded[0].reason, "after empty");
+    // Matched-pairs odds ratio 18/2 with the exact interval (R 4.6.1: binom.test(18, 20)$conf.int as odds).
+    assert!((f(b, "or") - 9.0).abs() < 1e-12);
+    assert!((f(b, "or.lower") - 2.15474616051082).abs() < 1e-9, "{}", f(b, "or.lower"));
+    assert!((f(b, "or.upper") - 79.981317545753).abs() < 1e-7, "{}", f(b, "or.upper"));
     // A variable with three categories is refused.
     let b = &related::mcnemar(&scale(), &related::McNemarSpec { pairs: vec![("i1".into(), "i5".into())] }).unwrap()[0];
     assert!(matches!(&b.status, Status::Failed { reason } if reason.contains("same two categories")));
@@ -505,6 +509,10 @@ fn explore_with_normality() {
         close(f(all, &format!("group.1.{k}")), &r[rk], tol);
     }
     assert_eq!(all.charts.len(), 2, "a box plot and a Q-Q plot");
+    // Descriptives gives the same skewness and kurtosis as Explore.
+    let d = descriptives::run(&preview(), &serde_json::from_value(serde_json::json!({ "variables": ["score"], "statistics": ["mean", "skewness", "kurtosis"] })).unwrap()).unwrap();
+    close(f(&d, "score.skew"), &r["ex.skew"], 1e-9);
+    close(f(&d, "score.kurt"), &r["ex.kurt"], 1e-9);
     assert!(paragraph(all).unwrap().starts_with("For exam score, *n* = 59"), "{:?}", paragraph(all));
     let by = &explore::run(&preview(), &explore::Spec { dependent: vec!["score".into()], factor: Some("cond".into()), percentiles: true, normality: true, plots: true, level: 0.95 }).unwrap()[0];
     close(f(by, "group.2.sw.p"), &r["ex2.sw.p"], 1e-5);
@@ -605,6 +613,23 @@ fn factorial_follow_ups_and_ancova() {
     close(f(&anc, "factor.1.level.1.emm"), &r["fx.anc.emm1"], 1e-9);
     close(f(&anc, "slopes.F"), &r["fx.anc.slopes.F"], 1e-8);
     close(f(&anc, "slopes.p"), &r["fx.anc.slopes.p"], 1e-8);
+    // The covariate's slope and a one-way ANCOVA (R 4.6.1: lm with sum contrasts, confint, drop1; cond 9 and pre −99 missing).
+    let c = |a: f64, b: f64, tol: f64| assert!((a - b).abs() <= tol * b.abs().max(1.0), "{a} vs {b}");
+    c(f(&anc, "effect.1.b"), 0.136539112266304, 1e-9);
+    c(f(&anc, "effect.1.b.se"), 0.144696767942071, 1e-9);
+    c(f(&anc, "effect.1.b.p"), 0.349992281729765, 1e-8);
+    c(f(&anc, "effect.1.b.lower"), -0.154239929482719, 1e-9);
+    c(f(&anc, "effect.1.b.upper"), 0.427318154015327, 1e-9);
+    let one = anova_factorial::run(&preview(), &serde_json::from_value(serde_json::json!({ "dependent": "score", "factors": ["cond"], "covariates": ["pre"] })).unwrap()).unwrap();
+    c(f(&one, "n"), 56.0, 0.0);
+    c(f(&one, "effect.2.F"), 6.17001096311938, 1e-9);
+    c(f(&one, "effect.2.p"), 0.0039407203421456, 1e-8);
+    c(f(&one, "effect.1.F"), 0.781391241050398, 1e-9);
+    c(f(&one, "effect.1.b"), 0.120604933555169, 1e-9);
+    c(f(&one, "effect.1.b.se"), 0.136436573650846, 1e-9);
+    let text = paragraph(&one).unwrap();
+    assert!(text.starts_with("A one-way analysis of covariance, controlling for") && text.contains("*B* = 0.12"), "{text}");
+    assert!(anova_factorial::run(&preview(), &serde_json::from_value(serde_json::json!({ "dependent": "score", "factors": ["cond"] })).unwrap()).is_err());
 }
 
 #[test]

@@ -17,7 +17,7 @@ use crate::result::{Cell, Diagnostic, DiagnosticState, ResultBundle, Table};
 pub const MCNEMAR: &str = "np.mcnemar";
 pub const FRIEDMAN: &str = "np.friedman";
 pub const COCHRAN: &str = "np.cochran";
-pub const METHOD_VERSION: u32 = 1;
+pub const METHOD_VERSION: u32 = 2;
 
 /// Below this many cases that changed, the exact p value is reported.
 pub const EXACT_BELOW: f64 = 25.0;
@@ -95,6 +95,24 @@ fn mcnemar_one(ds: &Dataset, spec: &McNemarSpec, first: &str, second: &str) -> R
         ],
         footnotes: vec![format!("{} cases changed category.", apa::num(bc + cb, 0))],
     });
+    // The matched-pairs odds ratio b/c with its exact interval: the Clopper-Pearson interval of b among the b + c
+    // changes, turned into odds (as R's exact2x2::mcnemar.exact).
+    if let Some(t) = prismqda_stats::discrete::binomial_test(counts[0][1] as u64, (counts[0][1] + counts[1][0]) as u64, 0.5, 0.95) {
+        let odds = |q: f64| if q >= 1.0 { f64::INFINITY } else { q / (1.0 - q) };
+        let or = if cb == 0.0 { f64::INFINITY } else { bc / cb };
+        let (lo, hi) = (odds(t.ci.0), odds(t.ci.1));
+        for (k, v) in [("or", or), ("or.lower", lo), ("or.upper", hi)] {
+            set(&mut b, k, v);
+        }
+        let shown = |v: f64| if v.is_finite() { num(v, 3) } else { text("∞") };
+        b.tables.push(Table {
+            id: "effect".into(),
+            title: "Effect size".into(),
+            columns: vec!["Measure".into(), "Value".into(), "95% CI lower".into(), "95% CI upper".into()],
+            rows: vec![vec![text("Odds ratio (matched pairs)"), shown(or), shown(lo), shown(hi)]],
+            footnotes: vec![format!("The {} cases that went from {} to {} over the {} that went the other way, with the exact interval.", counts[0][1], labels[0], labels[1], counts[1][0])],
+        });
+    }
     b.diagnostics.push(if bc + cb < EXACT_BELOW {
         Diagnostic { id: "changes".into(), title: "Cases that changed".into(), state: DiagnosticState::ReviewNeeded, message: format!("Only {} cases changed category, so the chi-square approximation is rough; the exact p value is the one to report (the paragraph uses it).", apa::num(bc + cb, 0)) }
     } else {

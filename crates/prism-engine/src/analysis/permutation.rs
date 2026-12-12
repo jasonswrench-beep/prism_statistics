@@ -20,7 +20,7 @@ use crate::result::{ResultBundle, Table};
 
 pub const METHOD_ID: &str = "perm.test";
 /// 2: two groups count a left-out case for the same first reason as the t test (group, then outcome).
-pub const METHOD_VERSION: u32 = 2;
+pub const METHOD_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -281,6 +281,8 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     }
     let label = |n: &str| ds.variable(n).map(|v| v.display_name().to_string());
     let how = |o: &Outcome| if o.exact { format!("exact, over all {} rearrangements", crate::apa::thousands(o.count)) } else { format!("Monte Carlo, {} random rearrangements (seed {}); p = (count + 1) / ({} + 1)", crate::apa::thousands(o.count), spec.seed, crate::apa::thousands(o.count)) };
+    // Which value was subtracted from which, for the table and the paragraph.
+    let mut order = String::new();
     let (title, stat_name, stat, o, n, total, tally, extra): Prepared = match spec.test {
         Kind::TwoGroups | Kind::Anova => {
             let gname = spec.group.as_ref().ok_or_else(|| Error::Invalid("Choose the grouping variable.".into()))?;
@@ -312,7 +314,12 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
                 let diff = mean(&x1) - mean(&x2);
                 let gv = ds.variable(gname)?;
                 let o = two_groups(&x1, &x2, spec.resamples, spec.exact_limit, spec.seed);
-                (format!("Permutation Test: {ylab} by {glab}"), "Difference in means", diff, o, x1.len() + x2.len(), ys.len(), tally.in_order(&[&format!("{gname} "), "in neither compared group", &format!("{yname} ")]), vec![(format!("Mean, {} ({})", gv.value_text(c1), format_code(c1)), mean(&x1)), (format!("Mean, {} ({})", gv.value_text(c2), format_code(c2)), mean(&x2))])
+                (format!("Permutation Test: {ylab} by {glab}"), "Difference in means", diff, o, x1.len() + x2.len(), ys.len(), tally.in_order(&[&format!("{gname} "), "in neither compared group", &format!("{yname} ")]), {
+                    let sd = |x: &[f64]| { let m = mean(x); (x.iter().map(|v| (v - m).powi(2)).sum::<f64>() / (x.len() as f64 - 1.0)).sqrt() };
+                    let (g1, g2) = (format!("{} ({})", gv.value_text(c1), format_code(c1)), format!("{} ({})", gv.value_text(c2), format_code(c2)));
+                    order = format!("{} minus {}", gv.value_text(c1), gv.value_text(c2));
+                    vec![(format!("N, {g1}"), x1.len() as f64), (format!("Mean, {g1}"), mean(&x1)), (format!("SD, {g1}"), sd(&x1)), (format!("N, {g2}"), x2.len() as f64), (format!("Mean, {g2}"), mean(&x2)), (format!("SD, {g2}"), sd(&x2))]
+                })
             } else {
                 let super::anova_oneway::Split { groups, tally, total, .. } = super::anova_oneway::split(ds, yname, gname)?;
                 if groups.len() < 2 {
@@ -335,6 +342,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
             if spec.test == Kind::Paired {
                 let d: Vec<f64> = x.iter().zip(&y).map(|(u, v)| u - v).collect();
                 let o = paired(&d, spec.resamples, spec.exact_limit, spec.seed);
+                order = format!("{la} minus {lc}");
                 (format!("Paired Permutation Test: {la} and {lc}"), "Mean difference", mean(&d), o, d.len(), total, tally, Vec::new())
             } else {
                 if let Some(l) = constant(&[x.clone(), y.clone()], &[la.clone(), lc.clone()]) {
@@ -365,7 +373,11 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     set(&mut b, "n", n as f64);
     let mut rows = vec![vec![text(stat_name), num(stat, 4)]];
     for (l, v) in &extra {
-        rows.push(vec![text(l), num(*v, 4)]);
+        rows.push(vec![text(l), if l.starts_with("N, ") { count(*v as usize) } else { num(*v, 4) }]);
+    }
+    if !order.is_empty() {
+        set_text(&mut b, "difference.order", order.clone());
+        rows[0][0] = text(format!("{stat_name} ({order})"));
     }
     rows.push(vec![text("p (two-sided)"), p(o.p)]);
     rows.push(vec![text(if o.exact { "Rearrangements (all)" } else { "Random rearrangements" }), count(o.count)]);

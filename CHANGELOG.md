@@ -50,6 +50,12 @@ The fixes below came from working through every lesson of the book with the prog
 - **ROC curve: predictive values and Checks.** PPV and NPV at the best cutoff, a warning when an AUC is below .5, a sample-size check, a note that the cutoff is a midpoint, and a paragraph that reads "separated the cases whose … was … from the others".
 - **SEM with a bootstrap** no longer also claims Wald intervals; the interval columns say "bootstrap CI", and the paragraph reports defined effects such as indirect effects with their intervals.
 - **Help**: Hosmer-Lemeshow can change a little when the event coding is switched; the Firth model test keeps the full model's penalty, as logistf; SEM card titles follow the model.
+- **One-way ANCOVA.** Factorial ANOVA takes one factor when there is a covariate, and every ANCOVA shows each covariate's slope (B with SE, t, p and interval; the paragraph gives *B*). Checked against R's lm.
+- **McNemar's matched-pairs odds ratio**, with its exact interval.
+- **Permutation tests say which value was subtracted from which**, and the two-group test gives each group's N, mean and SD.
+- **Descriptives: skewness and kurtosis** (G1 and excess G2, as Explore).
+- **Rank Cases names its new variables**: a name box for each, defaulting to `r_<name>`, or `r_<name>_2` when that is taken, so a variable can be ranked again.
+- **Recode: labels for new values**, typed beside each rule. **Restructure to long** labels the index ("Position in the stack", with value labels naming the source variables) and the stacked variables.
 - **Dialogs.** These changes:
   - A dialog no longer opens showing an error before anything was chosen.
   - Power Analysis has Reset.

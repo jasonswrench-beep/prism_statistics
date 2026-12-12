@@ -2376,7 +2376,7 @@ fn permutation_paragraph(r: &ResultBundle) -> Option<String> {
         if exact { format!("exact, over all {} rearrangements", thousands(count)) } else { format!("{} random rearrangements", thousands(count)) },
         r.number("n")? as usize,
         if name == "F" { "*F*".to_string() } else { lower_name(&name) },
-        if name == "Pearson r" { no_leading_zero(stat, 2) } else { num(stat, 2) },
+        if name == "Pearson r" { no_leading_zero(stat, 2) } else { format!("{}{}", num(stat, 2), r.text("difference.order").map(|o| format!(" ({o})")).unwrap_or_default()) },
         p_clause(pv),
         if pv < alpha(r) { ", a significant result" } else { "" }
     ))
@@ -2624,13 +2624,22 @@ fn factorial(r: &ResultBundle) -> Option<String> {
     let sst = r.text("ss_type").unwrap_or("Type III");
     let covs: Vec<String> = r.text("covariate.labels").map(|c| c.split('\u{1f}').map(str::to_string).collect()).unwrap_or_default();
     let kind = if covs.is_empty() { "analysis of variance".to_string() } else { format!("analysis of covariance, controlling for {},", series(&covs)) };
-    let mut text = format!("A {} factorial {kind} with {sst} sums of squares examined {y} by {} (*N* = {}).", dims.join(" × "), series(&names), r.number("n")? as usize);
+    let mut text = if m == 1 {
+        format!("A one-way {kind} with {sst} sums of squares examined {y} across the {} groups of {} (*N* = {}).", dims[0], names[0], r.number("n")? as usize)
+    } else {
+        format!("A {} factorial {kind} with {sst} sums of squares examined {y} by {} (*N* = {}).", dims.join(" × "), series(&names), r.number("n")? as usize)
+    };
     for e in 1..=(r.number("effects")? as usize) {
         let key = format!("effect.{e}");
         let label = r.text(&format!("{key}.label"))?;
         let (fv, d, p, pes) = (r.number(&format!("{key}.F"))?, r.number(&format!("{key}.df"))?, r.number(&format!("{key}.p"))?, r.number(&format!("{key}.pes"))?);
         let stats = format!("*F*({}, {}) = {}, *p* {}, η<sub>p</sub>² = {}", df(d), df(dfe), num(fv, 2), p_clause(p), no_leading_zero(pes, 2));
         if r.number(&format!("{key}.covariate")) == Some(1.0) {
+            // The slope, when the result has it (results made before it was reported have none).
+            let stats = match r.number(&format!("{key}.b")) {
+                Some(bv) => format!("*B* = {}, {stats}", num(bv, 2)),
+                None => stats,
+            };
             text += &if p < 0.05 { format!(" The covariate {label} was significantly related to {y}, {stats}.") } else { format!(" The covariate {label} was not significantly related to {y}, {stats}.") };
             continue;
         }

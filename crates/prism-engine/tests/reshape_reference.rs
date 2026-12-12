@@ -108,6 +108,11 @@ fn restructure() {
     let r = reshape::to_long(&mut d, &spec(false)).unwrap();
     assert_eq!(r.rows, 36);
     same(&d, "exp_long.csv");
+    // The index names the variable each row came from, and the stack says what it holds.
+    let ix = d.variable("index").unwrap();
+    assert_eq!(ix.label, "Position in the stack (score)");
+    assert_eq!(ix.value_labels.iter().map(|l| l.label.as_str()).collect::<Vec<_>>(), ["score1", "score2", "score3"]);
+    assert!(!d.variable("score").unwrap().label.is_empty());
     let mut back = d.clone();
     reshape::to_wide(&mut back, &WideSpec { id: vec!["id".into()], index: "index".into(), variables: vec!["score".into()] }).unwrap();
     same(&back, "exp_wide.csv");

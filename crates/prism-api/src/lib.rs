@@ -1487,10 +1487,22 @@ impl Session {
                     into: Option<Vec<String>>,
                     #[serde(default)]
                     label: Option<String>,
+                    /// Labels for the new values, set on every recoded variable (replacing any label of the same value).
+                    #[serde(default)]
+                    value_labels: Vec<prism_engine::model::ValueLabel>,
                 }
                 let a: A = parse(args.clone())?;
                 let ds = &mut self.project_mut()?.dataset;
-                let r = prism_engine::data_ops::recode(ds, &a.variables, &a.rules, a.into.as_deref().filter(|v| !v.is_empty()), a.label.as_deref()).map_err(|e| e.to_string())?;
+                let into = a.into.as_deref().filter(|v| !v.is_empty());
+                let r = prism_engine::data_ops::recode(ds, &a.variables, &a.rules, into, a.label.as_deref()).map_err(|e| e.to_string())?;
+                for target in into.unwrap_or(&a.variables) {
+                    let v = ds.variable_mut(target).map_err(|e| e.to_string())?;
+                    for l in a.value_labels.iter().filter(|l| l.value.is_finite() && !l.label.trim().is_empty()) {
+                        v.value_labels.retain(|x| x.value != l.value);
+                        v.value_labels.push(prism_engine::model::ValueLabel { value: l.value, label: l.label.trim().to_string() });
+                    }
+                    v.value_labels.sort_by(|x, y| x.value.total_cmp(&y.value));
+                }
                 self.record("recode", args)?;
                 Ok(json!({ "report": r, "dataset": self.summary()? }))
             }
@@ -3012,7 +3024,9 @@ mod tests {
         // g's code 9 is user-missing, so the formula sees NA there.
         let c = s.handle("compute_variable", json!({ "target": "g10", "formula": "g * 10" })).unwrap();
         assert_eq!(c["report"]["missing"], 1);
-        let rc = s.handle("recode", json!({ "variables": ["y"], "rules": [{ "from": { "kind": "range", "hi": 4 }, "to": { "kind": "value", "value": 0 } }, { "from": { "kind": "else" }, "to": { "kind": "value", "value": 1 } }], "into": ["high"] })).unwrap();
+        let rc = s.handle("recode", json!({ "variables": ["y"], "rules": [{ "from": { "kind": "range", "hi": 4 }, "to": { "kind": "value", "value": 0 } }, { "from": { "kind": "else" }, "to": { "kind": "value", "value": 1 } }], "into": ["high"], "value_labels": [{ "value": 1, "label": "High" }, { "value": 0, "label": " " }] })).unwrap();
+        let high = s.project.as_ref().unwrap().dataset.variable("high").unwrap();
+        assert_eq!(high.value_labels, vec![prism_engine::model::ValueLabel { value: 1.0, label: "High".into() }], "a blank label is not set");
         assert_eq!(rc["report"]["names"][0], "high");
         let sc = s.handle("scale_score", json!({ "target": "both", "items": ["y", "y2"], "reverse": ["y"], "scale_min": 0, "scale_max": 10 })).unwrap();
         assert_eq!(sc["report"]["valid"], 7);

@@ -1,7 +1,7 @@
 // Data › Sort Cases…, and Transform › Rank Cases…, Standardize…, Reverse Score… and Date and Time…. Each is recorded
 // like any other change, can be undone, pasted into a script, and is repeated by the exported R script.
 
-import { useState } from 'react';
+import { Fragment, useState } from 'react';
 import { call } from '../bridge';
 import type { DatasetInfo } from '../types';
 import { Modal } from './Modal';
@@ -85,13 +85,33 @@ export function RankDialog({ dataset, onClose, onDone, onPaste }: { dataset: Dat
   const [ties, setTies] = useState<'mean' | 'low' | 'high' | 'sequential'>('mean');
   const [descending, setDescending] = useState(false);
   const [by, setBy] = useState('');
+  const [names, setNames] = useState<Record<string, string>>({});
   const { error, running, run } = useRun(onDone, onClose);
   const ordered = dataset.variables.map((v) => v.name).filter((n) => vars.includes(n));
-  const args = { variables: ordered, ties, descending, by: by || null };
-  const problem = ordered.length ? null : 'Choose at least one variable.';
+  const taken = new Set(dataset.variables.map((v) => v.name.toLowerCase()));
+  // r_<name>, or r_<name>_2, _3 … when that is taken, so ranking the same variable again works.
+  const suggest = (n: string) => {
+    let k = `r_${n}`;
+    for (let i = 2; taken.has(k.toLowerCase()); i++) k = `r_${n}_${i}`;
+    return k;
+  };
+  const into = ordered.map((n) => (names[n] ?? suggest(n)).trim());
+  const args = { variables: ordered, ties, descending, by: by || null, into };
+  const clash = into.find((n, i) => !n || taken.has(n.toLowerCase()) || into.indexOf(n) !== i);
+  const problem = !ordered.length ? 'Choose at least one variable.' : clash !== undefined ? (clash ? `There is already a variable named ${clash}; give the new one another name.` : 'Give each new variable a name.') : null;
   return (
     <Modal title="Rank Cases" onClose={onClose} width={600} footer={<Buttons onPaste={onPaste} command="rank_cases" args={args} problem={problem} onClose={onClose} run={run} running={running} action="Rank" />}>
-      <Pick dataset={dataset} chosen={vars} onChange={setVars} numericOnly label="Variables to rank (each makes r_<name>)" />
+      <Pick dataset={dataset} chosen={vars} onChange={setVars} numericOnly label="Variables to rank" />
+      {ordered.length > 0 && (
+        <div className="fieldrow" style={{ display: 'grid', gridTemplateColumns: 'auto 1fr', gap: '4px 8px', alignItems: 'center', margin: '6px 0' }}>
+          {ordered.map((n, i) => (
+            <Fragment key={n}>
+              <label htmlFor={`rankInto${i}`}>New name for {n}</label>
+              <input id={`rankInto${i}`} value={names[n] ?? suggest(n)} onChange={(e) => setNames((m) => ({ ...m, [n]: e.target.value }))} />
+            </Fragment>
+          ))}
+        </div>
+      )}
       <fieldset style={{ border: 0, padding: 0 }}>
         <legend className="fieldlabel">Rank 1 goes to</legend>
         <label className="radio">

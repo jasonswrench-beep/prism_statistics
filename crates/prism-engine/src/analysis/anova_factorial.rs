@@ -20,7 +20,7 @@ use crate::result::{Cell, Diagnostic, DiagnosticState, ResultBundle, Table};
 use prismqda_stats::dist::{f_sf, t_quantile, t_two_sided};
 
 pub const METHOD_ID: &str = "anova.factorial";
-pub const METHOD_VERSION: u32 = 2;
+pub const METHOD_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -129,8 +129,12 @@ fn quad(l: &[f64], v: &[Vec<f64>], r: &[f64]) -> f64 {
 }
 
 pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
-    if !(2..=3).contains(&spec.factors.len()) {
-        return Err(Error::Invalid("Choose two or three factors.".into()));
+    // One factor is allowed with covariates (a one-way ANCOVA); without them One-Way ANOVA is the analysis.
+    if spec.factors.len() == 1 && spec.covariates.is_empty() {
+        return Err(Error::Invalid("With one factor and no covariate, use One-Way ANOVA; add a covariate for a one-way ANCOVA.".into()));
+    }
+    if !(1..=3).contains(&spec.factors.len()) {
+        return Err(Error::Invalid("Choose one to three factors (one only with a covariate).".into()));
     }
     check_level(spec.level)?;
     let mut seen = vec![ds.find(&spec.dependent)];
@@ -337,6 +341,30 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         rows,
         footnotes: vec![format!("R² = {}, adjusted R² = {}.", apa::num(full.r_squared, 3), apa::num(full.adj_r_squared, 3))],
     });
+    // ANCOVA: each covariate's slope (the pooled within-group slope, adjusted for the factors), as lm's coefficient.
+    let mut slope_rows = Vec::new();
+    for (e, eff) in effs.iter().enumerate() {
+        if eff.covariate.is_none() {
+            continue;
+        }
+        let Some(j) = col_owner.iter().position(|o| *o == e) else { continue };
+        let t = &full.terms[j + 1];
+        let key = format!("effect.{}", e + 1);
+        for (k, v) in [("b", t.estimate), ("b.se", t.se), ("b.t", t.t), ("b.p", t.p), ("b.lower", t.ci.0), ("b.upper", t.ci.1)] {
+            set(&mut b, format!("{key}.{k}"), v);
+        }
+        slope_rows.push(vec![text(&eff.name), num(t.estimate, 4), num(t.se, 4), num(t.t, 3), p(t.p), num(t.ci.0, 4), num(t.ci.1, 4)]);
+    }
+    if !slope_rows.is_empty() {
+        let lv = level_text(spec.level);
+        b.tables.push(Table {
+            id: "slopes".into(),
+            title: "Covariate slopes".into(),
+            columns: vec!["Covariate".into(), "B".into(), "SE".into(), "t".into(), "p".into(), format!("{lv} CI lower"), format!("{lv} CI upper")],
+            rows: slope_rows,
+            footnotes: vec![format!("The change in {y_label} for each unit of the covariate, within the groups (the same slope in every group).")],
+        });
+    }
 
     // Estimated marginal means: each cell's prediction with covariates at their means, averaged with equal weights.
     let beta: Vec<f64> = full.terms.iter().map(|t| t.estimate).collect();

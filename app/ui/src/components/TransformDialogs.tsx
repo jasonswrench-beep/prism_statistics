@@ -260,13 +260,13 @@ export function ComputeDialog({ dataset, onClose, onDone, onPaste }: { dataset: 
 
 type FromKind = 'value' | 'range' | 'missing' | 'else';
 type ToKind = 'value' | 'missing' | 'copy';
-type RuleRow = { from: FromKind; a: string; b: string; to: ToKind; v: string };
+type RuleRow = { from: FromKind; a: string; b: string; to: ToKind; v: string; label: string };
 
 export function RecodeDialog({ dataset, onClose, onDone, onPaste }: { dataset: DatasetInfo; onClose: () => void; onDone: Done; onPaste?: (command: string, args: unknown) => void }) {
   const [vars, setVars] = useState<string[]>([]);
   const [intoNew, setIntoNew] = useState(true);
   const [names, setNames] = useState('');
-  const [rules, setRules] = useState<RuleRow[]>([{ from: 'value', a: '', b: '', to: 'value', v: '' }]);
+  const [rules, setRules] = useState<RuleRow[]>([{ from: 'value', a: '', b: '', to: 'value', v: '', label: '' }]);
   const { error, running, run } = useRun(onDone, onClose);
   const into = names.split(/[,\s]+/).filter(Boolean);
   const num = (s: string) => (s.trim() === '' ? null : Number(s));
@@ -287,6 +287,11 @@ export function RecodeDialog({ dataset, onClose, onDone, onPaste }: { dataset: D
       from: r.from === 'value' ? { kind: 'value', value: num(r.a) } : r.from === 'range' ? { kind: 'range', lo: num(r.a), hi: num(r.b) } : { kind: r.from },
       to: r.to === 'value' ? { kind: 'value', value: num(r.v) } : { kind: r.to },
     })),
+    // A label typed beside a new value becomes that value's label (the first label given for a value wins).
+    value_labels: rules
+      .filter((r) => r.to === 'value' && r.label.trim() && Number.isFinite(num(r.v) ?? NaN))
+      .filter((r, i, all) => all.findIndex((x) => num(x.v) === num(r.v)) === i)
+      .map((r) => ({ value: num(r.v), label: r.label.trim() })),
   };
   const set = (i: number, patch: Partial<RuleRow>) => setRules((rs) => rs.map((r, j) => (j === i ? { ...r, ...patch } : r)));
   return (
@@ -345,12 +350,13 @@ export function RecodeDialog({ dataset, onClose, onDone, onPaste }: { dataset: D
             <option value="copy">Same value</option>
           </select>
           {r.to === 'value' && <input aria-label="New value" className="textinput" style={{ width: 80 }} value={r.v} onChange={(e) => set(i, { v: e.target.value })} />}
+          {r.to === 'value' && <input aria-label={`Rule ${i + 1}: label of the new value (optional)`} placeholder="label (optional)" className="textinput" style={{ width: 150 }} value={r.label} onChange={(e) => set(i, { label: e.target.value })} />}
           <button type="button" className="btn" aria-label={`Remove rule ${i + 1}`} disabled={rules.length === 1} onClick={() => setRules((rs) => rs.filter((_, j) => j !== i))}>
             Remove
           </button>
         </div>
       ))}
-      <button type="button" className="btn" onClick={() => setRules((rs) => [...rs, { from: 'value', a: '', b: '', to: 'value', v: '' }])}>
+      <button type="button" className="btn" onClick={() => setRules((rs) => [...rs, { from: 'value', a: '', b: '', to: 'value', v: '', label: '' }])}>
         Add rule
       </button>
       {problem && <div className="fieldhint">{problem}</div>}

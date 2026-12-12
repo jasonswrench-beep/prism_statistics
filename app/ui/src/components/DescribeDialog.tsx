@@ -19,6 +19,8 @@ const STATS: { id: string; label: string }[] = [
   { id: 'se', label: 'Standard error of the mean' },
   { id: 'variance', label: 'Variance' },
   { id: 'ci_mean', label: '95% confidence interval of the mean' },
+  { id: 'skewness', label: 'Skewness' },
+  { id: 'kurtosis', label: 'Kurtosis (excess)' },
 ];
 const DEFAULT_STATS = ['mean', 'sd', 'min', 'max'];
 

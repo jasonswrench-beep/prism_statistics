@@ -8,7 +8,7 @@ Makes a new variable holding each case's rank on a variable: 1 for the smallest 
 - The rank-based tests (Mann-Whitney, Kruskal-Wallis, Spearman) rank the data themselves, so you don't need this for them.
 
 ## How to run it
-Choose **Transform › Rank Cases…**. Tick the variables to rank; each makes a new variable `r_<name>`. Choose **Rank**.
+Choose **Transform › Rank Cases…**. Tick the variables to rank; each makes a new variable, named `r_<name>` unless you type another name (`r_<name>_2` when that name is taken, so the same variable can be ranked again another way). Choose **Rank**.
 
 ## Options
 - **Rank 1 goes to**: **The smallest value (default)** or **The largest value**.

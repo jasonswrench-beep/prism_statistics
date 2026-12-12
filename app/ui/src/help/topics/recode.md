@@ -13,7 +13,7 @@ Choose **Transform › Recode**. Tick one or more **Numeric variables**. Choose 
 ## Options
 - **Where the new values go**: **Into new variables** (default; values no rule matches are left empty), with **New names**, one per variable, in order, separated by commas; or **Into the same variables** (values no rule matches stay as they are).
 - **Old**: **Value** (one number), **Range** (from and to, both included; leave an end empty for lowest or highest), **Missing** (an empty cell or user-missing code), or **All other values**.
-- **New**: **Value** (a number), **Missing (empty)**, or **Same value**.
+- **New**: **Value** (a number, with an optional **label** that becomes its value label), **Missing (empty)**, or **Same value**. A new variable starts with only the labels you type; recoding in place keeps the old labels and adds or replaces the ones you type.
 - **Paste**: adds the change to the script without making it.
 
 Because the first matching rule wins, put specific rules (single values, Missing) before broad ones (ranges, All other values).

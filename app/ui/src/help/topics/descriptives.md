@@ -5,13 +5,13 @@ Summarizes numeric variables with the mean, standard deviation, minimum and maxi
 ## When to use it
 - To describe your sample's scores in a results section or a table of measures.
 - To spot impossible values (a maximum of 99 on a 1 to 7 scale) before analysis.
-- For skewness, percentiles, normality tests and plots, use **Explore**. For categorical variables, use **Frequencies**.
+- For percentiles, normality tests, plots and the standard errors of skewness and kurtosis, use **Explore**. For categorical variables, use **Frequencies**.
 
 ## How to run it
 Choose **Analyze › Descriptive Statistics › Descriptives** (or the Descriptives toolbar button). Only numeric variables are listed. Move the ones you want from **Variables in the data** into **Variables** with the arrow, then press **Run**. **Paste** writes the command to your script instead.
 
 ## Options
-- **Statistics**: tick the statistics to report. The defaults are **Mean**, **Standard deviation**, **Minimum** and **Maximum**. You can add **Range**, **Median**, **Standard error of the mean**, **Variance** and the **95% confidence interval of the mean**. At least one must be ticked.
+- **Statistics**: tick the statistics to report. The defaults are **Mean**, **Standard deviation**, **Minimum** and **Maximum**. You can add **Range**, **Median**, **Standard error of the mean**, **Variance**, the **95% confidence interval of the mean**, **Skewness** (G1) and **Kurtosis** (excess, G2; 0 for a normal distribution), computed as in Explore. At least one must be ticked.
 - **Reset** clears the variables and restores the default statistics.
 
 ## What you get

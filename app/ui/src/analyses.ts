@@ -580,7 +580,7 @@ export const ANALYSES: Record<string, AnalysisDef> = {
     title: 'Factorial ANOVA',
     roles: [
       { key: 'dependent', label: 'Dependent Variable', kind: 'one', accepts: 'numeric' },
-      { key: 'factors', label: 'Fixed Factors', hint: 'two or three', kind: 'many', accepts: 'any', min: 2, max: 3 },
+      { key: 'factors', label: 'Fixed Factors', hint: 'two or three; one with a covariate (ANCOVA)', kind: 'many', accepts: 'any', min: 1, max: 3 },
       { key: 'covariates', label: 'Covariates', hint: 'optional: ANCOVA', kind: 'many', accepts: 'numeric', optional: true },
     ],
     options: [
@@ -2750,6 +2750,7 @@ export function problem(def: AnalysisDef, c: Collected): string | null {
     const bad = pairs.flat().find((n) => !inModel.has(n));
     if (bad) return `${bad} is in an interaction but not in the model; move it into a predictor box first.`;
   }
+  if (def.id === 'anova_factorial' && (c.roles.factors?.length ?? 0) === 1 && !(c.roles.covariates?.length)) return 'With one factor, add a covariate (a one-way ANCOVA) or use One-Way ANOVA.';
   if (def.id === 'reliability' && (c.roles.items?.length ?? 0) + (c.roles.reverse?.length ?? 0) < 2) return 'Move at least two items into the scale.';
   if (def.id === 'kirkpatrick') {
     const r = c.roles;
