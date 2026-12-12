@@ -6,6 +6,9 @@ import { useState } from 'react';
 import { call } from '../bridge';
 import { Modal } from './Modal';
 
+/** How each format is named on its button: file types by their usual names, not their extensions in capitals. */
+const FORMAT_NAMES: Record<string, string> = { docx: 'DOCX', html: 'HTML', pdf: 'PDF', md: 'Markdown', tex: 'LaTeX', slides: 'slides', r: 'R script', csv: 'CSV' };
+
 export interface Check {
   id: number;
   key: string;
@@ -41,7 +44,7 @@ export function ExportCheckDialog({ checks, format, onExport, onClose }: { check
             </button>
           ) : (
             <button type="button" className="btn primary" onClick={() => onExport(false)}>
-              Export {format.toUpperCase()}
+              Export {FORMAT_NAMES[format] ?? format.toUpperCase()}
             </button>
           )}
         </>

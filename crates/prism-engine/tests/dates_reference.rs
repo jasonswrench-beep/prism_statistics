@@ -192,10 +192,12 @@ fn opening_a_file_measures_only_identifiers_as_nominal() {
     assert_eq!(two.variables, ["sex"]);
     health::fix(&mut ds, two.fix.as_ref().unwrap(), true).unwrap();
     assert_eq!(ds.variable("sex").unwrap().measure, Measure::Nominal);
+    // One finding per variable, offering ordinal or nominal.
+    let few: Vec<&Vec<String>> = h.findings.iter().filter(|f| f.kind == "few_codes").map(|f| &f.variables).collect();
+    assert_eq!(few, [&vec!["rating".to_string()], &vec!["visits".to_string()]]);
     let f = h.findings.iter().find(|f| f.kind == "few_codes").expect("the finding");
-    assert_eq!(f.variables, ["rating", "visits"]);
     let preview = health::fix(&mut ds, f.fix.as_ref().unwrap(), false).unwrap();
-    assert!(preview.summary.contains("rating, visits changes to ordinal"), "{}", preview.summary);
+    assert!(preview.summary.contains("rating") && preview.summary.contains("ordinal"), "{}", preview.summary);
     assert_eq!(ds.variable("rating").unwrap().measure, Measure::Scale, "a preview changes nothing");
     health::fix(&mut ds, f.fix.as_ref().unwrap(), true).unwrap();
     assert_eq!(ds.variable("rating").unwrap().measure, Measure::Ordinal);

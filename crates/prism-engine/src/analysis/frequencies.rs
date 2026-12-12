@@ -83,7 +83,7 @@ fn run_one(ds: &Dataset, name: &str) -> Result<ResultBundle> {
         title: format!("Frequencies: {}", var.display_name()),
         settings: serde_json::json!({ "variables": [name] }),
         status: Status::Ok,
-        cases: CaseAccounting {
+        cases: CaseAccounting { by_variable: false,
             total,
             analyzed: n_valid,
             excluded: [("empty", empty), ("user-missing", n_missing - empty)]

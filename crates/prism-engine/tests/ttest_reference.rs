@@ -99,6 +99,16 @@ fn every_excluded_case_has_one_reason() {
 }
 
 #[test]
+fn yuen_counts_and_lists_left_out_cases_as_welch_does() {
+    let welch = &run(&dataset(), &spec(Estimator::Welch, 0.95)).unwrap()[0];
+    let ys = prism_engine::analysis::trimmed::YuenSpec { test_variables: vec!["stress".into()], grouping_variable: "site".into(), groups: (1.0, 2.0), trim: 0.2, level: 0.95 };
+    let yuen = &prism_engine::analysis::trimmed::yuen(&dataset(), &ys).unwrap()[0];
+    let list = |b: &prism_engine::result::ResultBundle| b.cases.excluded.iter().map(|e| (e.reason.clone(), e.count)).collect::<Vec<_>>();
+    assert_eq!(list(yuen), list(welch));
+    assert_eq!((yuen.cases.total, yuen.cases.analyzed), (welch.cases.total, welch.cases.analyzed));
+}
+
+#[test]
 fn swapping_groups_flips_the_sign_only() {
     let a = &run(&dataset(), &spec(Estimator::Welch, 0.95)).unwrap()[0];
     let mut s = spec(Estimator::Welch, 0.95);

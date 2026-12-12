@@ -15,10 +15,12 @@ use crate::apa;
 use crate::chart::{self, BoxDraw, Chart};
 use crate::error::{Error, Result};
 use crate::model::Dataset;
-use crate::result::{ResultBundle, Table};
+use crate::result::{Cell, ResultBundle, Table};
 
 /// 2: the scatterplot lists its points; bars of means can show standard errors or standard deviations.
-pub const METHOD_VERSION: u32 = 2;
+/// 3: a histogram of whole numbers over a short range draws one bar for each value.
+/// 4: error bars of a 0/1 variable's mean are Wilson score intervals.
+pub const METHOD_VERSION: u32 = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -310,7 +312,18 @@ fn error_bars(v: &[f64], spec: &Spec) -> (f64, Option<(f64, f64)>) {
     let d = prismqda_stats::describe::descriptives(v, spec.level);
     let mean = d.mean.unwrap_or(f64::NAN);
     let se = d.sd.map(|s| s / (v.len() as f64).sqrt());
+    // A 0/1 variable's mean is a proportion: its interval is Wilson's score interval, which stays within 0 and 1 (a
+    // t interval can pass them).
+    let binary = !v.is_empty() && v.iter().all(|x| *x == 0.0 || *x == 1.0);
     let bars = match spec.error {
+        ErrorBars::Ci if binary => {
+            let n = v.len() as f64;
+            let z = prismqda_stats::dist::norm_quantile(1.0 - (1.0 - spec.level) / 2.0);
+            let (z2, p) = (z * z, mean);
+            let centre = (p + z2 / (2.0 * n)) / (1.0 + z2 / n);
+            let half = z / (1.0 + z2 / n) * (p * (1.0 - p) / n + z2 / (4.0 * n * n)).sqrt();
+            Some(((centre - half).max(0.0), (centre + half).min(1.0)))
+        }
         ErrorBars::Ci => d.ci_mean,
         ErrorBars::Se => se.map(|e| (mean - e, mean + e)),
         ErrorBars::Sd => d.sd.map(|s| (mean - s, mean + s)),
@@ -322,7 +335,7 @@ fn error_bars(v: &[f64], spec: &Spec) -> (f64, Option<(f64, f64)>) {
 fn error_words(spec: &Spec) -> (String, String) {
     let pct = apa::plain(100.0 * spec.level);
     match spec.error {
-        ErrorBars::Ci => (format!("{pct}% confidence intervals of the mean (t-based)"), format!("{pct}% CI")),
+        ErrorBars::Ci => (format!("{pct}% confidence intervals of the mean (t-based; for a variable coded only 0 and 1, Wilson score intervals of the proportion, which stay within 0 and 1)"), format!("{pct}% CI")),
         ErrorBars::Se => ("one standard error either side of the mean".into(), "±1 SE".into()),
         ErrorBars::Sd => ("one standard deviation either side of the mean".into(), "±1 SD".into()),
         ErrorBars::None => (String::new(), String::new()),
@@ -332,8 +345,22 @@ fn error_words(spec: &Spec) -> (String, String) {
 fn histogram(ds: &Dataset, spec: &Spec, name: &str) -> Result<ResultBundle> {
     let l = label(ds, name)?;
     let (v, tally, total) = values(ds, name)?;
-    let mut b = result(spec, format!("Histogram: {l}"), tally.accounting(total, v.len()), format!("Bins of equal width at round numbers (Sturges' rule), each holding the values above its lower edge up to its upper edge, as R's hist does.{}", if spec.normal { " The curve is the normal distribution with the same mean and SD, scaled to the counts." } else { "" }));
-    let bins = prismqda_stats::charts::histogram(&v);
+    let var = ds.variable(name)?;
+    // Whole numbers over a short range (a 0 to 10 rating, a count of children): one bar for each value, centred on it,
+    // since bins of Sturges' rule would put two values in one bar and label the bars by edges between values.
+    let whole = var.date.is_none() && !v.is_empty() && v.iter().all(|x| x.fract() == 0.0) && {
+        let (lo, hi) = (v.iter().copied().fold(f64::INFINITY, f64::min), v.iter().copied().fold(f64::NEG_INFINITY, f64::max));
+        hi - lo <= 30.0
+    };
+    let how = if whole { "One bar for each whole number from the lowest value to the highest, centred on it." } else { "Bins of equal width at round numbers (Sturges' rule), each holding the values above its lower edge up to its upper edge, as R's hist does." };
+    let mut b = result(spec, format!("Histogram: {l}"), tally.accounting(total, v.len()), format!("{how}{}", if spec.normal { " The curve is the normal distribution with the same mean and SD, scaled to the counts." } else { "" }));
+    let bins: Vec<prismqda_stats::charts::Bin> = if whole {
+        let lo = v.iter().copied().fold(f64::INFINITY, f64::min) as i64;
+        let hi = v.iter().copied().fold(f64::NEG_INFINITY, f64::max) as i64;
+        (lo..=hi).map(|k| prismqda_stats::charts::Bin { lo: k as f64 - 0.5, hi: k as f64 + 0.5, count: v.iter().filter(|x| **x == k as f64).count() }).collect()
+    } else {
+        prismqda_stats::charts::histogram(&v)
+    };
     if bins.is_empty() {
         fail(&mut b, format!("{l} has no valid values to draw."));
         return Ok(b);
@@ -341,12 +368,16 @@ fn histogram(ds: &Dataset, spec: &Spec, name: &str) -> Result<ResultBundle> {
     let d = prismqda_stats::describe::descriptives(&v, 0.95);
     let normal = if spec.normal { d.mean.zip(d.sd).filter(|(_, s)| *s > 0.0).map(|(m, s)| (m, s, v.len())) } else { None };
     let raw: Vec<(f64, f64, usize)> = bins.iter().map(|x| (x.lo, x.hi, x.count)).collect();
-    let var = ds.variable(name)?;
     let show = |x: f64| var.date.map_or_else(|| apa::plain(x), |k| crate::dates::format(k, x));
     let edge = |x: f64| var.date.map_or_else(|| num(x, 2), |k| text(crate::dates::format(k, x)));
     let alt = format!("Histogram of {l} for {} cases, with bars from {} to {}{}. The tallest bar holds {} cases.", v.len(), show(raw[0].0), show(raw[raw.len() - 1].1), if normal.is_some() { " and a normal curve" } else { "" }, raw.iter().map(|r| r.2).max().unwrap_or(0));
     b.charts.push(chart(spec, &[], "histogram", &own(&spec.title, &format!("Distribution of {l}")), alt.clone(), chart::histogram_titled(&raw, normal, &own(&spec.x_label, &l), &own(&spec.y_label, "Frequency"), &alt, var.date)));
-    b.tables.push(Table { id: "bins".into(), title: "Bins".into(), columns: vec!["Lower edge".into(), "Upper edge".into(), "Count".into()], rows: bins.iter().map(|x| vec![edge(x.lo), edge(x.hi), count(x.count)]).collect(), footnotes: vec![format!("N = {}, M = {}, SD = {}{}.", v.len(), var.date.map_or_else(|| apa::num(d.mean.unwrap_or(f64::NAN), 2), |k| crate::dates::format(k, d.mean.unwrap_or(f64::NAN))), apa::num(d.sd.unwrap_or(f64::NAN), 2), var.date.map_or(String::new(), |k| format!(" {}", k.unit())))] });
+    let (columns, rows): (Vec<String>, Vec<Vec<Cell>>) = if whole {
+        (vec!["Value".into(), "Count".into()], bins.iter().map(|x| vec![text(apa::plain(x.lo + 0.5)), count(x.count)]).collect())
+    } else {
+        (vec!["Lower edge".into(), "Upper edge".into(), "Count".into()], bins.iter().map(|x| vec![edge(x.lo), edge(x.hi), count(x.count)]).collect())
+    };
+    b.tables.push(Table { id: "bins".into(), title: "Bins".into(), columns, rows, footnotes: vec![format!("N = {}, M = {}, SD = {}{}.", v.len(), var.date.map_or_else(|| apa::num(d.mean.unwrap_or(f64::NAN), 2), |k| crate::dates::format(k, d.mean.unwrap_or(f64::NAN))), apa::num(d.sd.unwrap_or(f64::NAN), 2), var.date.map_or(String::new(), |k| format!(" {}", k.unit())))] });
     Ok(b)
 }
 
@@ -510,7 +541,7 @@ fn bar(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     let cats: Vec<(String, f64)> = levels.iter().zip(&counts).map(|(lv, c)| (lv.label.clone(), if pct { 100.0 * *c as f64 / n as f64 } else { *c as f64 })).collect();
     let alt = format!("Bar chart of {l} ({} of {n} cases): {}.", if pct { "percentages" } else { "counts" }, cats.iter().map(|(name, v)| format!("{name} {}", if pct { format!("{}%", apa::num(*v, 1)) } else { apa::plain(*v) })).collect::<Vec<_>>().join(", "));
     b.charts.push(chart(spec, &cats.iter().map(|c| c.0.clone()).collect::<Vec<_>>(), "bar", &own(&spec.title, &l), alt.clone(), chart::bars(&cats, None, &own(&spec.x_label, &l), &own(&spec.y_label, if pct { "Percent" } else { "Frequency" }), &alt)));
-    b.tables.push(Table { id: "counts".into(), title: "Counts".into(), columns: vec![l, "Count".into(), "Percent".into()], rows: levels.iter().zip(&counts).map(|(lv, c)| vec![text(&lv.label), count(*c), num(100.0 * *c as f64 / n as f64, 1)]).collect(), footnotes: Vec::new() });
+    b.tables.push(Table { id: "counts".into(), title: if pct { "Counts and percentages".into() } else { "Counts".into() }, columns: vec![l, "Count".into(), "Percent".into()], rows: levels.iter().zip(&counts).map(|(lv, c)| vec![text(&lv.label), count(*c), num(100.0 * *c as f64 / n as f64, 1)]).collect(), footnotes: Vec::new() });
     Ok(b)
 }
 
@@ -801,7 +832,7 @@ fn heatmap(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         }
     }
     let used = (0..total).filter(|&row| cols.iter().filter(|c| c[row].value().is_some()).count() >= 2).count();
-    let mut b = result(spec, format!("Correlation Heatmap: {}", apa::series(&labels)), crate::result::CaseAccounting { total, analyzed: used, excluded: Vec::new() }, "Pearson correlations, each from the cases with both values (pairwise), as R's cor with use = \"pairwise.complete.obs\". The cell's shade grows with the size of r, whatever its sign, and r is written in every cell.".into());
+    let mut b = result(spec, format!("Correlation Heatmap: {}", apa::series(&labels)), crate::result::CaseAccounting { by_variable: false, total, analyzed: used, excluded: Vec::new() }, "Pearson correlations, each from the cases with both values (pairwise), as R's cor with use = \"pairwise.complete.obs\". The cell's shade grows with the size of r, whatever its sign, and r is written in every cell.".into());
     let mut tbl = Vec::new();
     for i in 0..k {
         let mut row = vec![text(&labels[i])];

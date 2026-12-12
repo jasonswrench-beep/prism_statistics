@@ -22,7 +22,7 @@ use crate::model::Dataset;
 use crate::result::{Diagnostic, DiagnosticState, ResultBundle, Table};
 
 pub const LPA: &str = "lpa.mixture";
-pub const METHOD_VERSION: u32 = 1;
+pub const METHOD_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Hash)]
 pub enum Structure {
@@ -419,7 +419,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         columns: vec!["Model".into(), "Classes".into(), "Log-likelihood".into(), "Parameters".into(), "BIC".into(), "AIC".into(), "ICL".into(), "Entropy".into(), "Smallest class (%)".into()],
         rows: cmp_rows,
         footnotes: vec![format!(
-            "BIC, AIC and ICL as mclust reports them (2 log L minus the penalty: larger is better). Models: {}.",
+            "BIC, AIC and ICL as mclust reports them (2 log L minus the penalty: larger is better). That is the usual BIC with its sign reversed: Latent Class Analysis and most programs report −2 log L plus the penalty, where smaller is better. Models: {}.",
             models.iter().map(|s| format!("{} ({})", s.name(d), s.describe())).collect::<Vec<_>>().join("; ")
         )],
     });

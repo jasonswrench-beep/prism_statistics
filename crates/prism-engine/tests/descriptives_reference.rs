@@ -105,3 +105,15 @@ fn category_percentages_add_to_100() {
     let sum: f64 = ["1", "2", "3"].iter().map(|k| b.number(&format!("cat.{k}.pct")).unwrap()).sum::<f64>() + 100.0 * b.number("n.missing").unwrap() / b.number("n.total").unwrap();
     assert!((sum - 100.0).abs() < 1e-9);
 }
+
+#[test]
+fn a_count_whose_mean_interval_goes_below_zero_is_noted() {
+    // Mostly zeros and one large count: the t interval for the mean runs below zero.
+    let mut ds = Dataset::new("tools");
+    let v: Vec<Option<f64>> = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 120.0].iter().map(|x| Some(*x)).collect();
+    ds.add_variable("toolcount", prism_engine::Column::Numeric(v)).unwrap();
+    let spec = descriptives::Spec { variables: vec!["toolcount".into()], statistics: vec![Statistic::Mean, Statistic::CiMean], level: 0.95 };
+    let b = descriptives::run(&ds, &spec).unwrap();
+    assert!(b.number("toolcount.ci.lower").unwrap() < 0.0);
+    assert!(b.tables[0].footnotes.iter().any(|f| f.contains("interval for the mean of toolcount goes below zero")), "{:?}", b.tables[0].footnotes);
+}

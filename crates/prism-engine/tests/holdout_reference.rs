@@ -27,6 +27,10 @@ fn every_predictive_model_scores_its_test_cases_as_r_does() {
     let ok = |b: &prism_engine::result::ResultBundle, what: &str| {
         assert!(!matches!(b.status, Status::Failed { .. }), "{what}: {:?}", b.status);
         assert_eq!((b.number("train.n"), b.number("test.n")), (r["n_train"].as_f64(), r["n_test"].as_f64()), "{what}");
+        // Test cases are analyzed, not counted among the excluded.
+        let held = (b.number("train.n").unwrap() + b.number("test.n").unwrap()) as usize;
+        assert_eq!(b.cases.analyzed, held, "{what}");
+        assert_eq!(b.cases.total - b.cases.analyzed, b.cases.excluded.iter().map(|e| e.count).sum::<usize>(), "{what}");
     };
     let t = tree::run(&ds, &serde_json::from_value(serde_json::json!({ "dependent": "y", "predictors": ["x1", "x2", "g"], "kind": "regression", "prune": "none", "holdout": ho })).unwrap()).unwrap();
     ok(&t, "tree");
@@ -43,6 +47,20 @@ fn every_predictive_model_scores_its_test_cases_as_r_does() {
     let l = predict::run(&ds, &serde_json::from_value(serde_json::json!({ "dependent": "y", "covariates": ["x1", "x2"], "factors": [{ "name": "g" }], "penalty": "lasso", "fold_variable": "fold", "choice": "min", "holdout": ho })).unwrap()).unwrap();
     ok(&l, "lasso");
     close(l.number("test.rmse").unwrap(), r["lasso"].as_f64().unwrap(), 1e-6, "lasso RMSE");
+    // Test cases need no fold: with the test cases' folds emptied, the same cases are scored the same way.
+    let mut nofold = ds.clone();
+    let (fi, ti) = (nofold.find("fold").unwrap(), nofold.find("test").unwrap());
+    let tests: Vec<bool> = match &nofold.columns[ti] { prism_engine::Column::Numeric(c) => c.iter().map(|v| *v == Some(1.0)).collect(), _ => unreachable!() };
+    if let prism_engine::Column::Numeric(c) = &mut nofold.columns[fi] {
+        for (v, t) in c.iter_mut().zip(&tests) {
+            if *t {
+                *v = None;
+            }
+        }
+    }
+    let l2 = predict::run(&nofold, &serde_json::from_value(serde_json::json!({ "dependent": "y", "covariates": ["x1", "x2"], "factors": [{ "name": "g" }], "penalty": "lasso", "fold_variable": "fold", "choice": "min", "holdout": ho })).unwrap()).unwrap();
+    ok(&l2, "lasso, test cases without a fold");
+    close(l2.number("test.rmse").unwrap(), r["lasso"].as_f64().unwrap(), 1e-6, "lasso RMSE without test folds");
     // A random split is seeded: the same seed gives the same test cases.
     let a = tree::run(&ds, &serde_json::from_value(serde_json::json!({ "dependent": "y", "predictors": ["x1", "x2"], "holdout": { "fraction": 0.3, "seed": 5 } })).unwrap()).unwrap();
     let b = tree::run(&ds, &serde_json::from_value(serde_json::json!({ "dependent": "y", "predictors": ["x1", "x2"], "holdout": { "fraction": 0.3, "seed": 5 } })).unwrap()).unwrap();

@@ -112,8 +112,16 @@ pub fn adjust(p: &[f64], method: Method) -> Vec<f64> {
     }
 }
 
-/// A result's p values a family can take: each key ending in "p", with a label for it.
+/// Checks of a model's assumptions: their p values test no hypothesis of the study, so a family doesn't offer them.
+const CHECKS: [&str; 8] = ["levene", "shapiro", "bartlett", "brown_forsythe", "normality", "mauchly", "box_m", "fligner"];
+
+/// A result's p values a family can take: each key ending in "p", with a label for it, the main test first. Checks
+/// of assumptions are left out; post hoc pairs and contrasts are named by what they compare.
 fn p_fields(r: &StoredResult) -> Vec<(String, String, f64)> {
+    let text = |k: &str| match r.bundle.fields.get(k) {
+        Some(prism_engine::result::Field::Text(t)) => Some(t.clone()),
+        _ => None,
+    };
     let mut out = Vec::new();
     for (k, v) in &r.bundle.fields {
         let prism_engine::result::Field::Number(p) = v else { continue };
@@ -121,14 +129,26 @@ fn p_fields(r: &StoredResult) -> Vec<(String, String, f64)> {
             continue;
         }
         let prefix = k.strip_suffix(".p").unwrap_or("");
-        let label = match r.bundle.fields.get(&format!("{prefix}.label")) {
-            Some(prism_engine::result::Field::Text(t)) if !prefix.is_empty() => format!("{}: {t}", r.bundle.title),
-            _ if prefix.is_empty() => r.bundle.title.clone(),
-            _ => format!("{}: {prefix}", r.bundle.title),
+        if CHECKS.iter().any(|c| prefix == *c || prefix.starts_with(&format!("{c}."))) {
+            continue;
+        }
+        let label = if prefix.is_empty() {
+            r.bundle.title.clone()
+        } else if let Some(t) = text(&format!("{prefix}.label")) {
+            format!("{}: {t}", r.bundle.title)
+        } else if let Some((a, b)) = prefix.strip_prefix("pair.").and_then(|s| s.split_once('.')).and_then(|(i, j)| Some((text(&format!("var.{i}.label"))?, text(&format!("var.{j}.label"))?))) {
+            // A correlation matrix's pair, by its two variables.
+            format!("{}: {a} & {b}", r.bundle.title)
+        } else if let (Some(a), Some(b)) = (text(&format!("{prefix}.a")), text(&format!("{prefix}.b"))) {
+            format!("{}: {a} vs {b} (post hoc, already adjusted within the result)", r.bundle.title)
+        } else if prefix == "welch" {
+            format!("{} (Welch)", r.bundle.title)
+        } else {
+            format!("{}: {prefix}", r.bundle.title)
         };
         out.push((k.clone(), label, *p));
     }
-    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out.sort_by(|a, b| (a.0 != "p", &a.0).cmp(&(b.0 != "p", &b.0)));
     out
 }
 
@@ -178,6 +198,10 @@ pub(crate) fn notes_for(p: &Project, r: &StoredResult) -> Vec<String> {
     }
     for f in families(p) {
         for m in f["members"].as_array().into_iter().flatten().filter(|m| m["result"].as_u64() == Some(u64::from(r.id))) {
+            let size = f["members"].as_array().map_or(0, Vec::len);
+            if size < 2 {
+                continue;
+            }
             if let (Some(pv), Some(a)) = (m["p"].as_f64(), m["adjusted"].as_f64()) {
                 out.push(format!("In the testing family \"{}\" ({} tests, {}): {}, *p* {}, adjusted *p* {}.", f["name"].as_str().unwrap_or(""), f["members"].as_array().map_or(0, Vec::len), f["method_words"].as_str().unwrap_or(""), m["label"].as_str().unwrap_or(""), prism_engine::apa::p_clause(pv), prism_engine::apa::p_clause(a)));
             }
@@ -258,6 +282,12 @@ fn remedies(p: &Project, r: &StoredResult) -> Vec<Remedy> {
                 h["robust"] = json!("hc3");
                 out.push(Remedy { key: "hc3", label: "Regression with HC3 robust standard errors", reason: format!("{t}; HC3 standard errors don't assume equal error variance"), command: "regression", args: h });
             }
+            // Long-tailed or skewed residuals: bootstrap the coefficients, for a model of numeric predictors alone (the
+            // bootstrap's regression takes no factors, blocks or interactions).
+            let plain = a["factors"].as_array().is_none_or(|v| v.is_empty()) && a["interactions"].as_array().is_none_or(|v| v.is_empty()) && a["blocks"].as_array().is_none_or(|v| v.is_empty());
+            if let Some(t) = flagged("residuals").filter(|_| plain && a["covariates"].as_array().is_some_and(|v| !v.is_empty())) {
+                out.push(Remedy { key: "bootstrap", label: "Bootstrap of the regression coefficients", reason: format!("{t}; bootstrap intervals don't assume normal residuals"), command: "bootstrap", args: with_data(json!({ "statistic": "regression", "dependent": a["dependent"], "variables": a["covariates"] })) });
+            }
         }
         _ => {}
     }
@@ -312,9 +342,8 @@ impl Session {
                         return Err(format!("Result {id} has no p value \"{field}\"."));
                     }
                 }
-                if a.members.len() == 1 {
-                    return Err("A family needs at least two tests to adjust together.".into());
-                }
+                // A family may start with one test (each result is added from its own card); nothing is adjusted, and no
+                // note is written, until it holds two.
                 self.record("family", json!({ "name": name, "method": a.method, "members": a.members }))?;
                 Ok(json!(families(self.project()?)))
             }
@@ -425,7 +454,19 @@ mod tests {
         let b = s.handle("ttest_independent", json!({ "test_variables": ["z"], "grouping_variable": "g", "groups": [1, 3] })).unwrap()[0]["id"].as_u64().unwrap();
         let fields = s.handle("p_values", json!({ "id": a })).unwrap();
         assert!(fields.as_array().unwrap().iter().any(|f| f["field"] == "p"), "{fields}");
-        assert!(s.handle("family_save", json!({ "name": "Primary", "members": [[a, "p"]] })).unwrap_err().contains("at least two"));
+        // A one-way ANOVA offers its F test first, its post hoc pairs by name, and not Levene's check.
+        let an = s.handle("anova_oneway", json!({ "dependent": ["y"], "factor": "g", "post_hoc": "tukey" })).unwrap()[0]["id"].as_u64().unwrap();
+        let af = s.handle("p_values", json!({ "id": an })).unwrap();
+        let af = af.as_array().unwrap();
+        assert_eq!(af[0]["field"], "p", "{af:?}");
+        assert!(!af.iter().any(|f| f["field"].as_str().unwrap().starts_with("levene")), "{af:?}");
+        assert!(af.iter().any(|f| f["field"] == "pair.1.p" && f["label"].as_str().unwrap().contains(" vs ")), "{af:?}");
+        // A family may start with one test, added from one result; it writes no note until a second joins it.
+        let one = s.handle("family_save", json!({ "name": "Primary", "members": [[a, "p"]] })).unwrap();
+        assert_eq!(one[0]["members"].as_array().unwrap().len(), 1);
+        let p = s.project().unwrap();
+        let ra = p.results.iter().find(|r| u64::from(r.id) == a).unwrap();
+        assert!(!notes_for(p, ra).iter().any(|n| n.contains("testing family")));
         let f = s.handle("family_save", json!({ "name": "Primary", "method": "holm", "members": [[a, "p"], [b, "p"]] })).unwrap();
         let m = &f[0]["members"];
         let (pa, pb) = (m[0]["p"].as_f64().unwrap(), m[1]["p"].as_f64().unwrap());

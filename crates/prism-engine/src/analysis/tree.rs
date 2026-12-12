@@ -31,7 +31,8 @@ use crate::model::{Column, Dataset, Measure as Level};
 use crate::result::{Diagnostic, DiagnosticState, ResultBundle, Table};
 
 pub const TREE: &str = "predict.tree";
-pub const METHOD_VERSION: u32 = 1;
+/// 3: test cases are set aside before cases without a fold are dropped, so a test case needs no fold.
+pub const METHOD_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
@@ -838,11 +839,6 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
             tally.add("every predictor missing");
             continue;
         }
-        if let Some(f) = &folds_given {
-            if tally.check(&f[r], spec.fold_variable.as_deref().unwrap_or("fold")) {
-                continue;
-            }
-        }
         used.push(r);
     }
     // The test cases leave `used` here, so everything below is the training cases' alone.
@@ -855,6 +851,11 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         }
         None => Vec::new(),
     };
+    // Only the training cases need a fold: a test case without one is still scored (cases are set aside first).
+    if let Some(f) = &folds_given {
+        let fold_name = spec.fold_variable.as_deref().unwrap_or("fold");
+        used.retain(|&r| !tally.check(&f[r], fold_name));
+    }
     let n = used.len();
     let y: Vec<f64> = used.iter().map(|&r| yslots[r].value().expect("checked")).collect();
     let raw_present: Vec<usize> = if categorical_y {
@@ -897,7 +898,8 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         },
         spec.maxsurrogate
     );
-    let mut b = common::bundle(TREE, METHOD_VERSION, format!("{lv_kind} Tree: {}", yvar.display_name()), serde_json::to_value(spec).expect("a spec always serializes"), tally.accounting(total, n), note);
+    // Test cases are analyzed too (they judge the model), not left out: training and test together.
+    let mut b = common::bundle(TREE, METHOD_VERSION, format!("{lv_kind} Tree: {}", yvar.display_name()), serde_json::to_value(spec).expect("a spec always serializes"), tally.accounting(total, n + test_used.len()), note);
     set_text(&mut b, "y.label", yvar.display_name().to_string());
     set_text(&mut b, "kind", lv_kind.to_lowercase());
     set(&mut b, "n", n as f64);
@@ -1022,7 +1024,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     let names: Vec<String> = cols.iter().map(|c| c.0.clone()).collect();
     let rule_text = |s: &Split, left: bool| -> String {
         match &s.rule {
-            Rule::Num { cut, low_left } => format!("{} {} {}", names[s.var], if left == *low_left { "<" } else { "≥" }, apa::num(*cut, 4)),
+            Rule::Num { cut, low_left } => format!("{} {} {}", names[s.var], if left == *low_left { "<" } else { "≥" }, apa::plain((*cut * 1e6).round() / 1e6)),
             Rule::Cat(dir) => {
                 let levels = &cols[s.var].2;
                 let set: Vec<String> = dir.iter().enumerate().filter(|(_, d)| **d == Some(left)).map(|(j, _)| levels[j].clone()).collect();

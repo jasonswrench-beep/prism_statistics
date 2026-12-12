@@ -16,7 +16,9 @@ use crate::result::{Cell, Diagnostic, DiagnosticState, ResultBundle, Table};
 use prismqda_stats::regression::RegressionError;
 
 pub const METHOD_ID: &str = "reg.linear";
-pub const METHOD_VERSION: u32 = 1;
+/// 2: the residuals' shape is checked (standardized residuals past ±3, strong skew), and collinearity is flagged from
+/// a VIF above 2.5, with the factor by which it widens the standard error.
+pub const METHOD_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Factor {
@@ -485,18 +487,15 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     } else {
         Diagnostic { id: "size".into(), title: "Cases per predictor".into(), state: DiagnosticState::NoConcernDetected, message: format!("{} cases for {} predictor terms.", fit.n, names.len()) }
     });
-    let high_vif: Vec<String> = fit
-        .terms
-        .iter()
-        .skip(1)
-        .zip(&names)
-        .filter(|(t, _)| t.vif.is_some_and(|v| v > 5.0))
-        .map(|(t, n)| format!("{n} ({})", apa::num(t.vif.unwrap_or(f64::NAN), 1)))
-        .collect();
+    // A VIF of v makes a coefficient's standard error √v times what it would be without the overlap: 2.5 already
+    // widens it by more than half, 5 more than doubles it.
+    let vifs: Vec<(f64, &String)> = fit.terms.iter().skip(1).zip(&names).filter_map(|(t, n)| t.vif.map(|v| (v, n))).collect();
+    let high_vif: Vec<String> = vifs.iter().filter(|(v, _)| *v > 2.5).map(|(v, n)| format!("{n} ({}, standard error × {})", apa::num(*v, 2), apa::num(v.sqrt(), 1))).collect();
+    let worst_vif = vifs.iter().map(|(v, _)| *v).fold(0.0, f64::max);
     b.diagnostics.push(if high_vif.is_empty() {
-        Diagnostic { id: "collinearity".into(), title: "Collinearity".into(), state: DiagnosticState::NoConcernDetected, message: "Every variance inflation factor is 5 or below.".into() }
+        Diagnostic { id: "collinearity".into(), title: "Collinearity".into(), state: DiagnosticState::NoConcernDetected, message: format!("Every variance inflation factor is 2.5 or below (largest {}).", apa::num(worst_vif, 2)) }
     } else {
-        Diagnostic { id: "collinearity".into(), title: "Collinearity".into(), state: DiagnosticState::ReviewNeeded, message: format!("Variance inflation factors above 5: {}. These predictors overlap heavily with the others, so their coefficients have wide intervals and can change a lot from sample to sample.", high_vif.join(", ")) }
+        Diagnostic { id: "collinearity".into(), title: "Collinearity".into(), state: DiagnosticState::ReviewNeeded, message: format!("Variance inflation factors above 2.5: {}. These predictors overlap with the others, which widens their standard errors by that factor{}; their coefficients are less precise and can change from sample to sample.", high_vif.join(", "), if worst_vif > 5.0 { ", above 5 heavily so" } else { "" }) }
     });
     if let Some(bp) = &fit.breusch_pagan {
         set(&mut b, "bp", bp.statistic);
@@ -523,7 +522,30 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     } else {
         Diagnostic { id: "influence".into(), title: "Influential cases".into(), state: DiagnosticState::NoConcernDetected, message: format!("No case has a Cook's distance above 1 (largest {}). {influential} case{} above 4/N, which is worth a look but not unusual.", apa::num(worst, 2), if influential == 1 { " is" } else { "s are" }) }
     });
-    b.diagnostics.push(not_assessed("residuals", "Shape of the residuals", "Look at a histogram of the residuals and the plot of residuals against fitted values for curvature or outliers."));
+    // Shape of the residuals: standardized (internally studentized) residuals past ±3, and the skewness of the residuals.
+    let s = (fit.rss / fit.df_residual).sqrt();
+    let z: Vec<f64> = fit.residuals.iter().zip(&fit.leverage).map(|(e, h)| e / (s * (1.0 - h).max(1e-12).sqrt())).collect();
+    let past3 = z.iter().filter(|v| v.abs() > 3.0).count();
+    let zmax = z.iter().copied().fold(0.0f64, |m, v| if v.abs() > m.abs() { v } else { m });
+    let m = fit.residuals.iter().sum::<f64>() / n;
+    let m2 = fit.residuals.iter().map(|e| (e - m).powi(2)).sum::<f64>() / n;
+    let skew = if m2 > 0.0 { fit.residuals.iter().map(|e| (e - m).powi(3)).sum::<f64>() / n / m2.powf(1.5) } else { 0.0 };
+    set(&mut b, "resid.zmax", zmax);
+    set(&mut b, "resid.skew", skew);
+    // Beyond ±3 a normal residual turns up about 3 times in 1,000 cases: more than that is a long tail or outliers.
+    let expected = (0.0027 * n).max(1.0);
+    b.diagnostics.push(if past3 as f64 > expected || skew.abs() > 1.0 {
+        let mut why = Vec::new();
+        if past3 as f64 > expected {
+            why.push(format!("{past3} standardized residual{} beyond ±3 (largest {})", if past3 == 1 { " is" } else { "s are" }, apa::num(zmax, 2)));
+        }
+        if skew.abs() > 1.0 {
+            why.push(format!("the residuals are skewed (skewness {})", apa::num(skew, 2)));
+        }
+        Diagnostic { id: "residuals".into(), title: "Shape of the residuals".into(), state: DiagnosticState::ReviewNeeded, message: format!("{}. Long tails or outliers can pull the coefficients and make the p values and intervals too optimistic. Look at the residual plots and check those cases; a bootstrap of the coefficients doesn't assume normal residuals.", crate::apa::sentence_case(&why.join(", and "))) }
+    } else {
+        Diagnostic { id: "residuals".into(), title: "Shape of the residuals".into(), state: DiagnosticState::NoConcernDetected, message: format!("No more standardized residuals beyond ±3 than chance gives (largest {}), and the skewness is {}. Look at the residual plots for curvature, which this doesn't check.", apa::num(zmax, 2), apa::num(skew, 2)) }
+    });
     Ok(b)
 }
 

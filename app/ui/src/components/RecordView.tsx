@@ -174,9 +174,18 @@ export function RecordView({ results, review, record, onChanged, onExport }: { r
             ) : e.kind === 'step' ? (
               <p>{e.results?.length ? e.results.map((r) => r.title).join('; ') : `${e.text}.`}</p>
             ) : e.kind === 'guidance' ? (
-              <p>
-                {(e.answers ?? []).map((a) => `${a.ask} ${a.answer}`).join(' ')} It suggested {e.ending}. <span className="muted">(rules version {e.rules})</span>
-              </p>
+              <>
+                <ul className="guidance">
+                  {(e.answers ?? []).map((a, i) => (
+                    <li key={i}>
+                      {a.ask} <b>{a.answer}</b>
+                    </li>
+                  ))}
+                </ul>
+                <p>
+                  It suggested {e.ending}. <span className="muted">(rules version {e.rules})</span>
+                </p>
+              </>
             ) : (
               <p className="said">{e.text}</p>
             )}

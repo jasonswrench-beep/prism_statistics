@@ -113,7 +113,7 @@ mod tests {
     use crate::result::Table;
 
     fn bundle() -> ResultBundle {
-        let mut b = crate::analysis::common::bundle("x", 1, "X".into(), serde_json::Value::Null, crate::result::CaseAccounting { total: 0, analyzed: 0, excluded: Vec::new() }, String::new());
+        let mut b = crate::analysis::common::bundle("x", 1, "X".into(), serde_json::Value::Null, crate::result::CaseAccounting { by_variable: false, total: 0, analyzed: 0, excluded: Vec::new() }, String::new());
         b.tables.push(Table { id: "counts".into(), title: "Counts".into(), columns: vec!["a".into(), "n".into()], rows: vec![vec![Cell::Text { text: "A".into() }, Cell::Count { value: 3 }], vec![Cell::Text { text: "B".into() }, Cell::Count { value: 0 }], vec![Cell::Text { text: "C".into() }, Cell::Count { value: 12 }]], footnotes: Vec::new() });
         b.tables.push(Table { id: "points".into(), title: "Points".into(), columns: vec![], rows: vec![], footnotes: Vec::new() });
         b.charts.push(crate::chart::Chart { id: "scatter".into(), title: "S".into(), alt: String::new(), svg: String::new() });

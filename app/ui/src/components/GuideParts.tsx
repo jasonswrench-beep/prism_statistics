@@ -53,16 +53,26 @@ export function SensitivityButton({ item, onRan, say }: { item: OutputItem; onRa
 /** Adds one result's tests to a testing family, new or existing. */
 export function FamilyDialog({ item, families, onClose, onSaved }: { item: OutputItem; families: Family[]; onClose: () => void; onSaved: () => void }) {
   const [fields, setFields] = useState<PField[] | null>(null);
-  const [name, setName] = useState(families[0]?.name ?? 'Primary hypotheses');
+  // The family this result is already in, if any; otherwise a new one (an existing family is picked from the list, not
+  // assumed, so tests don't land in the wrong one).
+  const holding = families.find((f) => f.members.some((m) => m.result === item.id));
+  const [name, setName] = useState(holding?.name ?? (families.length ? '' : 'Primary hypotheses'));
   const existing = families.find((f) => f.name === name.trim());
   const [method, setMethod] = useState(existing?.method ?? 'holm');
+  // The adjustment shown is the named family's own; a new name starts at Holm.
+  useEffect(() => setMethod(existing?.method ?? 'holm'), [existing?.name, existing?.method]);
   const [picked, setPicked] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     call<PField[]>('p_values', { id: item.id }).then(
-      (f) => (setFields(f), setPicked(f.slice(0, 1).map((x) => x.field))),
+      (f) => {
+        setFields(f);
+        const mine = (holding?.members ?? []).filter((m) => m.result === item.id).map((m) => m.field);
+        setPicked(mine.length ? mine : f.slice(0, 1).map((x) => x.field));
+      },
       (e: Error) => setError(e.message),
     );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [item.id]);
   const save = async () => {
     const kept = (existing?.members ?? []).filter((m) => m.result !== item.id || !picked.includes(m.field)).map((m) => [m.result, m.field]);
@@ -95,14 +105,19 @@ export function FamilyDialog({ item, families, onClose, onSaved }: { item: Outpu
       </p>
       <label className="field">
         <span>Family</span>
-        <input list="familyNames" value={name} onChange={(e) => setName(e.target.value)} />
+        <input list="familyNames" value={name} placeholder={families.length ? 'Pick a family or name a new one' : undefined} onChange={(e) => setName(e.target.value)} />
         <datalist id="familyNames">
           {families.map((f) => (
             <option key={f.name} value={f.name} />
           ))}
         </datalist>
       </label>
-      {existing && <p className="fieldhint">It holds {existing.members.length} tests already; these are added.</p>}
+      {existing && (
+        <p className="fieldhint">
+          It holds {existing.members.length} test{existing.members.length === 1 ? '' : 's'} already; these are added, and the family keeps the adjustment chosen below.
+        </p>
+      )}
+      {!existing && picked.length === 1 && <p className="fieldhint">A family can start with one test. Add the others from their own results with Family…; nothing is adjusted until it holds two.</p>}
       <label className="field">
         <span>Adjustment</span>
         <select value={method} onChange={(e) => setMethod(e.target.value)}>
@@ -120,7 +135,7 @@ export function FamilyDialog({ item, families, onClose, onSaved }: { item: Outpu
           <label key={f.field} className="check">
             <input type="checkbox" checked={picked.includes(f.field)} onChange={(e) => setPicked((x) => (e.target.checked ? [...x, f.field] : x.filter((k) => k !== f.field)))} />
             <span>
-              {f.label} <span className="fieldhint">p {pText(f.p)}</span>
+              {f.label} <span className="fieldhint"><i>p</i> {f.p !== null && f.p < 0.001 ? '' : '= '}{pText(f.p)}</span>
             </span>
           </label>
         ))}

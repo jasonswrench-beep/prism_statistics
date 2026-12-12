@@ -25,7 +25,7 @@ use crate::model::Dataset;
 use crate::result::{Cell, ResultBundle, Table};
 
 pub const METHOD_ID: &str = "surv.competing";
-pub const METHOD_VERSION: u32 = 1;
+pub const METHOD_VERSION: u32 = 2;
 
 fn d_level() -> f64 {
     0.95
@@ -296,6 +296,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     };
     let mut curves = Vec::new();
     let mut rows = Vec::new();
+    let mut few_at_risk = false;
     for (label, key, part) in &parts {
         let ci = cumulative_incidence(part);
         let at_end = ci.last().map_or((0.0, 0.0), |c| (c.4, c.5));
@@ -311,6 +312,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         for q in [0.25, 0.5, 0.75, 1.0] {
             let at = tmax * q;
             let c = ci.iter().take_while(|c| c.0 <= at).last();
+            few_at_risk |= part.iter().filter(|o| o.0 >= at).count() < 10;
             rows.push(vec![text(label), num(at, 2), count(part.iter().filter(|o| o.0 >= at).count()), num(c.map_or(0.0, |c| c.4), 3), num(c.map_or(0.0, |c| c.5), 3)]);
         }
         let mut pts = vec![(0.0, 0.0)];
@@ -327,7 +329,13 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         title: "Cumulative incidence".into(),
         columns: vec!["Group".into(), t_label.clone(), "At risk".into(), "Event".into(), "Competing events".into()],
         rows,
-        footnotes: vec![format!("The probability of having had the event (or a competing event) by each time, from the Aalen-Johansen estimator. {n1} cases had the event and {n2} a competing event; the rest were censored. Unlike 1 − Kaplan-Meier, it doesn't count the competing events as censoring.")],
+        footnotes: {
+            let mut f = vec![format!("The probability of having had the event (or a competing event) by each time (each quarter of the follow-up), from the Aalen-Johansen estimator. {n1} cases had the event and {n2} a competing event; the rest were censored. Unlike 1 − Kaplan-Meier, it doesn't count the competing events as censoring.")];
+            if few_at_risk {
+                f.push("Rows with fewer than 10 cases at risk rest on few cases: read them with care.".into());
+            }
+            f
+        },
     });
     let tmax = obs.iter().map(|o| o.0).fold(0.0, f64::max);
     let alt = format!("Cumulative incidence of the event over {t_label}{}, ending at {}.", spec.group.as_ref().map_or(String::new(), |_| " by group".into()), parts.iter().zip(&curves).map(|(p, c)| format!("{} {}", p.0, apa::num(c.1.last().map_or(0.0, |x| x.1), 2))).collect::<Vec<_>>().join(", "));

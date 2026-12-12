@@ -7,7 +7,7 @@ import { call } from '../bridge';
 import { Modal } from './Modal';
 
 type Fix = { kind: string; name?: string; names?: string[]; codes?: number[]; measure?: string };
-type Finding = { kind: string; level: string; variables: string[]; message: string; cases: number[]; fix: Fix | null };
+type Finding = { kind: string; level: string; variables: string[]; message: string; cases: number[]; fix: Fix | null; other?: Fix | null };
 type VarHealth = { name: string; kind: string; measure: string; valid: number; missing: number; user_missing: number; unique: number; min: number | null; max: number | null; dates?: [string, string] | null };
 type Health = { rows: number; variables: VarHealth[]; findings: Finding[] };
 type Preview = { summary: string; changes: [number, string, string][]; count: number };
@@ -64,6 +64,11 @@ export function DataHealthDialog({ onClose, onDone }: { onClose: () => void; onD
           {f.fix && (
             <button type="button" className="btn" style={{ marginLeft: 8 }} onClick={() => show(f.fix as Fix)}>
               Preview: {fixLabel(f.fix)}…
+            </button>
+          )}
+          {f.other && (
+            <button type="button" className="btn" style={{ marginLeft: 8 }} onClick={() => show(f.other as Fix)}>
+              Preview: {fixLabel(f.other)}…
             </button>
           )}
         </li>

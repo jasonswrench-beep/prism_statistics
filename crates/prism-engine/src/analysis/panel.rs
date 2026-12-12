@@ -26,7 +26,10 @@ use crate::model::{Column, Dataset};
 use crate::result::{Diagnostic, DiagnosticState, ResultBundle, Table};
 
 pub const PANEL: &str = "panel.model";
-pub const METHOD_VERSION: u32 = 1;
+/// 2: random effects estimate predictors that do not vary within individuals (as plm, whose within part leaves them
+/// out); the specification tests are for the model's own effects (individual, time or both); a failed model analyzes no
+/// cases.
+pub const METHOD_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
@@ -158,6 +161,7 @@ fn cluster_vcov(x: &[Vec<f64>], e: &[f64], inv: &Mat, g: &[usize], ng: usize) ->
 }
 
 /// A fitted panel model: names of its coefficients, estimates, covariance, residual df, RSS, TSS (for R²).
+#[derive(Clone)]
 struct Fitted {
     names: Vec<String>,
     beta: Vec<f64>,
@@ -197,6 +201,48 @@ impl Panel {
         }
         cnt.iter().all(|&c| c == self.nt)
     }
+}
+
+impl Panel {
+    /// The predictors that vary within the effect's groups (within individuals, periods, or both). The others have no
+    /// within estimate; plm's within part of the random-effects estimator leaves them out (`cstcovar.rm`).
+    fn varying(&self, effect: Effect) -> Vec<usize> {
+        let varies = |c: &[f64], g: &[usize], ng: usize| {
+            let d = demean(c, g, ng);
+            let m = c.iter().sum::<f64>() / c.len() as f64;
+            let tot: f64 = c.iter().map(|v| (v - m).powi(2)).sum();
+            d.iter().map(|v| v * v).sum::<f64>() > 1e-10 * tot
+        };
+        (0..self.x.len())
+            .filter(|&j| match effect {
+                Effect::Individual => varies(&self.x[j], &self.id, self.ni),
+                Effect::Time => varies(&self.x[j], &self.t, self.nt),
+                Effect::Twoways => varies(&self.x[j], &self.id, self.ni) && varies(&self.x[j], &self.t, self.nt),
+            })
+            .collect()
+    }
+
+    /// The same panel with only these predictors.
+    fn only(&self, keep: &[usize]) -> Panel {
+        Panel { x: keep.iter().map(|&j| self.x[j].clone()).collect(), names: keep.iter().map(|&j| self.names[j].clone()).collect(), ..self.clone() }
+    }
+}
+
+/// The within regression on the predictors that vary within the effect's groups: the fit (None when no predictor
+/// varies) and its residual sum of squares, with the predictors it kept.
+fn within_part(p: &Panel, effect: Effect) -> Option<(Option<Fitted>, f64, Vec<usize>)> {
+    let keep = p.varying(effect);
+    if keep.is_empty() {
+        let rss = match effect {
+            Effect::Individual => demean(&p.y, &p.id, p.ni).iter().map(|v| v * v).sum(),
+            Effect::Time => demean(&p.y, &p.t, p.nt).iter().map(|v| v * v).sum(),
+            Effect::Twoways => return None,
+        };
+        return Some((None, rss, keep));
+    }
+    let w = fit(&p.only(&keep), Model::Within, effect, false)?;
+    let rss = w.rss;
+    Some((Some(w), rss, keep))
 }
 
 fn finish(names: Vec<String>, o: &Ols, xrows: &[Vec<f64>], y_for_tss: &[f64], df: f64, robust: Option<(&[usize], usize)>, slopes: Vec<usize>) -> Fitted {
@@ -333,7 +379,7 @@ fn fit(p: &Panel, model: Model, effect: Effect, robust: bool) -> Option<Fitted> 
 fn swar_oneway(p: &Panel) -> Option<(Vec<f64>, Vec<Vec<f64>>, f64, f64, Vec<f64>)> {
     let n = p.n();
     let k = p.x.len();
-        let within = fit(p, Model::Within, Effect::Individual, false)?;
+        let (_, within_rss, kept) = within_part(p, Effect::Individual)?;
         let o_n = n as f64;
         let ti: Vec<f64> = {
             let mut c = vec![0.0; p.ni];
@@ -347,12 +393,14 @@ fn swar_oneway(p: &Panel) -> Option<(Vec<f64>, Vec<Vec<f64>>, f64, f64, Vec<f64>
         let xb: Vec<Vec<f64>> = p.x.iter().map(|c| means(c, &p.id, p.ni)).collect();
         let zb = with_intercept(&xb, n);
         let ob = ols(&yb, &zb)?;
-        let quad1 = within.rss;
+        let quad1 = within_rss;
         let quad2 = ob.rss();
         let kf = k as f64;
+        // The within part's degrees of freedom count only the predictors it estimates.
+        let kw = kept.len() as f64;
         let nf = p.ni as f64;
         let (m_wnu, m_idnu, m_ideta) = if p.balanced() {
-            (o_n - nf - kf, nf - kf - 1.0, p.nt as f64 * (nf - kf - 1.0))
+            (o_n - nf - kw, nf - kf - 1.0, p.nt as f64 * (nf - kf - 1.0))
         } else {
             // O − tr((Z̄'Z̄)⁻¹ Z_S'Z), with Z_S each row replaced by its group's sum.
             let z = with_intercept(&p.x, n);
@@ -374,7 +422,7 @@ fn swar_oneway(p: &Panel) -> Option<(Vec<f64>, Vec<Vec<f64>>, f64, f64, Vec<f64>
                 }
             }
             let tr: f64 = (0..q).map(|a| (0..q).map(|c| ob.inv[a][c] * zsz[c][a]).sum::<f64>()).sum();
-            (o_n - nf - kf, nf - kf - 1.0, o_n - tr)
+            (o_n - nf - kw, nf - kf - 1.0, o_n - tr)
         };
         let s2e = quad1 / m_wnu;
         let s2u = ((quad2 - m_idnu * s2e) / m_ideta).max(0.0);
@@ -392,7 +440,8 @@ fn swar_twoways(p: &Panel) -> Option<(Vec<f64>, Vec<Vec<f64>>, [f64; 3], [f64; 3
     let n = p.n();
     let k = p.x.len();
     let (nf, tf, kf, of) = (p.ni as f64, p.nt as f64, k as f64, n as f64);
-    let within = fit(p, Model::Within, Effect::Twoways, false)?;
+    let (_, within_rss, kept) = within_part(p, Effect::Twoways)?;
+    let kw = kept.len() as f64;
     // Between regressions (means expanded to every row), each with an intercept.
     let between_rss = |g: &[usize], ng: usize| -> Option<(f64, Vec<f64>, Vec<Vec<f64>>)> {
         let yb = means(&p.y, g, ng);
@@ -402,7 +451,7 @@ fn swar_twoways(p: &Panel) -> Option<(Vec<f64>, Vec<Vec<f64>>, [f64; 3], [f64; 3
     };
     let (q2, yi, xi) = between_rss(&p.id, p.ni)?;
     let (q3, yt, xt) = between_rss(&p.t, p.nt)?;
-    let s2e = within.rss / (of - nf - tf + 1.0 - kf);
+    let s2e = within_rss / (of - nf - tf + 1.0 - kw);
     let s2u = ((q2 - (nf - kf - 1.0) * s2e) / (tf * (nf - kf - 1.0))).max(0.0);
     let s2l = ((q3 - (tf - kf - 1.0) * s2e) / (nf * (tf - kf - 1.0))).max(0.0);
     let th_i = 1.0 - (1.0 + tf * s2u / s2e).powf(-0.5);
@@ -502,7 +551,18 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         return Ok(b);
     }
     let Some(f) = fit(&panel, spec.model, spec.effect, spec.robust) else {
-        fail(&mut b, "The model could not be estimated: a predictor may not vary within individuals (fixed effects) or the predictors are collinear.");
+        let fixed: Vec<String> = if matches!(spec.model, Model::Within | Model::Fd) {
+            let keep = panel.varying(if spec.model == Model::Fd { Effect::Individual } else { spec.effect });
+            (0..panel.x.len()).filter(|j| !keep.contains(j)).map(|j| panel.names[j].clone()).collect()
+        } else {
+            Vec::new()
+        };
+        b.cases.analyzed = 0;
+        if fixed.is_empty() {
+            fail(&mut b, "The model could not be estimated: the predictors are collinear.");
+        } else {
+            fail(&mut b, format!("The model could not be estimated: {} {} not vary within {}, so fixed effects (or first differences) cannot estimate {}. Random effects can, or a within-between model in Linear Mixed Model.", apa::series(&fixed), if fixed.len() == 1 { "does" } else { "do" }, if spec.effect == Effect::Time && spec.model == Model::Within { "periods" } else { "individuals" }, if fixed.len() == 1 { "it" } else { "them" }));
+        }
         return Ok(b);
     };
     // As plm: z tests for random effects, t tests otherwise.
@@ -597,27 +657,51 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
 
     if spec.tests {
         let mut trows = Vec::new();
+        // The tests are for the model's own effects: individual, time or both (individual for the other models).
+        let eff = if matches!(spec.model, Model::Within | Model::Random) { spec.effect } else { Effect::Individual };
+        let eff_words = match eff {
+            Effect::Individual => "individual",
+            Effect::Time => "time",
+            Effect::Twoways => "individual and time",
+        };
+        set_text(&mut b, "tests.effect", eff_words);
         let pool = fit(&panel, Model::Pooling, Effect::Individual, false);
-        let within = fit(&panel, Model::Within, Effect::Individual, false);
-        if let (Some(pl), Some(w)) = (&pool, &within) {
-            let (df1, df2) = (pl.df - w.df, w.df);
-            let fv = ((pl.rss - w.rss) / df1) / (w.rss / df2);
+        // Predictors that do not vary within the groups have no within estimate; the F test and Hausman's test use the
+        // others, as plm does.
+        let within_parts = within_part(&panel, eff);
+        let within = within_parts.as_ref().and_then(|(w, _, _)| w.clone());
+        if let (Some(pl), Some((_, w_rss, kept))) = (&pool, &within_parts) {
+            let w_df = match eff {
+                Effect::Individual => n - ni - kept.len(),
+                Effect::Time => n - panel.nt - kept.len(),
+                Effect::Twoways => n - ni - panel.nt + 1 - kept.len(),
+            } as f64;
+            let (df1, df2) = (pl.df - w_df, w_df);
+            let fv = ((pl.rss - w_rss) / df1) / (w_rss / df2);
             let pv = f_sf(fv, df1, df2);
             for (kk, v) in [("ftest.f", fv), ("ftest.df1", df1), ("ftest.df2", df2), ("ftest.p", pv)] {
                 set(&mut b, kk, v);
             }
-            trows.push(vec![text("F test for individual effects (fixed effects vs. pooled)"), text(format!("F({}, {}) = {}", apa::num(df1, 0), apa::num(df2, 0), apa::num(fv, 2))), common::p(pv)]);
-            // Breusch-Pagan LM test on the pooled residuals (unbalanced form).
-            let pr_resid: Vec<f64> = {
+            trows.push(vec![text(format!("F test for {eff_words} effects (fixed effects vs. pooled)")), text(format!("F({}, {}) = {}", apa::num(df1, 0), apa::num(df2, 0), apa::num(fv, 2))), common::p(pv)]);
+            // Breusch-Pagan LM test on the pooled residuals (unbalanced form), for individual or time effects; for both
+            // at once it is not given.
+            let groups = match eff {
+                Effect::Individual => Some((&panel.id, ni)),
+                Effect::Time => Some((&panel.t, panel.nt)),
+                Effect::Twoways => None,
+            };
+            let pr_resid: Vec<f64> = if groups.is_none() {
+                Vec::new()
+            } else {
                 let xr = with_intercept(&panel.x, n);
                 ols(&panel.y, &xr).map(|o| o.resid).unwrap_or_default()
             };
-            if !pr_resid.is_empty() {
-                let mut sums = vec![0.0; ni];
-                let mut ti = vec![0.0; ni];
+            if let (false, Some((g, ng))) = (pr_resid.is_empty(), groups) {
+                let mut sums = vec![0.0; ng];
+                let mut ti = vec![0.0; ng];
                 for r in 0..n {
-                    sums[panel.id[r]] += pr_resid[r];
-                    ti[panel.id[r]] += 1.0;
+                    sums[g[r]] += pr_resid[r];
+                    ti[g[r]] += 1.0;
                 }
                 let ee: f64 = pr_resid.iter().map(|e| e * e).sum();
                 let s2: f64 = sums.iter().map(|s| s * s).sum();
@@ -628,14 +712,15 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
                 let pv = chisq_sf(lm, 1.0);
                 set(&mut b, "bp.chisq", lm);
                 set(&mut b, "bp.p", pv);
-                trows.push(vec![text("Breusch-Pagan LM test for individual effects (random effects vs. pooled)"), text(format!("χ²(1) = {}", apa::num(lm, 2))), common::p(pv)]);
+                trows.push(vec![text(format!("Breusch-Pagan LM test for {eff_words} effects (random effects vs. pooled)")), text(format!("χ²(1) = {}", apa::num(lm, 2))), common::p(pv)]);
             }
         }
-        if let (Some(w), Some(re)) = (&within, fit(&panel, Model::Random, Effect::Individual, false)) {
+        let re = if eff == Effect::Twoways && !panel.balanced() { None } else { fit(&panel, Model::Random, eff, false) };
+        if let (Some(w), Some(re), Some((_, _, kept))) = (&within, re, &within_parts) {
             // Hausman: the slopes both models estimate.
-            let k = panel.x.len();
-            let d: Vec<f64> = (0..k).map(|j| w.beta[j] - re.beta[j + 1]).collect();
-            let vd: Mat = (0..k).map(|a| (0..k).map(|c| w.vcov[a][c] - re.vcov[a + 1][c + 1]).collect()).collect();
+            let k = kept.len();
+            let d: Vec<f64> = (0..k).map(|j| w.beta[j] - re.beta[kept[j] + 1]).collect();
+            let vd: Mat = (0..k).map(|a| (0..k).map(|c| w.vcov[a][c] - re.vcov[kept[a] + 1][kept[c] + 1]).collect()).collect();
             if let Some(vi) = invert(&vd) {
                 let h: f64 = (0..k).map(|a| d[a] * (0..k).map(|c| vi[a][c] * d[c]).sum::<f64>()).sum();
                 if h < 0.0 {

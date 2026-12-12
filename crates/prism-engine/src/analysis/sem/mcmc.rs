@@ -392,6 +392,73 @@ pub fn split_rhat(chains: &[Vec<f64>]) -> f64 {
     (((n - 1.0) / n * w + b / n) / w).sqrt()
 }
 
+/// The effective sample size of draws from several chains, as R's posterior (`ess_basic`, Stan's estimate): the chains
+/// split in halves, m·n over the integrated autocorrelation time, the autocorrelations combined across chains and
+/// summed in pairs while the pairs stay positive, made monotone (Geyer's initial monotone sequence).
+pub fn ess(chains: &[Vec<f64>]) -> f64 {
+    let mut halves: Vec<&[f64]> = Vec::new();
+    for c in chains {
+        let h = c.len() / 2;
+        halves.push(&c[..h]);
+        halves.push(&c[h..2 * h]);
+    }
+    let m = halves.len();
+    let n = halves.first().map_or(0, |h| h.len());
+    if m == 0 || n < 4 {
+        return f64::NAN;
+    }
+    let nf = n as f64;
+    let means: Vec<f64> = halves.iter().map(|c| c.iter().sum::<f64>() / nf).collect();
+    // Autocovariances of each half (divided by n), as posterior's autocovariance.
+    let acov: Vec<Vec<f64>> = halves
+        .iter()
+        .zip(&means)
+        .map(|(c, mu)| (0..n).map(|t| (0..n - t).map(|i| (c[i] - mu) * (c[i + t] - mu)).sum::<f64>() / nf).collect())
+        .collect();
+    let mean_acov = |t: usize| acov.iter().map(|a| a[t]).sum::<f64>() / m as f64;
+    let mean_var = mean_acov(0) * nf / (nf - 1.0);
+    let grand = means.iter().sum::<f64>() / m as f64;
+    let mut var_plus = mean_var * (nf - 1.0) / nf;
+    if m > 1 {
+        var_plus += means.iter().map(|x| (x - grand).powi(2)).sum::<f64>() / (m as f64 - 1.0);
+    }
+    if !(var_plus > 0.0) {
+        return f64::NAN;
+    }
+    let rho_at = |t: usize| 1.0 - (mean_var - mean_acov(t)) / var_plus;
+    let mut rho = vec![0.0; n];
+    rho[0] = 1.0;
+    let mut even = 1.0;
+    let mut odd = rho_at(1);
+    rho[1] = odd;
+    let mut t = 0;
+    while t + 5 < n && (even + odd) > 0.0 {
+        t += 2;
+        even = rho_at(t);
+        odd = rho_at(t + 1);
+        if even + odd >= 0.0 {
+            rho[t] = even;
+            rho[t + 1] = odd;
+        }
+    }
+    let max_t = t;
+    if even > 0.0 {
+        rho[max_t] = even;
+    }
+    // Monotone: each pair at most the one before.
+    let mut t = 0;
+    while t + 4 <= max_t {
+        t += 2;
+        if rho[t] + rho[t + 1] > rho[t - 2] + rho[t - 1] {
+            rho[t] = (rho[t - 2] + rho[t - 1]) / 2.0;
+            rho[t + 1] = rho[t];
+        }
+    }
+    let draws = m as f64 * nf;
+    let tau = (-1.0 + 2.0 * rho[..max_t].iter().sum::<f64>() + rho[max_t]).max(1.0 / draws.log10());
+    draws / tau
+}
+
 // ------------------------------------------------------------------------------------------------- the analysis
 
 use super::{core, prepare, Estimator, Missing, Spec};
@@ -479,9 +546,9 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     let ml = Spec { estimator: Estimator::Ml, modindices: false, bootstrap: 0, reliability: false, ..spec.clone() };
     let pr = prepare(ds, &ml)?;
     let n = estimate::total_n(&pr.blocks);
-    let lv = level_text(0.95);
+    let lv = level_text(spec.level);
     let note = format!(
-        "Bayesian SEM with blavaan's default priors (normal(0, 10) on loadings and paths, normal(0, 32) on intercepts, gamma(1, 0.5) on standard deviations, uniform on correlations), sampled by the No-U-Turn sampler: {} chains of {} draws after {} of warm-up (seed {}), started near the ML estimates. Posterior means, standard deviations and {lv} equal-tail intervals; PSRF is the split R̂. PPP is the posterior predictive p of the χ² discrepancy; DIC, WAIC and LOOIC as blavaan (LOOIC by Pareto-smoothed importance sampling as R's loo, with relative efficiencies from the chains). Computed by PrismStatistics.",
+        "Bayesian SEM with blavaan's default priors (normal(0, 10) on loadings and paths, normal(0, 32) on intercepts, gamma(1, 0.5) on standard deviations, uniform on correlations), sampled by the No-U-Turn sampler: {} chains of {} draws after {} of warm-up (seed {}), started near the ML estimates. Posterior means, standard deviations and {lv} equal-tail intervals; PSRF is the split R̂ and ESS the effective sample size (bulk, as Stan's basic estimate). PPP is the posterior predictive p of the χ² discrepancy; DIC, WAIC and LOOIC as blavaan (LOOIC by Pareto-smoothed importance sampling as R's loo, with relative efficiencies from the chains). Computed by PrismStatistics.",
         spec.chains, spec.samples, spec.burnin, spec.seed
     );
     let mut b = common::bundle(super::SEM, super::METHOD_VERSION, "Bayesian Structural Equation Model".into(), serde_json::to_value(spec).expect("a spec always serializes"), pr.tally.clone().accounting(pr.total, n as usize), note);
@@ -531,6 +598,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     let free: Vec<bool> = model.params.iter().map(|p| p.free.is_some()).chain(model.defined.iter().map(|_| true)).collect();
     let mut rows = Vec::new();
     let mut max_rhat: f64 = 1.0;
+    let mut min_ess = f64::INFINITY;
     for (k, name) in names.iter().enumerate() {
         let key = format!("par.{}", k + 1);
         set_text(&mut b, format!("{key}.label"), name.clone());
@@ -540,22 +608,27 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         set(&mut b, format!("{key}.mean"), mean);
         set(&mut b, format!("{key}.std"), smean);
         if !free[k] {
-            rows.push(vec![text(name.clone()), num(mean, 3), text(""), text(""), text(""), text(""), num(smean, 3)]);
+            rows.push(vec![text(name.clone()), num(mean, 3), text(""), text(""), text(""), text(""), text(""), num(smean, 3)]);
             continue;
         }
         let sd = (vals.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / (vals.len() as f64 - 1.0)).sqrt();
         let mut sorted = vals.clone();
         sorted.sort_by(f64::total_cmp);
-        let (lo, hi) = (quantile(&sorted, 0.025), quantile(&sorted, 0.975));
+        let tail = (1.0 - spec.level) / 2.0;
+        let (lo, hi) = (quantile(&sorted, tail), quantile(&sorted, 1.0 - tail));
         let per: Vec<Vec<f64>> = (0..chains.len()).map(|ci| est[ci * spec.samples..(ci + 1) * spec.samples].iter().map(|e| e[k]).collect()).collect();
         let rhat = split_rhat(&per);
         if rhat.is_finite() {
             max_rhat = max_rhat.max(rhat);
         }
-        for (f, v) in [("sd", sd), ("lower", lo), ("upper", hi), ("rhat", rhat)] {
+        let n_eff = ess(&per);
+        if n_eff.is_finite() {
+            min_ess = min_ess.min(n_eff);
+        }
+        for (f, v) in [("sd", sd), ("lower", lo), ("upper", hi), ("rhat", rhat), ("ess", n_eff)] {
             set(&mut b, format!("{key}.{f}"), v);
         }
-        rows.push(vec![text(name.clone()), num(mean, 3), num(sd, 3), num(lo, 3), num(hi, 3), num(rhat, 3), num(smean, 3)]);
+        rows.push(vec![text(name.clone()), num(mean, 3), num(sd, 3), num(lo, 3), num(hi, 3), num(rhat, 3), num(n_eff.round(), 0), num(smean, 3)]);
     }
     set(&mut b, "par.count", names.len() as f64);
     // Fit: DIC, WAIC and LOO (on about 4000 draws, thinned within each chain so that every chain keeps the same
@@ -673,6 +746,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         ("npar", model.nfree as f64),
         ("divergent", divergent as f64),
         ("rhat.max", max_rhat),
+        ("ess.min", min_ess),
         ("draws", total_draws as f64),
     ] {
         set(&mut b, k, v);
@@ -693,25 +767,29 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
             vec![text("Effective parameters (LOO)"), num(lo.p_loo, 2)],
             vec![text("Largest Pareto k"), num(k_max, 2)],
             vec![text("Largest PSRF"), num(max_rhat, 3)],
+            vec![text("Smallest ESS"), num(min_ess.round(), 0)],
             vec![text("Draws"), text(format!("{} chains × {}", spec.chains, spec.samples))],
             vec![text("Cases"), count(n as usize)],
         ],
         footnotes: vec![
-            "A PPP near .5 means the model reproduces the data's covariances about as well as data simulated from it; values near 0 point to misfit. PSRF (split R̂) above 1.05 means the chains have not mixed.".into(),
+            "A PPP near .5 means the model reproduces the data's covariances about as well as data simulated from it; values near 0 point to misfit. PSRF (split R̂) above 1.05 means the chains have not mixed; an effective sample size (ESS) below 100 per chain means too few independent draws for stable means and intervals.".into(),
             format!("LOOIC is leave-one-out cross-validation by Pareto-smoothed importance sampling (as R's loo), from {} draws; a case's Pareto k above {} means its leave-one-out estimate is unreliable. Lower DIC, WAIC and LOOIC mean better expected predictive fit.", used.len(), crate::apa::num(lo.k_threshold, 2)),
         ],
     });
     b.tables.push(Table {
         id: "posterior".into(),
         title: "Posterior summary".into(),
-        columns: vec!["Parameter".into(), "Mean".into(), "SD".into(), format!("{lv} interval lower"), format!("{lv} interval upper"), "PSRF".into(), "Standardized".into()],
+        columns: vec!["Parameter".into(), "Mean".into(), "SD".into(), format!("{lv} interval lower"), format!("{lv} interval upper"), "PSRF".into(), "ESS".into(), "Standardized".into()],
         rows,
         footnotes: vec!["Parameters without a standard deviation are fixed.".into()],
     });
-    b.diagnostics.push(if max_rhat <= 1.05 && divergent == 0 {
-        Diagnostic { id: "convergence".into(), title: "Convergence".into(), state: DiagnosticState::NoConcernDetected, message: format!("Every PSRF is at most {} and no transition diverged.", crate::apa::num(max_rhat, 3)) }
+    // R̂ alone can look fine for short chains; the effective sample size says whether there are enough independent
+    // draws (Vehtari et al., 2021: at least 100 per chain).
+    let ess_ok = min_ess >= 100.0 * spec.chains as f64;
+    b.diagnostics.push(if max_rhat <= 1.05 && divergent == 0 && ess_ok {
+        Diagnostic { id: "convergence".into(), title: "Convergence".into(), state: DiagnosticState::NoConcernDetected, message: format!("Every PSRF is at most {}, no transition diverged, and the smallest effective sample size is {}.", crate::apa::num(max_rhat, 3), crate::apa::num(min_ess.round(), 0)) }
     } else {
-        Diagnostic { id: "convergence".into(), title: "Convergence".into(), state: DiagnosticState::ReviewNeeded, message: format!("The largest PSRF is {} and {divergent} transitions diverged; run longer chains before relying on the results.", crate::apa::num(max_rhat, 3)) }
+        Diagnostic { id: "convergence".into(), title: "Convergence".into(), state: DiagnosticState::ReviewNeeded, message: format!("The largest PSRF is {}, {divergent} transition{} diverged, and the smallest effective sample size is {} ({} wanted: 100 per chain); run longer chains before relying on the results.", crate::apa::num(max_rhat, 3), if divergent == 1 { "" } else { "s" }, crate::apa::num(min_ess.round(), 0), 100 * spec.chains) }
     });
     let kt = crate::apa::num(lo.k_threshold, 2);
     b.diagnostics.push(if bad == 0 {
@@ -728,6 +806,22 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
 mod tests {
     use super::*;
     use crate::model::{Column, Dataset};
+
+    /// The effective sample size and split R̂ of three fixed chains are R's posterior::ess_basic and rhat_basic.
+    #[test]
+    fn ess_and_rhat_match_posterior() {
+        let chains: Vec<Vec<f64>> = (1..=3)
+            .map(|c| {
+                let c = f64::from(c);
+                (1..=200).map(|t| {
+                    let t = f64::from(t);
+                    (0.05 * t + c).sin() + 0.5 * (1.7 * t * c).cos() + 0.3 * (0.9 * t * t / 7.0 + c).sin()
+                }).collect()
+            })
+            .collect();
+        assert!((ess(&chains) - 25.541_410_906_808_7).abs() < 1e-8, "{}", ess(&chains));
+        assert!((split_rhat(&chains) - 1.013_901_082_240_79).abs() < 1e-10, "{}", split_rhat(&chains));
+    }
 
     /// The log posterior's gradient (likelihood, priors and Jacobians) agrees with central differences.
     #[test]

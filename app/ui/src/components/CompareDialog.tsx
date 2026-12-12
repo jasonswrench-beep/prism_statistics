@@ -5,7 +5,22 @@
 import { useEffect, useState } from 'react';
 import { call } from '../bridge';
 import type { OutputItem } from '../types';
+import { ANALYSES, dialogFor } from '../analyses';
 import { Modal } from './Modal';
+
+/** A setting as the dialog names it ("Estimator", "Welch's t test"), when the dialog has an option of that key; the
+ * raw key and value otherwise. Hyphen-minus in numbers becomes a true minus. */
+function settingWords(item: OutputItem, key: string, a: string, b: string): { name: string; a: string; b: string } {
+  const def = ANALYSES[dialogFor(item.command, item.args)];
+  const opt = def?.options.find((o) => o.key === key);
+  const value = (v: string) => {
+    const choice = opt && 'choices' in opt ? opt.choices.find((c) => c.value === v) : undefined;
+    if (choice) return choice.label;
+    if (opt?.type === 'toggle' && (v === 'true' || v === 'false')) return v === 'true' ? 'On' : 'Off';
+    return v.replace(/(^|[\s,(\[])-(?=\d)/g, '$1\u2212');
+  };
+  return { name: opt?.label ?? key.replace(/[._]/g, ' '), a: value(a), b: value(b) };
+}
 
 interface Side {
   label: string;
@@ -30,12 +45,15 @@ interface Comparison {
   status: { a: string; b: string };
   method_version: { a: number; b: number };
   tables: TableDiff[];
+  /** Two models with a log-likelihood and a parameter count (IRT, say): the likelihood-ratio test between them. */
+  likelihood_ratio?: { text: string };
 }
 
 export function CompareDialog({ item, items, onClose }: { item: OutputItem; items: OutputItem[]; onClose: () => void }) {
-  // Other versions of the same analysis; the default is a fresh run, which every result has.
+  // Other versions of the same analysis. The default is the latest of them when there is one, else a fresh run, which
+  // every result has but which runs the whole analysis again (minutes for some models).
   const others = items.filter((x) => x.id !== item.id && x.command === item.command && x.bundle.method_id === item.bundle.method_id);
-  const [with_, setWith] = useState<string>('now');
+  const [with_, setWith] = useState<string>(others.length ? String(others[others.length - 1].id) : 'now');
   const [c, setC] = useState<Comparison | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
@@ -64,7 +82,7 @@ export function CompareDialog({ item, items, onClose }: { item: OutputItem; item
     >
       <label className="field">
         <span>Compare result {item.id} with</span>
-        <select value={with_} onChange={(e) => setWith(e.target.value)}>
+        <select value={with_} onChange={(e) => setWith(e.target.value)} style={{ maxWidth: '100%', minWidth: 0 }}>
           <option value="now">A fresh run on the data as they are now</option>
           {others.map((o) => (
             <option key={o.id} value={String(o.id)}>
@@ -80,13 +98,14 @@ export function CompareDialog({ item, items, onClose }: { item: OutputItem; item
           {error}
         </div>
       )}
-      {!c && !error && <p className="muted">Comparing…</p>}
+      {!c && !error && <p className="muted">{with_ === 'now' ? 'Running the analysis again on the data as they are now, then comparing… Some models take minutes.' : 'Comparing…'}</p>}
       {c && (
         <div className="compare" aria-live="polite">
           <p className={c.same_numbers ? 'callout ok' : 'callout warn'} style={{ margin: '8px 0' }}>
             {c.same_numbers ? 'The numbers are the same.' : `The numbers differ${c.tables.length ? ` in ${c.tables.length} table${c.tables.length === 1 ? '' : 's'}` : ''}.`}
             {c.settings.length === 0 ? ' The settings are the same.' : ` ${c.settings.length} setting${c.settings.length === 1 ? ' differs' : 's differ'}.`}
           </p>
+          {c.likelihood_ratio && <p className="fieldhint">{c.likelihood_ratio.text}</p>}
           <table className="designtable">
             <caption className="sr-only">The two versions</caption>
             <thead>
@@ -125,13 +144,16 @@ export function CompareDialog({ item, items, onClose }: { item: OutputItem; item
                   <td>{c.method_version.b}</td>
                 </tr>
               )}
-              {c.settings.map((s) => (
-                <tr key={s.setting}>
-                  <th scope="row">Setting: {s.setting}</th>
-                  <td>{s.a}</td>
-                  <td>{s.b}</td>
-                </tr>
-              ))}
+              {c.settings.map((s) => {
+                const w = settingWords(item, s.setting, s.a, s.b);
+                return (
+                  <tr key={s.setting}>
+                    <th scope="row">Setting: {w.name}</th>
+                    <td>{w.a}</td>
+                    <td>{w.b}</td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
           {c.tables.map((t, i) => (

@@ -1350,7 +1350,7 @@ export const ANALYSES: Record<string, AnalysisDef> = {
     title: 'Analysis with Multiple Imputation',
     roles: [
       { key: 'variables', label: 'Variables', hint: 'their means are pooled', kind: 'many', accepts: 'numeric', showWhen: { option: 'analysis', values: ['descriptives'] } },
-      { key: 'outcome', label: 'Outcome', hint: 'for logistic regression, coded 0 and 1', kind: 'one', accepts: 'numeric', showWhen: { option: 'analysis', values: ['ttest', 'anova', 'regression', 'logistic'] } },
+      { key: 'outcome', label: 'Outcome', hint: 'numeric; coded 0 and 1 for a logistic regression', kind: 'one', accepts: 'numeric', showWhen: { option: 'analysis', values: ['ttest', 'anova', 'regression', 'logistic'] } },
       { key: 'group2', label: 'Grouping variable', kind: 'one', accepts: 'numeric', twoGroups: true, showWhen: { option: 'analysis', values: ['ttest'] } },
       { key: 'group', label: 'Grouping variable', hint: 'its codes are the groups', kind: 'one', accepts: 'numeric', showWhen: { option: 'analysis', values: ['anova'] } },
       { key: 'predictors', label: 'Predictors', kind: 'many', accepts: 'numeric', showWhen: { option: 'analysis', values: ['regression', 'logistic'] } },
@@ -1412,7 +1412,7 @@ export const ANALYSES: Record<string, AnalysisDef> = {
       { key: 'covariates', label: 'Numeric fixed effects', kind: 'many', accepts: 'numeric', optional: true },
       { key: 'factors', label: 'Categorical fixed effects', hint: 'dummy-coded', kind: 'many', accepts: 'any', reference: true, optional: true },
       { key: 'group', label: 'Grouping variable', hint: 'such as participant or school', kind: 'one', accepts: 'any' },
-      { key: 'random_slopes', label: 'Random slopes', hint: 'optional: numeric fixed effects whose slopes vary by group', kind: 'many', accepts: 'numeric', optional: true },
+      { key: 'random_slopes', label: 'Random slopes', hint: 'optional: numeric predictors whose slopes vary by group; each is a fixed effect too', kind: 'many', accepts: 'numeric', optional: true },
     ],
     options: [
       { key: 'reml', label: 'Restricted maximum likelihood (REML)', type: 'toggle', default: true, hint: 'Off for maximum likelihood, to compare models that differ in fixed effects.' },
@@ -1420,7 +1420,9 @@ export const ANALYSES: Record<string, AnalysisDef> = {
     ],
     build: (c) => ({
       dependent: c.roles.dependent[0],
-      covariates: c.roles.covariates,
+      // A variable sits in one box only, so a random slope is added to the fixed effects here: its average slope is a
+      // fixed effect, as the model needs.
+      covariates: [...c.roles.covariates, ...c.roles.random_slopes.filter((s) => !c.roles.covariates.includes(s))],
       factors: c.roles.factors.map((name) => ({ name, reference: c.references.factors?.[name] ?? null })),
       group: c.roles.group[0],
       random_slopes: c.roles.random_slopes,
@@ -1511,7 +1513,8 @@ export const ANALYSES: Record<string, AnalysisDef> = {
     command: 'multinomial_regression',
     title: 'Multinomial Logistic Regression',
     roles: [
-      { key: 'dependent', label: 'Dependent', hint: 'three or more categories; choose the reference', kind: 'one', accepts: 'any', event: true },
+      // A reference category, as the engine takes it (the first code unless chosen), not binary logistic's event.
+      { key: 'dependent', label: 'Dependent', hint: 'three or more categories; choose the reference', kind: 'one', accepts: 'any', reference: true },
       { key: 'covariates', label: 'Numeric predictors', kind: 'many', accepts: 'numeric', optional: true },
       { key: 'factors', label: 'Categorical predictors', hint: 'dummy-coded', kind: 'many', accepts: 'any', reference: true, optional: true },
     ],
@@ -1661,6 +1664,7 @@ export const ANALYSES: Record<string, AnalysisDef> = {
       { key: 'single', label: 'Measurement', kind: 'one', accepts: 'numeric', showWhen: { option: 'chart', values: ['imr'] } },
       { key: 'count', label: 'Count', hint: 'defectives (p, np) or defects (c, u)', kind: 'one', accepts: 'numeric', showWhen: { option: 'chart', values: ['p', 'np', 'c', 'u'] } },
       { key: 'size', label: 'Sample size', kind: 'one', accepts: 'numeric', showWhen: { option: 'chart', values: ['p', 'np', 'u'] } },
+      { key: 'label', label: 'Sample label', hint: 'optional: what names each sample, such as a day or batch number', kind: 'one', accepts: 'any', optional: true, showWhen: { option: 'chart', values: ['imr', 'p', 'np', 'c', 'u', 'cusum', 'ewma'] } },
     ],
     options: [
       {
@@ -1702,6 +1706,7 @@ export const ANALYSES: Record<string, AnalysisDef> = {
       if (chart === 'cusum' || chart === 'ewma') {
         out.measures = c.roles.smoothed ?? [];
         out.subgroup = c.roles.subgroup?.[0] ?? null;
+        if (c.roles.label?.length) out.label = c.roles.label[0];
         const extra = chart === 'cusum' ? { decision_interval: Number(c.options.decision_interval), se_shift: Number(c.options.se_shift), head_start: Number(c.options.head_start) } : { lambda: Number(c.options.lambda), nsigmas: Number(c.options.nsigmas) };
         return { ...out, ...extra, center: opt('center'), std_dev: opt('std_dev') };
       }
@@ -1714,6 +1719,7 @@ export const ANALYSES: Record<string, AnalysisDef> = {
         out.count = c.roles.count?.[0] ?? null;
         if (chart !== 'c') out.size = c.roles.size?.[0] ?? null;
       }
+      if (chart !== 'xbar_r' && chart !== 'xbar_s' && c.roles.label?.length) out.label = c.roles.label[0];
       return { ...out, nsigmas: Number(c.options.nsigmas), run_length: Number(c.options.run_length), lsl: opt('lsl'), usl: opt('usl'), target: opt('target') };
     },
   },
@@ -2481,6 +2487,7 @@ export const ANALYSES: Record<string, AnalysisDef> = {
           { value: 'spearman', label: 'Spearman' },
         ],
         default: 'pearson',
+        showWhen: { option: 'statistic', values: ['correlation'] },
       },
       { key: 'resamples', label: 'Resamples', type: 'number', default: '2000', hint: 'Between 100 and 100,000.' },
       { key: 'seed', label: 'Seed', type: 'number', default: '20260101', hint: 'The same seed gives the same intervals.' },
@@ -2626,9 +2633,11 @@ export const ANALYSES: Record<string, AnalysisDef> = {
         type: 'radio',
         choices: [
           { value: 'agreement', label: 'Absolute agreement (default)' },
-          { value: 'consistency', label: 'Consistency', hint: 'two-way only' },
+          { value: 'consistency', label: 'Consistency' },
         ],
         default: 'agreement',
+        // A one-way model has only agreement (ICC(1)): the choice is shown for the two-way model alone.
+        showWhen: { option: 'model', values: ['two_way'] },
       },
       {
         key: 'unit',
@@ -2642,7 +2651,7 @@ export const ANALYSES: Record<string, AnalysisDef> = {
       },
       LEVEL,
     ],
-    build: (c) => ({ raters: c.roles.raters, model: c.options.model, kind: c.options.kind, unit: c.options.unit, level: level(c) }),
+    build: (c) => ({ raters: c.roles.raters, model: c.options.model, kind: c.options.model === 'one_way' ? 'agreement' : c.options.kind, unit: c.options.unit, level: level(c) }),
   },
 };
 
@@ -2792,11 +2801,13 @@ export function problem(def: AnalysisDef, c: Collected): string | null {
   if (def.id === 'chart_bar' && c.options.bar_stat === 'mean' && !(c.roles.mean_of?.length)) return 'Move a numeric variable into Mean of, or choose counts or percentages.';
   if (def.id === 'canonical' && (c.roles.set1?.length ?? 0) + (c.roles.set2?.length ?? 0) < 3) return 'Put at least three variables in the two sets together (with one in each, use Bivariate Correlations).';
   for (const o of def.options) {
+    // A hidden option is not sent as typed and is not the user's to fix.
+    if (!optionShown(o, c.options, def.options)) continue;
     const v = c.options[o.key];
     if (o.type === 'number') {
       const n = Number(v);
-      if (def.id === 'reliability' && o.key !== 'level' && typeof v === 'string' && v.trim() === '') continue;
-      if (def.id === 'kirkpatrick' && o.key !== 'level' && typeof v === 'string' && v.trim() === '') continue;
+      // A number whose default is empty is optional ("Empty: …", "Leave empty to …"): left empty, the build sends null.
+      if (o.default === '' && typeof v === 'string' && v.trim() === '') continue;
       if (typeof v !== 'string' || v.trim() === '' || !Number.isFinite(n)) return `${o.label} must be a number.`;
       if (o.key === 'level' && !(n > 0 && n < 100)) return 'The confidence level must be between 0 and 100.';
     }
@@ -2888,6 +2899,7 @@ const ROLE_ARGS: Record<string, (a: Args) => Partial<Collected>> = {
         single: chart === 'imr' ? strs(a.measures) : [],
         count: one('count'),
         size: one('size'),
+        label: one('label'),
       },
     };
   },
@@ -2935,7 +2947,7 @@ const ROLE_ARGS: Record<string, (a: Args) => Partial<Collected>> = {
     groups: Array.isArray(a.groups) ? ({ group2: [Number(a.groups[0]), Number(a.groups[1])] } as Record<string, [number, number]>) : {},
   }),
   glmm: (a) => ({ roles: { dependent: strs(a.dependent), covariates: strs(a.covariates), factors: factorNames(a.factors), group: strs(a.group), offset: a.offset ? strs(a.offset) : [] }, references: { factors: factorRefs(a.factors) }, options: { quadrature: String(a.quadrature ?? 1) } }),
-  mixed_model: (a) => ({ roles: { dependent: strs(a.dependent), covariates: strs(a.covariates), factors: factorNames(a.factors), group: strs(a.group), random_slopes: strs(a.random_slopes) }, references: { factors: factorRefs(a.factors) } }),
+  mixed_model: (a) => ({ roles: { dependent: strs(a.dependent), covariates: strs(a.covariates).filter((v) => !strs(a.random_slopes).includes(v)), factors: factorNames(a.factors), group: strs(a.group), random_slopes: strs(a.random_slopes) }, references: { factors: factorRefs(a.factors) } }),
   yuen: (a) => ({ roles: { test: strs(a.test_variables), group: strs(a.grouping_variable) }, groups: Array.isArray(a.groups) ? ({ group: [Number(a.groups[0]), Number(a.groups[1])] } as Record<string, [number, number]>) : {} }),
   yuen_paired: (a) => ({ pairs: { pairs: pairList(a.pairs) } }),
   trimmed_anova: (a) => ({ roles: { dependent: strs(a.dependent), factor: strs(a.factor) } }),
@@ -3015,6 +3027,12 @@ const HOLDOUT_OPTIONS: OptionDef[] = [
   { key: 'holdout_percent', label: 'Hold out for testing (%)', type: 'number', default: '', hint: 'Optional, such as 25: a random share of the cases kept out of fitting and used to judge the model. Ignored when Test cases is given.' },
   { key: 'holdout_seed', label: 'Seed of the split', type: 'number', default: '20270101' },
 ];
+// The confidence level's hint speaks of one-sided hypotheses only where the dialog offers one.
+for (const def of Object.values(ANALYSES)) {
+  if (def.options.some((o) => o.key === 'alternative')) continue;
+  def.options = def.options.map((o) => (o === LEVEL ? { ...LEVEL, hint: undefined } : o));
+}
+
 for (const id of HOLDOUT_IDS) {
   const def = ANALYSES[id];
   const build = def.build;
@@ -3025,7 +3043,8 @@ for (const id of HOLDOUT_IDS) {
     const marker = c.roles.test_marker?.[0];
     const pct = String(c.options.holdout_percent ?? '').trim();
     if (marker) a.holdout = { variable: marker };
-    else if (pct) a.holdout = { fraction: Number(pct) / 100, seed: Number(c.options.holdout_seed) };
+    // Empty or 0: no split.
+    else if (pct && Number(pct) !== 0) a.holdout = { fraction: Number(pct) / 100, seed: Number(c.options.holdout_seed) };
     return a;
   };
   const back = ROLE_ARGS[id];

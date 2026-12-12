@@ -178,7 +178,15 @@ export function ReportView({ results, onExport }: { results: OutputItem[]; onExp
                   </>
                 )}
                 <div className="rbparts">
-                  {PARTS.filter((p) => p.key !== 'charts' || (byId.get(b.id)?.bundle.charts?.length ?? 0) > 0).map((p) => (
+                  {PARTS.filter((p) => {
+                    // Only the parts this result has (a result without a chart, a paragraph or checks offers no box for it).
+                    const it = byId.get(b.id);
+                    if (!it) return true;
+                    if (p.key === 'charts') return (it.bundle.charts?.length ?? 0) > 0;
+                    if (p.key === 'paragraph') return !!it.paragraph;
+                    if (p.key === 'checks') return it.bundle.diagnostics.length > 0;
+                    return true;
+                  }).map((p) => (
                     <label key={p.key} className="check">
                       <input type="checkbox" checked={b[p.key]} onChange={(e) => update(i, { ...b, [p.key]: e.target.checked })} />
                       <span>{p.label}</span>

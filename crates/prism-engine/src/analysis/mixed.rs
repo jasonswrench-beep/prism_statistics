@@ -225,7 +225,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     }
     // The fixed-effects design, then the cases that also have the grouping variable.
     let reg_spec = if spec.covariates.is_empty() && spec.factors.is_empty() { None } else { Some(&reg) };
-    let (gslots, glevels) = categories(ds, &spec.group)?;
+    let (gslots, glevels) = clusters(ds, &spec.group)?;
     let (y_all, cols_all, names, used, mut tally, total, y_label) = match reg_spec {
         Some(rs) => {
             let pr = regression::prepare(ds, rs)?;

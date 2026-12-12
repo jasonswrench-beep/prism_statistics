@@ -14,7 +14,8 @@ use crate::model::Dataset;
 use crate::result::{Diagnostic, DiagnosticState, ResultBundle, Table};
 
 pub const METHOD_ID: &str = "anova.oneway";
-pub const METHOD_VERSION: u32 = 2;
+/// 3: Holm comparisons carry Bonferroni intervals rather than unadjusted ones.
+pub const METHOD_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -228,7 +229,7 @@ fn run_one(ds: &Dataset, spec: &Spec, name: &str) -> Result<ResultBundle> {
         }
         PostHoc::GamesHowell => Some("Games-Howell, which does not assume equal variances"),
         PostHoc::Bonferroni => Some("t tests on the pooled variance with Bonferroni-adjusted p values and intervals"),
-        PostHoc::Holm => Some("t tests on the pooled variance with Holm-adjusted p values (the intervals are not adjusted)"),
+        PostHoc::Holm => Some("t tests on the pooled variance with Holm-adjusted p values and Bonferroni intervals (Holm's method has no intervals of its own)"),
         PostHoc::Scheffe => Some("Scheffé's test, on the pooled variance"),
     };
     let note = format!(
@@ -426,6 +427,9 @@ fn run_one(ds: &Dataset, spec: &Spec, name: &str) -> Result<ResultBundle> {
     });
     if let Some(post) = spec.post_hoc.into_stats() {
         let pairs = prismqda_stats::anova::compare_pairs(&a, post, spec.level);
+        // Holm's step-down method has no intervals of its own; Bonferroni's simultaneous intervals go with it, so an
+        // interval that leaves out zero always has a Holm p below the level's alpha (the reverse need not hold).
+        let bonferroni = (spec.post_hoc == PostHoc::Holm).then(|| PostHoc::Bonferroni.into_stats().map(|b| prismqda_stats::anova::compare_pairs(&a, b, spec.level))).flatten();
         let mut rows = Vec::new();
         for (i, pr) in pairs.iter().enumerate() {
             let key = format!("pair.{}", i + 1);
@@ -433,14 +437,15 @@ fn run_one(ds: &Dataset, spec: &Spec, name: &str) -> Result<ResultBundle> {
             set_text(&mut b, format!("{key}.b"), levels[pr.b].label.clone());
             set(&mut b, format!("{key}.diff"), pr.difference);
             set(&mut b, format!("{key}.p"), pr.p_adjusted);
+            let ci = bonferroni.as_ref().and_then(|bs| bs.iter().find(|x| x.a == pr.a && x.b == pr.b)).map_or(pr.ci, |x| x.ci);
             rows.push(vec![
                 text(&levels[pr.a].label),
                 text(&levels[pr.b].label),
                 num(pr.difference, 3),
                 num(pr.se, 3),
                 p(pr.p_adjusted),
-                num(pr.ci.0, 3),
-                num(pr.ci.1, 3),
+                num(ci.0, 3),
+                num(ci.1, 3),
             ]);
         }
         let title = match spec.post_hoc {
@@ -465,7 +470,7 @@ fn run_one(ds: &Dataset, spec: &Spec, name: &str) -> Result<ResultBundle> {
             ],
             rows,
             footnotes: vec![if spec.post_hoc == PostHoc::Holm {
-                format!("p values are adjusted for the {} comparisons by Holm's method; the intervals are not adjusted.", pairs.len())
+                format!("p values are adjusted for the {} comparisons by Holm's method; the intervals are Bonferroni's simultaneous intervals, since Holm's method has none of its own.", pairs.len())
             } else {
                 format!("p values and intervals are adjusted for the {} comparisons.", pairs.len())
             }],
@@ -488,13 +493,13 @@ fn run_one(ds: &Dataset, spec: &Spec, name: &str) -> Result<ResultBundle> {
     b.diagnostics.push(match (&a.levene, spec.estimator) {
         (Some(l), Estimator::Conventional) if l.p < 0.05 => Diagnostic {
             id: "variances".into(),
-            title: "Unequal spread".into(),
+            title: "Equal spread".into(),
             state: DiagnosticState::ReviewNeeded,
             message: format!("Levene's test suggests the groups differ in spread, F({}, {}) = {}, p {}. The conventional F test assumes equal spread; Welch's test does not and is one click away.", apa::df(l.df1), apa::df(l.df2), apa::num(l.f, 2), apa::p_clause(l.p)),
         },
         (Some(l), _) => Diagnostic {
             id: "variances".into(),
-            title: "Unequal spread".into(),
+            title: "Equal spread".into(),
             state: DiagnosticState::NoConcernDetected,
             message: format!(
                 "Levene's test: F({}, {}) = {}, p {}.{}",
@@ -505,7 +510,7 @@ fn run_one(ds: &Dataset, spec: &Spec, name: &str) -> Result<ResultBundle> {
                 if spec.estimator == Estimator::Welch { " Welch's test doesn't assume equal spread." } else { "" }
             ),
         },
-        (None, _) => Diagnostic { id: "variances".into(), title: "Unequal spread".into(), state: DiagnosticState::NotAssessed, message: "Levene's test needs at least two values in a group.".into() },
+        (None, _) => Diagnostic { id: "variances".into(), title: "Equal spread".into(), state: DiagnosticState::NotAssessed, message: "Levene's test needs at least two values in a group.".into() },
     });
     if let Some(l) = &a.levene {
         set(&mut b, "levene.F", l.f);
@@ -622,9 +627,16 @@ fn contrasts(b: &mut ResultBundle, spec: &Spec, a: &prismqda_stats::anova::OneWa
     }
     footnotes.push(match spec.contrast_adjust {
         ContrastAdjust::None => "p values are not adjusted for the number of contrasts.".into(),
-        ContrastAdjust::Bonferroni => format!("Adjusted p values and the intervals use Bonferroni's method for the {} contrasts.", list.len()),
-        ContrastAdjust::Holm => format!("Adjusted p values use Holm's method for the {} contrasts; the intervals are not adjusted.", list.len()),
+        ContrastAdjust::Bonferroni => format!("Adjusted p values and the intervals use Bonferroni's method for the {}.", contrast_count(list.len())),
+        ContrastAdjust::Holm => format!("Adjusted p values use Holm's method for the {}; the intervals are not adjusted.", contrast_count(list.len())),
     });
+    // With no adjustment the adjusted column would stay empty: leave it out.
+    let adjusted = adj != Adjustment::None;
+    if !adjusted {
+        for row in rows.iter_mut() {
+            row.remove(7);
+        }
+    }
     b.tables.push(Table {
         id: "contrasts".into(),
         title: "Planned contrasts".into(),
@@ -639,11 +651,21 @@ fn contrasts(b: &mut ResultBundle, spec: &Spec, a: &prismqda_stats::anova::OneWa
             "p (adjusted)".into(),
             format!("{lv} CI lower"),
             format!("{lv} CI upper"),
-        ],
+        ]
+        .into_iter()
+        .enumerate()
+        .filter(|(i, _)| adjusted || *i != 7)
+        .map(|(_, c)| c)
+        .collect(),
         rows,
         footnotes,
     });
     Ok(())
+}
+
+/// "2 contrasts", "1 contrast" (with one contrast the adjustment changes nothing, but the note still says so).
+fn contrast_count(n: usize) -> String {
+    format!("{n} contrast{}", if n == 1 { "" } else { "s" })
 }
 
 /// A coefficient as typed: 1, -0.5, 0.333.

@@ -1,4 +1,4 @@
-# Factorial ANOVA (Type III)
+# Factorial ANOVA
 
 Tests the effects of two or three categorical factors, and their interactions, on one numeric outcome. Add covariates for an ANCOVA.
 
@@ -8,7 +8,7 @@ Tests the effects of two or three categorical factors, and their interactions, o
 - For a single factor, **One-Way ANOVA** is simpler. For measures of the same people over time, use **Repeated-Measures ANOVA**.
 
 ## How to run it
-Choose **Analyze › Compare Means › Factorial ANOVA (Type III)**. Put the outcome in **Dependent Variable**, two or three factors in **Fixed Factors**, and optionally numeric **Covariates**. With interactions, every combination of categories must have cases.
+Choose **Analyze › Compare Means › Factorial ANOVA**. Put the outcome in **Dependent Variable**, two or three factors in **Fixed Factors**, and optionally numeric **Covariates**. With interactions, every combination of categories must have cases.
 
 ## Options
 - **Include the interactions**: on by default; turn off for a main-effects model.

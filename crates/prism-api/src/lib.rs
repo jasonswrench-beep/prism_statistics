@@ -1091,9 +1091,12 @@ impl Session {
                 #[derive(Deserialize)]
                 struct A {
                     name: String,
+                    /// The dialog's other variables: a case counts only when they have values too.
+                    #[serde(default)]
+                    with: Vec<String>,
                 }
                 let a: A = parse(args)?;
-                self.group_codes(&a.name)
+                self.group_codes(&a.name, &a.with)
             }
             c if ANALYSES.contains(&c) => {
                 if planning(c) && self.project.is_none() {
@@ -1143,6 +1146,17 @@ impl Session {
                 }
                 let a: A = parse(args)?;
                 self.rerun(a.id, a.r_code_confirmed)?;
+                Ok(json!(self.outputs()))
+            }
+            // A result's Settings… then Run: the new results take the old ones' place.
+            "replace_results" => {
+                #[derive(Deserialize)]
+                struct A {
+                    old: u32,
+                    new: Vec<u32>,
+                }
+                let a: A = parse(args)?;
+                self.replace_results(a.old, &a.new)?;
                 Ok(json!(self.outputs()))
             }
             // The R code a result runs, so the window can show it before Run again; null for any other analysis.
@@ -1938,42 +1952,33 @@ impl Session {
         let new_ids: Vec<u32> = fresh.iter().map(|r| r.id).collect();
         let at = at.min(p.results.len());
         p.results.splice(at..at, fresh);
-        // The record's entries about a result follow it to its new run.
-        for op in p.operations.iter_mut().filter(|o| o.command == "note") {
-            if let Some(k) = op.args["result"].as_u64().and_then(|r| old_ids.iter().position(|o| u64::from(*o) == r)) {
-                if let Some(n) = new_ids.get(k) {
-                    op.args["result"] = json!(n);
-                }
-            }
-        }
-        // So do the tests of a testing family.
-        for op in p.operations.iter_mut().filter(|o| o.command == "family") {
-            if let Some(members) = op.args["members"].as_array_mut() {
-                for m in members.iter_mut() {
-                    if let Some(k) = m[0].as_u64().and_then(|r| old_ids.iter().position(|o| u64::from(*o) == r)) {
-                        if let Some(n) = new_ids.get(k) {
-                            m[0] = json!(n);
-                        }
-                    }
-                }
-            }
-        }
-        // The report keeps pointing at the same results, now run again; a frozen one keeps its own copies.
-        if let Some(rep) = p.report.as_mut().filter(|r| r.frozen.is_none()) {
-            rep.blocks.retain_mut(|b| match b {
-                ReportBlock::Result { id, .. } => match old_ids.iter().position(|o| o == id).and_then(|k| new_ids.get(k)) {
-                    Some(n) => {
-                        *id = *n;
-                        true
-                    }
-                    None => !old_ids.contains(id),
-                },
-                _ => true,
-            });
-        }
+        repoint(p, &old_ids, &new_ids);
         self.just_made(&new_ids, took);
         Ok(())
     }
+
+    /// A result's Settings… then Run: the new results take the old ones' place in the output, the record, families and
+    /// the report, and the old ones go. (Output › Duplicate first keeps a copy of the old.)
+    fn replace_results(&mut self, old: u32, new: &[u32]) -> Result<(), String> {
+        let p = self.project_mut()?;
+        let op = p.results.iter().find(|r| r.id == old).ok_or("That result is no longer in the output.")?.operation;
+        if new.is_empty() || new.iter().any(|n| !p.results.iter().any(|r| r.id == *n) || *n == old) {
+            return Err("The new result is no longer in the output.".into());
+        }
+        let old_ids: Vec<u32> = p.results.iter().filter(|r| r.operation == op).map(|r| r.id).collect();
+        if new.iter().any(|n| old_ids.contains(n)) {
+            return Err("A result can't replace itself.".into());
+        }
+        let moved: Vec<StoredResult> = new.iter().filter_map(|n| p.results.iter().find(|r| r.id == *n).cloned()).collect();
+        p.results.retain(|r| !new.contains(&r.id));
+        let at = p.results.iter().position(|r| r.operation == op).unwrap_or(p.results.len());
+        p.results.retain(|r| r.operation != op);
+        let at = at.min(p.results.len());
+        p.results.splice(at..at, moved);
+        repoint(p, &old_ids, new);
+        Ok(())
+    }
+
 
     /// Attaches the value labels of a format catalog to the open .sas7bdat data, recording it so the project shows
     /// where the labels came from. Returns the notes for the user.
@@ -2061,6 +2066,15 @@ impl Session {
     /// The notes under a result: the plan, families and sensitivity (guide.rs), and any numerical advisory naming it.
     fn result_notes(&self, p: &Project, r: &StoredResult) -> Vec<String> {
         let mut n = guide::notes_for(p, r);
+        // A joint display's meta-inferences are the author's: the interpretations written against it on the Record
+        // screen sit beside it (the last version of each, as the record keeps them).
+        if r.bundle.method_id == prism_engine::analysis::joint_display::JOINT_DISPLAY {
+            for o in p.operations.iter().filter(|o| o.command == "note" && o.args["kind"] == "interpretation" && o.args["result"].as_u64() == Some(u64::from(r.id))) {
+                if let Some(text) = o.args["text"].as_str().map(str::trim).filter(|t| !t.is_empty()) {
+                    n.push(format!("Author's interpretation: {text}"));
+                }
+            }
+        }
         n.extend(advisories::for_result(&self.advisories, &r.bundle).into_iter().map(|a| advisories::note(a, self.advisories.verified)));
         n
     }
@@ -2178,8 +2192,8 @@ impl Session {
                     }
                 }
                 "guidance" => {
-                    let answers: Vec<String> = e["answers"].as_array().into_iter().flatten().map(|a| format!("{} {}", a["ask"].as_str().unwrap_or(""), a["answer"].as_str().unwrap_or(""))).collect();
-                    blocks.push(ReportBlock::Text { text: format!("Help me choose (rules {}): {} It suggested {}.", e["rules"].as_str().unwrap_or(""), answers.join(" "), e["ending"].as_str().unwrap_or("an analysis")) });
+                    let answers: Vec<String> = e["answers"].as_array().into_iter().flatten().map(|a| format!("{} {}", a["ask"].as_str().unwrap_or(""), a["answer"].as_str().unwrap_or("").trim_end_matches('.'))).collect();
+                    blocks.push(ReportBlock::Text { text: format!("Help me choose (rules {}): {}. It suggested {}.", e["rules"].as_str().unwrap_or(""), answers.join("; "), e["ending"].as_str().unwrap_or("an analysis")) });
                 }
                 kind => {
                     let who = if by == "instructor" { "Instructor" } else { "Student" };
@@ -2272,7 +2286,7 @@ impl Session {
             lead.push(export::Block { heading: true, text: "Incomplete diagnostic report".into() });
             let check = self.export_check(report, ids);
             let list: Vec<String> = check["critical"].as_array().into_iter().flatten().filter_map(|c| c["text"].as_str().map(str::to_string)).collect();
-            lead.push(export::Block { heading: false, text: format!("This export did not pass PrismStatistics's checks and is not a final report: {}", list.join(" ")) });
+            lead.push(export::Block { heading: false, text: format!("This export did not pass PrismStatistics’s checks and is not a final report: {}", list.join(" ")) });
         }
         if let Some(f) = frozen {
             lead.push(export::Block { heading: false, text: format!("This report was frozen on {} (PrismStatistics {}): its results are as they were then, whatever was changed or run again afterwards.", f.at, f.app_version) });
@@ -2583,12 +2597,38 @@ impl Session {
     }
 
     /// The distinct valid codes of a numeric variable with their labels and counts, for the group picker.
-    fn group_codes(&self, name: &str) -> Result<Value, String> {
-        let ds = &self.project()?.dataset;
+    /// A grouping variable's codes with how many cases each has, as a dialog's group pickers show them: only the cases
+    /// Select Cases keeps, and only those with values in the dialog's other variables (`with`), so the n is the one the
+    /// analysis will use when it has one outcome.
+    fn group_codes(&self, name: &str, with: &[String]) -> Result<Value, String> {
+        let p = self.project()?;
+        let filter = prism_engine::subset::DataSettings { filter: p.data_settings.filter.clone(), ..Default::default() };
+        let selected;
+        let ds = if filter.is_empty() {
+            &p.dataset
+        } else {
+            selected = prism_engine::subset::parts(&p.dataset, &filter).map_err(|e| e.to_string())?.remove(0).data;
+            &selected
+        };
         let var = ds.variable(name).map_err(|e| e.to_string())?;
         let cells = ds.numeric_cells(name).map_err(|e| e.to_string())?;
+        let others: Vec<Vec<bool>> = with
+            .iter()
+            .filter(|w| *w != name)
+            .filter_map(|w| {
+                let i = ds.find(w)?;
+                let v = &ds.variables[i];
+                Some(match &ds.columns[i] {
+                    prism_engine::model::Column::Numeric(c) => c.iter().map(|x| x.is_some_and(|y| !v.is_user_missing(y))).collect(),
+                    prism_engine::model::Column::Text(c) => c.iter().map(|x| x.as_ref().is_some_and(|t| !t.trim().is_empty())).collect(),
+                })
+            })
+            .collect();
         let mut codes: Vec<(f64, usize)> = Vec::new();
-        for c in cells {
+        for (r, c) in cells.into_iter().enumerate() {
+            if others.iter().any(|o| !o[r]) {
+                continue;
+            }
             if let NumericCell::Value(v) = c {
                 match codes.iter_mut().find(|(k, _)| *k == v) {
                     Some((_, n)) => *n += 1,
@@ -2706,6 +2746,13 @@ fn run_analysis(ds: &Dataset, command: &str, args: &Value) -> Result<Vec<(Result
             }
             if !part.note.is_empty() {
                 b.method_note = format!("{} {}", b.method_note, part.note);
+            }
+            // The case line counts the whole file, with the cases Select Cases left out as a reason of their own.
+            if let Some((cond, n, out)) = &part.selection {
+                if *out > 0 && b.cases.total + out == *n {
+                    b.cases.total = *n;
+                    b.cases.excluded.insert(0, prism_engine::result::Exclusion { reason: format!("not selected by {cond}"), count: *out });
+                }
             }
             let paragraph = paragraph.map(|p| match &part.group {
                 Some(g) => format!("For the cases with {g}: {p}"),
@@ -2834,34 +2881,78 @@ fn run_on(ds: &Dataset, command: &str, args: &Value) -> Result<Vec<(ResultBundle
 }
 
 /// True when two results report the same numbers (labels may differ: relabeling never makes a result out of date).
+/// After a result is run again or replaced: the record's notes, the testing families and a live report point at
+/// the new results, in order, instead of the old.
+fn repoint(p: &mut Project, old_ids: &[u32], new_ids: &[u32]) {
+    // The record's entries about a result follow it to its new run.
+    for op in p.operations.iter_mut().filter(|o| o.command == "note") {
+        if let Some(k) = op.args["result"].as_u64().and_then(|r| old_ids.iter().position(|o| u64::from(*o) == r)) {
+            if let Some(n) = new_ids.get(k) {
+                op.args["result"] = json!(n);
+            }
+        }
+    }
+    // So do the tests of a testing family.
+    for op in p.operations.iter_mut().filter(|o| o.command == "family") {
+        if let Some(members) = op.args["members"].as_array_mut() {
+            for m in members.iter_mut() {
+                if let Some(k) = m[0].as_u64().and_then(|r| old_ids.iter().position(|o| u64::from(*o) == r)) {
+                    if let Some(n) = new_ids.get(k) {
+                        m[0] = json!(n);
+                    }
+                }
+            }
+        }
+    }
+    // The report keeps pointing at the same results, now run again; a frozen one keeps its own copies.
+    if let Some(rep) = p.report.as_mut().filter(|r| r.frozen.is_none()) {
+        rep.blocks.retain_mut(|b| match b {
+            ReportBlock::Result { id, .. } => match old_ids.iter().position(|o| o == id).and_then(|k| new_ids.get(k)) {
+                Some(n) => {
+                    *id = *n;
+                    true
+                }
+                None => !old_ids.contains(id),
+            },
+            _ => true,
+        });
+    }
+}
+
 fn same_numbers(a: &ResultBundle, b: &ResultBundle) -> bool {
     if a.status != b.status || a.cases != b.cases {
         return false;
     }
+    let same = |va: f64, vb: f64| va == vb || (va.is_nan() && vb.is_nan()) || (va - vb).abs() <= 1e-12 * va.abs().max(1.0);
+    // A result with no number fields (a chart, a table of counts) is compared by its tables instead, cell by cell,
+    // table by table; otherwise editing the data behind a bar chart would never mark it out of date.
+    if !b.fields.values().any(|f| matches!(f, Field::Number(_))) {
+        use prism_engine::result::Cell;
+        let alike = |x: &Cell, y: &Cell| match (x, y) {
+            (Cell::Number { value: u, .. } | Cell::P { value: u }, Cell::Number { value: v, .. } | Cell::P { value: v }) => same(*u, *v),
+            (Cell::Count { value: u }, Cell::Count { value: v }) => u == v,
+            (Cell::Text { text: u }, Cell::Text { text: v }) => u == v,
+            (Cell::Empty, Cell::Empty) => true,
+            _ => false,
+        };
+        return b.tables.iter().all(|tb| {
+            a.tables.iter().find(|ta| ta.id == tb.id).is_some_and(|ta| {
+                ta.rows.len() == tb.rows.len() && ta.rows.iter().zip(&tb.rows).all(|(ra, rb)| ra.len() == rb.len() && ra.iter().zip(rb).all(|(x, y)| alike(x, y)))
+            })
+        });
+    }
     // Every number the stored result (`b`) holds must come out the same. A statistic a later version adds (one the
     // stored result never had) doesn't make it out of date: its numbers are still right.
     b.fields.iter().all(|(k, vb)| match (vb, a.fields.get(k)) {
-        (Field::Number(vb), Some(Field::Number(va))) => va == vb || (va.is_nan() && vb.is_nan()) || (va - vb).abs() <= 1e-12 * va.abs().max(1.0),
+        (Field::Number(vb), Some(Field::Number(va))) => same(*va, *vb),
         (Field::Number(_), _) => false,
         _ => true,
     })
 }
 
-/// Today's date (UTC) as "November 11, 2026", for the document header.
+/// Today's date where the user is, as "November 11, 2026", for the document header and a frozen report.
 fn today() -> String {
-    let days = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() / 86_400).unwrap_or(0) as i64;
-    // Civil date from days since 1970-01-01 (H. Hinnant's algorithm).
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + i64::from(month <= 2);
-    const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-    format!("{} {day}, {year}", MONTHS[(month - 1) as usize])
+    chrono::Local::now().format("%B %-d, %Y").to_string()
 }
 
 fn parse<T: for<'de> Deserialize<'de>>(args: Value) -> Result<T, String> {
@@ -3491,6 +3582,14 @@ mod tests {
         let rows = s.handle("rows", json!({ "start": 6, "count": 1 })).unwrap();
         let names: Vec<String> = s.handle("dataset", json!({})).unwrap()["variables"].as_array().unwrap().iter().map(|v| v["name"].as_str().unwrap().to_string()).collect();
         assert!(rows["rows"][0][names.iter().position(|n| n == "PRE_1").unwrap()].is_null());
+        // They are kept with the project.
+        let path = std::env::temp_dir().join(format!("prism-saved-values-{}.pstat", std::process::id()));
+        s.handle("save_project", json!({ "path": path.to_string_lossy() })).unwrap();
+        let mut again = Session::new();
+        again.handle("open_project", json!({ "path": path.to_string_lossy() })).unwrap();
+        let reopened: Vec<String> = again.handle("dataset", json!({})).unwrap()["variables"].as_array().unwrap().iter().map(|v| v["name"].as_str().unwrap().to_string()).collect();
+        let _ = std::fs::remove_file(&path);
+        assert!(reopened.contains(&"PRE_1".to_string()) && reopened.contains(&"LEV_2".to_string()), "{reopened:?}");
     }
 
     #[test]
@@ -3698,6 +3797,11 @@ mod tests {
         assert!(out[0]["bundle"]["method_note"].as_str().unwrap().contains("\"Caregiver interviews\" (id 9f2c4e7a0b1d4c3e8a6f5b2d1c0e9a8b"), "{out}");
         assert_eq!(out[0]["args"]["source"]["codebook_version"], 3);
         assert!(!out.to_string().contains("P01"), "no case names unless asked for");
+        // The author's interpretation, written on the Record screen against the display, sits beside it.
+        let id = out[0]["id"].as_u64().unwrap();
+        qda.handle("record_add", json!({ "kind": "interpretation", "text": "Caregivers who mention cost score lower.", "result": id })).unwrap();
+        let item = qda.outputs().into_iter().find(|o| u64::from(o.id) == id).unwrap();
+        assert!(item.notes.iter().any(|n| n == "Author's interpretation: Caregivers who mention cost score lower."), "{:?}", item.notes);
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -3804,6 +3908,25 @@ mod tests {
         assert!(stale(&mut s));
         s.handle("set_cell", json!({ "row": 0, "name": "y", "value": "3" })).unwrap();
         assert!(!stale(&mut s));
+
+        // Settings… then Run on a duplicate: the new result takes the copy's place; the original stays.
+        let mut d = session();
+        let a = d.handle("descriptives", json!({ "variables": ["y"] })).unwrap()[0]["id"].as_u64().unwrap() as u32;
+        let copy = d.handle("duplicate_result", json!({ "id": a })).unwrap()["ids"][0].as_u64().unwrap() as u32;
+        let b = d.handle("descriptives", json!({ "variables": ["y"], "statistics": ["mean"] })).unwrap()[0]["id"].as_u64().unwrap() as u32;
+        let all = d.handle("replace_results", json!({ "old": copy, "new": [b] })).unwrap();
+        let ids: Vec<u64> = all.as_array().unwrap().iter().map(|r| r["id"].as_u64().unwrap()).collect();
+        assert_eq!(ids, [u64::from(a), u64::from(b)]);
+        assert!(d.handle("replace_results", json!({ "old": a, "new": [a] })).is_err());
+
+        // A chart has no number fields: its table's numbers are compared instead.
+        let mut c = session();
+        c.handle("chart", json!({ "kind": "bar", "variables": ["y"] })).unwrap();
+        let first = c.handle("results", json!({})).unwrap()[0].clone();
+        assert!(first["bundle"]["fields"].as_object().is_none_or(|f| f.values().all(|v| !v.is_number())), "{first}");
+        assert_eq!(first["stale"], false);
+        c.handle("set_cell", json!({ "row": 0, "name": "y", "value": "100" })).unwrap();
+        assert_eq!(c.handle("results", json!({})).unwrap()[0]["stale"], true);
 
         // A slow analysis is marked out of date without being run again, and Undo puts it back.
         let seq = s.project.as_ref().unwrap().results[0].operation;

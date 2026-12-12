@@ -18,6 +18,8 @@ base64.workspace = true
 ureq.workspace = true
 sha2.workspace = true
 zip.workspace = true
+# Local dates in report headers and frozen reports; already built for the engine's file readers.
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 
 [dev-dependencies]
 # The core's accessibility rules (A11Y-1), held to the reports this program exports.

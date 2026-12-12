@@ -198,7 +198,17 @@ pub fn fit(model: &Model, blocks: &[Block]) -> Result<Fit, FitError> {
             converged = true;
             break;
         }
-        let Some(hi) = invert(&h) else {
+        // A singular information matrix on the way (at the start values a two-indicator factor whose covariances
+        // start at zero is only locally unidentified) damps the step, as Levenberg-Marquardt; identification is
+        // judged at the solution, below.
+        let Some(hi) = invert(&h).or_else(|| {
+            let top = (0..h.len()).map(|i| h[i][i].abs()).fold(0.0f64, f64::max).max(1e-12);
+            (0..12).find_map(|k| {
+                let lam = top * 1e-8 * 10f64.powi(k);
+                let damped: Mat = h.iter().enumerate().map(|(i, r)| r.iter().enumerate().map(|(j, v)| if i == j { v + lam } else { *v }).collect()).collect();
+                invert(&damped)
+            })
+        }) else {
             return Err(FitError::NotIdentified);
         };
         let step: Vec<f64> = hi.iter().map(|r| -r.iter().zip(&g).map(|(a, b)| a * b).sum::<f64>()).collect();

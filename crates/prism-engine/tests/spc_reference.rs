@@ -135,3 +135,17 @@ fn cusum_and_ewma() {
     let b = run(&uneq, sub("ewma", serde_json::json!({})));
     assert!(compare(&b, "ewmau") >= 80);
 }
+
+#[test]
+fn samples_are_named_by_their_label() {
+    // Days 26 to 40, the last a jump: the chart and its table name the day, not the row (as after Select Cases).
+    let mut d = Dataset::new("days");
+    let day: Vec<Option<f64>> = (26..=40).map(|v| Some(f64::from(v))).collect();
+    let rate: Vec<Option<f64>> = (0..15).map(|i| Some(if i == 14 { 30.0 } else { 10.0 + f64::from(i % 3) })).collect();
+    d.add_variable("day", prism_engine::Column::Numeric(day)).unwrap();
+    d.add_variable("rate", prism_engine::Column::Numeric(rate)).unwrap();
+    let b = run(&d, serde_json::json!({ "chart": "imr", "measures": ["rate"], "label": "day" }));
+    assert_eq!(b.text("i.beyond.points").as_deref(), Some("40"));
+    let svg = &b.charts.iter().find(|c| c.id == "i_chart").unwrap().svg;
+    assert!(svg.contains(">40<") || svg.contains(">38<"), "the axis shows the days");
+}

@@ -31,7 +31,7 @@ use crate::model::Dataset;
 use crate::result::{Cell, Diagnostic, DiagnosticState, ResultBundle, Table};
 
 pub const METHOD_ID: &str = "eval.kirkpatrick";
-pub const METHOD_VERSION: u32 = 1;
+pub const METHOD_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Pair {
@@ -451,7 +451,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     let total = ds.n_rows();
     let mut levels_used = Vec::new();
     let mut note = String::from("Each level uses the cases complete on its own measures, so the levels can have different numbers of cases. ");
-    let mut b = common::bundle(METHOD_ID, METHOD_VERSION, "Training evaluation by Kirkpatrick level".into(), serde_json::to_value(spec).expect("a spec always serializes"), crate::result::CaseAccounting { total, analyzed: total, excluded: Vec::new() }, String::new());
+    let mut b = common::bundle(METHOD_ID, METHOD_VERSION, "Training evaluation by Kirkpatrick level".into(), serde_json::to_value(spec).expect("a spec always serializes"), crate::result::CaseAccounting { by_variable: false, total, analyzed: total, excluded: Vec::new() }, String::new());
     let mut summary: Vec<Vec<Cell>> = Vec::new();
     let mut smallest = usize::MAX;
 
@@ -535,7 +535,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
                 foot.push(format!("{what}: normalized gain of the means g = {}; the mean of each person's normalized gain is {}{}.", apa::num(hake, 2), apa::num(mean(&ind), 2), if at_max > 0 { format!(" ({at_max} who scored {} before are left out of it)", apa::plain(max)) } else { String::new() }));
                 gains.push(hake);
             }
-            summary.push(vec![text("2. Learning"), text(format!("{}: mean gain {} points, d_z = {}{}", what, apa::num(r.gain, 2), apa::num(r.d, 2), spec.learning_max.map_or(String::new(), |m| format!(", normalized gain {}", apa::num((r.post_mean - r.pre_mean) / (m - r.pre_mean), 2))))), count(r.n)]);
+            summary.push(vec![text("2. Learning"), text(format!("{}: mean gain {} points, dz = {}{}", what, apa::num(r.gain, 2), apa::num(r.d, 2), spec.learning_max.map_or(String::new(), |m| format!(", normalized gain {}", apa::num((r.post_mean - r.pre_mean) / (m - r.pre_mean), 2))))), count(r.n)]);
         }
         if let Some(g) = &spec.learning_groups {
             let (codes, levels) = categories(ds, &g.time)?;
@@ -563,7 +563,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         if spec.learning_max.is_some() {
             foot.push("The normalized gain (Hake) is the share of the possible improvement that was made: (after − before) / (points possible − before).".into());
         }
-        foot.push("Paired rows: the paired t test of after − before, with Cohen's d_z (the mean change over the SD of the changes).".into());
+        foot.push("Paired rows: the paired t test of after − before, with Cohen's dz (the mean change over the SD of the changes).".into());
         let _ = gains;
         b.tables.push(Table { id: "learning".into(), title: "Level 2: Learning".into(), columns: change_columns(&lv), rows, footnotes: foot });
     }
@@ -585,9 +585,9 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
                 };
                 smallest = smallest.min(r.n);
                 rows.push(record(&mut b, &format!("{prefix}.{}", i + 1), &what, &r, &lv));
-                summary.push(vec![text(format!("{lvl}. {name}")), text(format!("{what}: mean change {}, d_z = {}", apa::num(r.gain, 2), apa::num(r.d, 2))), count(r.n)]);
+                summary.push(vec![text(format!("{lvl}. {name}")), text(format!("{what}: mean change {}, dz = {}", apa::num(r.gain, 2), apa::num(r.d, 2))), count(r.n)]);
             }
-            b.tables.push(Table { id: format!("{prefix}_change"), title: format!("Level {lvl}: {name}, before and after"), columns: change_columns(&lv), rows, footnotes: vec!["The paired t test of after − before, with Cohen's d_z.".into()] });
+            b.tables.push(Table { id: format!("{prefix}_change"), title: format!("Level {lvl}: {name}, before and after"), columns: change_columns(&lv), rows, footnotes: vec!["The paired t test of after − before, with Cohen's dz.".into()] });
         }
         if !items.is_empty() {
             let mut rows = Vec::new();
@@ -618,7 +618,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
 
     b.tables.insert(0, Table { id: "summary".into(), title: "Summary by level".into(), columns: vec!["Level".into(), "Finding".into(), "N".into()], rows: summary, footnotes: vec!["Levels with no measures chosen are left out.".into()] });
     set_text(&mut b, "levels", levels_used.iter().map(|l| l.to_string()).collect::<Vec<_>>().join(","));
-    note += &format!("Paired before-and-after comparisons use the paired t test with a {lv} interval for the mean change and Cohen's d_z; two groups of cases use Welch's t test and Cohen's d with the pooled SD.{} Computed by PrismStatistics.", if spec.roi.is_some() { " Level 5 values the Level 4 before-and-after changes in money and sets them against the cost (after Phillips), with percentile bootstrap intervals over participants." } else { "" });
+    note += &format!("Paired before-and-after comparisons use the paired t test with a {lv} interval for the mean change and Cohen's dz; two groups of cases use Welch's t test and Cohen's d with the pooled SD.{} Computed by PrismStatistics.", if spec.roi.is_some() { " Level 5 values the Level 4 before-and-after changes in money and sets them against the cost (after Phillips), with percentile bootstrap intervals over participants." } else { "" });
     b.method_note = note;
     b.diagnostics.push(Diagnostic { id: "design".into(), title: "Cause".into(), state: DiagnosticState::NotAssessed, message: "Before-and-after differences show change, not that the training caused it: other events, practice with the test and regression toward the mean can move scores too. A comparison group that did not take the training is what would separate them.".into() });
     if smallest != usize::MAX {

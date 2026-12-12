@@ -6,6 +6,7 @@ A permutation test of whether two independent groups differ in their means, with
 - Two separate groups and a numeric outcome, when you don't want to rely on normality, especially with small samples.
 - In a randomized experiment, it tests exactly what random assignment justifies: whether the group labels matter.
 - With larger samples and roughly normal data, the **Independent-Samples T Test** gives nearly the same answer and a confidence interval. For ranks, use **Mann-Whitney U**.
+- It tests means, so outliers sway it as much as the t test: with outliers, use **Yuen's Test** (trimmed means) or **Mann-Whitney U** instead.
 
 ## How to run it
 Choose **Analyze › Permutation Tests › Two Groups**. Put the numeric outcome in **Outcome** and the group variable in **Grouping Variable**, then choose the two groups by code.

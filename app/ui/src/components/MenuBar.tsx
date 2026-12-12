@@ -2,7 +2,7 @@
 // Menus open on click or Enter, move with the arrow keys, and close with Escape. Items that aren't built yet are shown
 // as "Coming in a later release" so the map stays familiar while the app grows.
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 export interface MenuItem {
   label: string;
@@ -28,6 +28,34 @@ export function MenuBar({ menus }: { menus: Menu[] }) {
   const [open, setOpen] = useState<number | null>(null);
   const [sub, setSub] = useState<string | null>(null);
   const barRef = useRef<HTMLElement>(null);
+
+  // Keep an open menu inside the window (PS-21): a menu taller than the room below it scrolls, and a submenu is placed
+  // where it fits, beside its item, moved up or to the left as needed. A fixed position keeps the scrolling menu from
+  // cutting it off. The narrow layout (submenus inline) is left to the style sheet.
+  useLayoutEffect(() => {
+    const bar = barRef.current;
+    if (!bar || open === null) return;
+    if (window.innerWidth <= 700) {
+      bar.querySelectorAll<HTMLElement>('.menu').forEach((m) => m.removeAttribute('style'));
+      return;
+    }
+    const top = bar.querySelector<HTMLElement>(':scope > .mb > .menu.open');
+    if (top) {
+      top.style.maxHeight = `${Math.max(160, window.innerHeight - top.getBoundingClientRect().top - 8)}px`;
+      top.style.overflowY = 'auto';
+    }
+    const menu = bar.querySelector<HTMLElement>('.sub > .menu.open');
+    const item = menu?.previousElementSibling as HTMLElement | null;
+    if (!menu || !item) return;
+    const r = item.getBoundingClientRect();
+    menu.style.position = 'fixed';
+    menu.style.maxHeight = `${window.innerHeight - 16}px`;
+    menu.style.overflowY = 'auto';
+    const w = menu.offsetWidth;
+    const h = menu.offsetHeight;
+    menu.style.left = `${r.right + w + 8 > window.innerWidth ? Math.max(8, r.left - w) : r.right}px`;
+    menu.style.top = `${Math.max(8, Math.min(r.top - 7, window.innerHeight - 8 - h))}px`;
+  }, [open, sub]);
 
   useEffect(() => {
     const close = (e: MouseEvent) => {

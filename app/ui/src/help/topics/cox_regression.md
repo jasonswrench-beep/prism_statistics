@@ -18,7 +18,7 @@ Choose **Analyze › Survival › Cox Regression**. Move the follow-up time into
 ## What you get
 - A coefficients table: each predictor's coefficient, standard error, Wald test, and its hazard ratio with a confidence interval. A hazard ratio of 1.5 means a 50% higher risk at any moment per unit of the predictor (or compared with the reference category); below 1 means lower risk.
 - Overall tests of the model: likelihood ratio, Wald, and score (log-rank) tests.
-- A reminder about the proportional hazards assumption, which is not tested here: each predictor should multiply the hazard by the same amount at every time. Kaplan-Meier curves that cross suggest it fails.
+- A test of the proportional hazards assumption, that each predictor multiplies the hazard by the same amount at every time: a score test for each predictor's effect changing with time, and a global one, as R's `cox.zph`. A small p value suggests the assumption fails for that predictor; Kaplan-Meier curves that cross say the same.
 
 Tied event times are handled by Efron's method.
 

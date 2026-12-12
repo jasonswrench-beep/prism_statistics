@@ -267,7 +267,7 @@ mod tests {
             title: "Crosstabs: \"Group\" [A] by #tag & $cost \\ *x*".into(),
             settings: serde_json::Value::Null,
             status: Status::Ok,
-            cases: CaseAccounting { total: 10, analyzed: 9, excluded: vec![] },
+            cases: CaseAccounting { by_variable: false, total: 10, analyzed: 9, excluded: vec![] },
             tables: vec![Table {
                 id: "t".into(),
                 title: "Group statistics".into(),

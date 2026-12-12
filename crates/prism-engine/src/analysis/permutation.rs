@@ -19,7 +19,8 @@ use crate::model::{format_code, Dataset};
 use crate::result::{ResultBundle, Table};
 
 pub const METHOD_ID: &str = "perm.test";
-pub const METHOD_VERSION: u32 = 1;
+/// 2: two groups count a left-out case for the same first reason as the t test (group, then outcome).
+pub const METHOD_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -279,7 +280,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         return Err(Error::Invalid(format!("This test needs {need} variable{}.", if need == 1 { "" } else { "s" })));
     }
     let label = |n: &str| ds.variable(n).map(|v| v.display_name().to_string());
-    let how = |o: &Outcome| if o.exact { format!("exact, over all {} rearrangements", o.count) } else { format!("Monte Carlo, {} random rearrangements (seed {}); p = (count + 1) / ({} + 1)", o.count, spec.seed, o.count) };
+    let how = |o: &Outcome| if o.exact { format!("exact, over all {} rearrangements", crate::apa::thousands(o.count)) } else { format!("Monte Carlo, {} random rearrangements (seed {}); p = (count + 1) / ({} + 1)", crate::apa::thousands(o.count), spec.seed, crate::apa::thousands(o.count)) };
     let (title, stat_name, stat, o, n, total, tally, extra): Prepared = match spec.test {
         Kind::TwoGroups | Kind::Anova => {
             let gname = spec.group.as_ref().ok_or_else(|| Error::Invalid("Choose the grouping variable.".into()))?;
@@ -290,12 +291,20 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
                 let (ys, gs) = (numeric(ds, yname)?, numeric(ds, gname)?);
                 let mut tally = Tally::default();
                 let (mut x1, mut x2) = (Vec::new(), Vec::new());
+                // The group first, then the outcome, as the t test counts them.
                 for (y, g) in ys.iter().zip(&gs) {
-                    if tally.check(g, "grouping variable") || tally.check(y, "outcome") {
+                    if tally.check(g, "grouping variable") {
                         continue;
                     }
                     let gv = g.value().expect("checked");
-                    if gv == c1 { x1.push(y.value().expect("checked")) } else if gv == c2 { x2.push(y.value().expect("checked")) } else { tally.add("in neither group") }
+                    if gv != c1 && gv != c2 {
+                        tally.add("in neither compared group");
+                        continue;
+                    }
+                    if tally.check(y, "test variable") {
+                        continue;
+                    }
+                    if gv == c1 { x1.push(y.value().expect("checked")) } else { x2.push(y.value().expect("checked")) }
                 }
                 if x1.len() < 2 || x2.len() < 2 {
                     return Err(Error::Invalid("Each group needs at least two values.".into()));
@@ -336,10 +345,19 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
             }
         }
     };
-    let note = format!("Permutation test, two-sided: the p value is the share of rearrangements of the data whose statistic ({}) is at least as far from the null as the one observed ({}). It assumes only that, if there is no effect, the rearranged data were as likely as those observed (exchangeability). Computed by PrismStatistics.", stat_name.to_lowercase(), how(&o));
-    let mut b = common::bundle(METHOD_ID, METHOD_VERSION, title, serde_json::to_value(spec).expect("a spec always serializes"), tally.accounting(total, n), note);
+    // F is one-tailed by its nature: only large values count against the null.
+    let note = if spec.test == Kind::Anova {
+        format!("Permutation test: the p value is the share of rearrangements of the data whose F is at least as large as the one observed ({}). It assumes only that, if there is no effect, the rearranged data were as likely as those observed (exchangeability). Computed by PrismStatistics.", how(&o))
+    } else {
+        format!("Permutation test, two-sided: the p value is the share of rearrangements of the data whose statistic ({}) is at least as far from the null as the one observed ({}). It assumes only that, if there is no effect, the rearranged data were as likely as those observed (exchangeability). Computed by PrismStatistics.", crate::apa::lower_name(stat_name), how(&o))
+    };
+    let mut b = common::bundle(METHOD_ID, METHOD_VERSION, title, serde_json::to_value(spec).expect("a spec always serializes"), tally.in_order(&["grouping variable", "in neither compared group", "test variable"]).accounting(total, n), note);
     set_text(&mut b, "test", serde_json::to_value(spec.test).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default());
     set_text(&mut b, "statistic.name", stat_name);
+    if let (Kind::Anova, Some(g)) = (spec.test, spec.group.as_ref()) {
+        set_text(&mut b, "y.label", label(&spec.variables[0])?);
+        set_text(&mut b, "group.label", label(g)?);
+    }
     set(&mut b, "statistic", stat);
     set(&mut b, "p", o.p);
     set(&mut b, "rearrangements", o.count as f64);

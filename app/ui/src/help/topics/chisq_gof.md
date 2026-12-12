@@ -14,7 +14,7 @@ Choose **Analyze › Nonparametric Tests › Chi-Square (goodness of fit)**. Put
 - **Expected proportions**: leave empty for equal proportions (the default), or give one number per category in code order, such as 1, 2, 2. The numbers are rescaled to add to 1, so you can enter counts, percentages or ratios.
 
 ## What you get
-- **Observed and expected counts**: each category's observed N and expected N, both as percentages, and the residual (observed minus expected). Large residuals show which categories are over- or under-represented.
+- **Observed and expected counts**: each category's observed N and expected N, both as percentages, and the residual, (observed − expected) / √expected. Residuals beyond about ±2 show which categories are over- or under-represented.
 - **Chi-square test**: the chi-square statistic, df (the number of categories minus 1), p and Cohen's w as the effect size. A small p value says the counts don't fit the expected proportions.
 
 Small expected counts are flagged, and categories are never merged automatically. User-missing codes and empty cells are left out.

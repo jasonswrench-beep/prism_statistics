@@ -222,6 +222,23 @@ fn cronbach_alpha() {
 }
 
 #[test]
+fn logistic_reports_quasi_complete_separation() {
+    // Group 3's eight cases are all events, the others mixed: the group's coefficient has no finite estimate.
+    let mut ds = Dataset::new("sep");
+    let g: Vec<f64> = (0..40).map(|i| (i % 5).min(2) as f64 + 1.0).collect();
+    let y: Vec<f64> = (0..40).map(|i| if g[i] == 3.0 { 1.0 } else { ((i * 7) % 3 == 0) as u8 as f64 }).collect();
+    let x: Vec<f64> = (0..40).map(|i| ((i * 13) % 17) as f64).collect();
+    for (n, v) in [("y", &y), ("g", &g), ("x", &x)] {
+        ds.add_variable(n, prism_engine::Column::Numeric(v.iter().map(|v| Some(*v)).collect())).unwrap();
+    }
+    let spec = logistic::Spec { dependent: "y".into(), event: None, covariates: vec!["x".into()], factors: vec![regression::Factor { name: "g".into(), reference: None }], level: 0.95, blocks: vec![], interactions: vec![], center: false, roc: false };
+    let b = logistic::run(&ds, &spec).unwrap();
+    assert!(!b.is_ok());
+    let Status::Failed { reason } = &b.status else { panic!("{:?}", b.status) };
+    assert!(reason.contains("quasi-complete separation") && reason.contains("Firth"), "{reason}");
+}
+
+#[test]
 fn logistic_regression() {
     let r = r();
     let spec = logistic::Spec { dependent: "smoker".into(), event: None, covariates: vec!["hours".into()], factors: vec![regression::Factor { name: "cond".into(), reference: None }], level: 0.95, blocks: vec![], interactions: vec![], center: false, roc: false };
@@ -400,6 +417,31 @@ fn crosstabs_risk_ordinal_and_layers() {
     close(f(&c, "cmh.or.upper"), &r["cmh.or.hi"], 1e-8);
     close(f(&c, "bd.chi2"), &r["bd.chi2"], 1e-7);
     close(f(&c, "bd.p"), &r["bd.p"], 1e-7);
+    // A layer whose cases all sit in one row adds no Breslow-Day degree of freedom, and a case with no layer value
+    // stays in the main table.
+    let mut ds = Dataset::new("layers");
+    let (mut rows, mut cols, mut lays) = (Vec::new(), Vec::new(), Vec::new());
+    for (layer, cells) in [(1.0, [6, 4, 3, 7]), (2.0, [5, 5, 4, 6]), (3.0, [8, 2, 5, 5]), (4.0, [0, 0, 0, 7])] {
+        for (k, n) in cells.iter().enumerate() {
+            for _ in 0..*n {
+                rows.push(Some((k / 2) as f64 + 1.0));
+                cols.push(Some((k % 2) as f64 + 1.0));
+                lays.push(Some(layer));
+            }
+        }
+    }
+    rows.push(Some(1.0));
+    cols.push(Some(1.0));
+    lays.push(None);
+    for (n, v) in [("r", rows), ("c", cols), ("l", lays)] {
+        ds.add_variable(n, prism_engine::Column::Numeric(v)).unwrap();
+    }
+    let with = crosstabs::run(&ds, &spec("r", "c", Some("l"))).unwrap();
+    let without = crosstabs::run(&ds, &spec("r", "c", None)).unwrap();
+    assert_eq!(f(&with, "bd.df"), 2.0);
+    assert_eq!(with.cases.analyzed, without.cases.analyzed);
+    assert_eq!(f(&with, "chi2"), f(&without, "chi2"));
+    assert_eq!(f(&with, "layer.missing"), 1.0);
 }
 
 #[test]
@@ -425,6 +467,10 @@ fn rater_agreement() {
     let kw = k(agreement::Weights::Linear);
     close(f(&kw, "kappa"), &r["kapw.k"], TOL);
     close(f(&kw, "z"), &r["kapw.z"], 1e-8);
+    // Weighted agreement gives near misses partial credit; the write-up reports the share of identical ratings as that.
+    assert!(f(&kw, "exact") <= f(&kw, "agreement"));
+    let text = paragraph(&kw).unwrap();
+    assert!(text.contains(&format!("same rating for {}%", prism_engine::apa::num(100.0 * f(&kw, "exact"), 1))) && text.contains("weighted agreement"), "{text}");
     let kq = k(agreement::Weights::Quadratic);
     close(f(&kq, "kappa"), &r["kapq.k"], TOL);
     close(f(&kq, "z"), &r["kapq.z"], 1e-8);
@@ -438,7 +484,7 @@ fn rater_agreement() {
         close(f(&b, "alpha"), &r[key], 1e-9);
     }
     use agreement::{IccModel::*, IccType::*, IccUnit::*};
-    for (model, kind, unit, name) in [(OneWay, Consistency, Single, "oneway.consistency.single"), (OneWay, Consistency, Average, "oneway.consistency.average"), (TwoWay, Consistency, Single, "twoway.consistency.single"), (TwoWay, Consistency, Average, "twoway.consistency.average"), (TwoWay, Agreement, Single, "twoway.agreement.single"), (TwoWay, Agreement, Average, "twoway.agreement.average")] {
+    for (model, kind, unit, name) in [(OneWay, Agreement, Single, "oneway.consistency.single"), (OneWay, Agreement, Average, "oneway.consistency.average"), (TwoWay, Consistency, Single, "twoway.consistency.single"), (TwoWay, Consistency, Average, "twoway.consistency.average"), (TwoWay, Agreement, Single, "twoway.agreement.single"), (TwoWay, Agreement, Average, "twoway.agreement.average")] {
         let b = agreement::icc(&ds, &agreement::IccSpec { raters: raters.clone(), model, kind, unit, level: 0.95 }).unwrap();
         close(f(&b, "icc"), &r[&format!("icc.{name}")], 1e-9);
         close(f(&b, "ci.lower"), &r[&format!("icc.{name}.lo")], 1e-7);
@@ -446,6 +492,9 @@ fn rater_agreement() {
         close(f(&b, "F"), &r[&format!("icc.{name}.F")], 1e-9);
         close(f(&b, "p"), &r[&format!("icc.{name}.p")], 1e-7);
     }
+    // A one-way model has only agreement: asking for consistency is refused, not run as ICC(1) under another name.
+    let e = agreement::icc(&ds, &agreement::IccSpec { raters: raters.clone(), model: OneWay, kind: Consistency, unit: Single, level: 0.95 }).unwrap_err();
+    assert!(e.to_string().contains("one-way model has no consistency"), "{e}");
 }
 
 #[test]
@@ -622,7 +671,7 @@ fn one_sided_tests() {
     close(f(&g, "ci.lower"), &r["os.t1.lo"], 1e-10);
     assert!(g.number("ci.upper").is_none());
     let text = paragraph(&g).unwrap();
-    assert!(text.contains("(one-sided)") && text.contains(", ∞]"), "{text}");
+    assert!(text.contains("(one-sided)") && text.contains(", +∞]"), "{text}");
     let l = run("one", serde_json::json!({ "test_variables": ["score"], "test_value": 70, "alternative": "less" }), &ds);
     close(f(&l, "p"), &r["os.t2.p"], 1e-8);
     close(f(&l, "ci.upper"), &r["os.t2.hi"], 1e-10);
@@ -742,6 +791,18 @@ fn bootstrap_intervals() {
     assert_eq!(f(&m, "row.1.bca.lower"), f(&again, "row.1.bca.lower"));
     let other = run(serde_json::json!({ "statistic": "mean", "variables": ["score"], "seed": 7 }));
     assert_ne!(f(&m, "row.1.bca.lower"), f(&other, "row.1.bca.lower"));
+    // The resamples check draws them again with the next seed: a mean of well-behaved scores barely moves.
+    let check = m.diagnostics.iter().find(|d| d.id == "resamples").unwrap();
+    assert_eq!(check.state, prism_engine::result::DiagnosticState::NoConcernDetected, "{}", check.message);
+    assert!(check.message.contains("seed 20260102"), "{}", check.message);
+    // A long right tail with few cases: the BCa ends rest on extreme resamples and move with the seed.
+    let mut tail = prism_engine::Dataset::new("tail");
+    // Pay with a long right tail, as in a survey of salaries: 330 cases and one of 10.6 million.
+    let v: Vec<Option<f64>> = (0..330).map(|i| Some(if i == 329 { 10_600_000.0 } else { 40_000.0 + 1_000.0 * (1.03f64).powi(i % 120) })).collect();
+    tail.add_variable("comp", prism_engine::model::Column::Numeric(v)).unwrap();
+    let t = bootstrap::run(&tail, &serde_json::from_value(serde_json::json!({ "statistic": "mean", "variables": ["comp"] })).unwrap()).unwrap();
+    let check = t.diagnostics.iter().find(|d| d.id == "resamples").unwrap();
+    assert_eq!(check.state, prism_engine::result::DiagnosticState::ReviewNeeded, "{}", check.message);
     let c = run(serde_json::json!({ "statistic": "correlation", "variables": ["score", "hours"] }));
     close(f(&c, "row.1.estimate"), &r["bt.r"], 1e-12);
     assert_eq!(c.text("row.1.key"), Some("pair.1.2"));
@@ -890,6 +951,12 @@ fn repeated_measures_and_mixed_anova() {
     close(f(&mx, "mauchly.p"), &r["mx.mauchly.p"], 1e-8);
     close(f(&mx, "interaction.ges"), &r["mx.int.ges"], 1e-10);
     close(f(&mx, "between.ges"), &r["mx.sex.ges"], 1e-10);
+    // Paired comparisons with a between factor: the three pairs within each group, adjusted across all six.
+    let pc = run(serde_json::json!({ "measures": ["pre", "post", "score"], "between": "sex", "post_hoc": "holm" }));
+    let t = pc.tables.iter().find(|t| t.id == "post_hoc").expect("comparisons within each group");
+    assert_eq!(t.rows.len(), 6);
+    assert!(pc.text("pair.1.group").is_some() && pc.text("pair.4.group") != pc.text("pair.1.group"));
+    assert!(t.footnotes[0].contains("for all 6 comparisons"), "{}", t.footnotes[0]);
     let text = paragraph(&mx).unwrap();
     assert!(text.starts_with("A mixed analysis of variance"), "{text}");
 }
@@ -997,6 +1064,17 @@ fn mediation_and_moderation() {
     close(f(&mc, "jn.1"), &r["mo.jn.lo"], 1e-6);
     assert_eq!(mo.charts.len(), 1);
     assert!(paragraph(&mo).unwrap().contains("Johnson-Neyman"));
+    // A two-valued moderator is probed at its two values, each slope b1 + b3 w, and has no Johnson-Neyman values.
+    let m2 = process::moderation(&ds, &serde_json::from_value(serde_json::json!({ "x": "hours", "w": "sex", "y": "score" })).unwrap()).unwrap();
+    assert_eq!(m2.number("w.two"), Some(1.0));
+    assert!(m2.number("slope.3.b").is_none() && m2.number("jn.1").is_none() && !m2.tables.iter().any(|t| t.id == "jn"));
+    let (w1, w2) = (f(&m2, "slope.1.w"), f(&m2, "slope.2.w"));
+    assert!(w1 < w2);
+    for (i, w) in [(1, w1), (2, w2)] {
+        assert!((f(&m2, &format!("slope.{i}.b")) - (f(&m2, "x.b") + f(&m2, "xw.b") * w)).abs() < 1e-10);
+    }
+    let text = paragraph(&m2).unwrap();
+    assert!(!text.contains("Johnson-Neyman") && !text.contains("percentile") && text.contains(" = 1"), "{text}");
 }
 
 #[test]
@@ -1093,6 +1171,21 @@ fn linear_mixed_models() {
     close(f(&m3, "deviance"), &r["lmm3.dev"], 1e-9);
     close(f(&m3, "re.1.var"), &r["lmm3.tau"], 1e-6);
     assert!(paragraph(&m2).unwrap().contains("mixed"));
+    // Sixty people measured over time: more clusters than a grouping factor may have categories, as studies often have.
+    let mut many = Dataset::new("many");
+    let (mut id, mut t, mut y) = (Vec::new(), Vec::new(), Vec::new());
+    for p in 0..60 {
+        for k in 0..4 {
+            id.push(Some(p as f64 + 1.0));
+            t.push(Some(k as f64));
+            y.push(Some(10.0 + (p % 7) as f64 + 0.5 * k as f64 + ((p * 3 + k * 5) % 4) as f64 * 0.3));
+        }
+    }
+    for (n, v) in [("id", id), ("t", t), ("y", y)] {
+        many.add_variable(n, prism_engine::Column::Numeric(v)).unwrap();
+    }
+    let big = mixed::run(&many, &serde_json::from_value(serde_json::json!({ "dependent": "y", "covariates": ["t"], "group": "id" })).unwrap()).unwrap();
+    assert!(big.is_ok(), "{:?}", big.status);
 }
 
 #[test]
@@ -1105,6 +1198,16 @@ fn missing_patterns_and_multiple_imputation() {
     close(f(&pat, "little.chi2"), &r["little.naniar"], 1e-5);
     assert!(f(&pat, "patterns") >= 2.0);
     assert!(paragraph(&pat).unwrap().contains("Little"));
+    // The test doesn't depend on units: hours in millionths of an hour (huge variances beside small ones) give the same.
+    let mut scaled = ds.clone();
+    let hi = scaled.find("hours").unwrap();
+    if let prism_engine::Column::Numeric(c) = &mut scaled.columns[hi] {
+        for v in c.iter_mut() {
+            *v = v.map(|x| x * 1e6);
+        }
+    }
+    let sp = missing::patterns(&scaled, &serde_json::from_value(serde_json::json!({ "variables": ["pre", "post", "score", "hours"] })).unwrap()).unwrap();
+    close(f(&sp, "little.chi2"), &r["little.chi2"], 1e-6);
     // Rubin's rules as mice::pool.scalar.
     let pl = missing::pool(&[1.2, 1.5, 1.1, 1.4, 1.3], &[0.04, 0.05, 0.045, 0.05, 0.042], 97.0);
     close(pl.estimate, &r["pool.qbar"], 1e-12);
@@ -1186,7 +1289,9 @@ fn one_sided_bayes_factors() {
         close(f(&t60, "bf10"), &r[format!("one.60.{alt}")], 1e-6);
         assert_eq!(t60.text("bf.sided"), Some(alt));
         let p = paragraph(&t60).unwrap();
-        assert!(p.contains("one-sided Bayes factor gave BF") && p.contains(bayes::names(side).0), "{p}");
+        // Evidence against the effect is reported the other way round (BF₀₊ rather than a BF₊₀ below 1).
+        let name = if f(&t60, "bf10") < 1.0 { bayes::names(side).1 } else { bayes::names(side).0 };
+        assert!(p.contains("one-sided Bayes factor gave BF") && p.contains(name), "{p}");
         let wide = one(serde_json::json!({ "test_variables": ["score"], "test_value": 60, "bayes": true, "alternative": alt, "prior_scale": 1.0 }));
         close(f(&wide, "bf10"), &r[format!("one.wide.{alt}")], 1e-6);
         let mean = f(&one(serde_json::json!({ "test_variables": ["score"], "test_value": 0 })), "mean");
@@ -1278,6 +1383,12 @@ fn survival_and_roc() {
     close(f(&cx, "lr.chi2"), &r["cox.lr"], 1e-8);
     close(f(&cx, "wald.chi2"), &r["cox.wald"], 1e-7);
     close(f(&cx, "score.chi2"), &r["cox.score"], 1e-8);
+    // The proportional-hazards test as R's cox.zph(fit, terms = FALSE): age 0.209202826364, sex 2.607671703537, global
+    // 2.770785375938.
+    close(f(&cx, "term.1.ph.chi2"), &serde_json::json!(0.209202826364), 1e-7);
+    close(f(&cx, "term.2.ph.chi2"), &serde_json::json!(2.607671703537), 1e-7);
+    close(f(&cx, "ph.chi2"), &serde_json::json!(2.770785375938), 1e-7);
+    assert!(cx.diagnostics.iter().any(|d| d.id == "ph" && d.state == prism_engine::result::DiagnosticState::NoConcernDetected), "{:?}", cx.diagnostics);
     let roc = survival::roc(&preview(), &serde_json::from_value(serde_json::json!({ "variables": ["score"], "state": "smoker", "positive": 2 })).unwrap()).unwrap();
     close(f(&roc, "var.1.auc"), &r["roc.auc2"], 1e-12);
     close(f(&roc, "var.1.lower"), &r["roc.lo2"], 1e-10);

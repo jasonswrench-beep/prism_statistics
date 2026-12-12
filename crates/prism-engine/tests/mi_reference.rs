@@ -91,3 +91,30 @@ fn pooled_results_match_mice_on_the_same_completed_datasets() {
     }
     assert!(!rewrite, "the reference files were written; now run make_mi_reference.R");
 }
+
+#[test]
+fn variables_in_large_units_impute_as_well_as_small_ones() {
+    // Pay in dollars beside ages and weights: the regressions behind each imputation must not fail on the scale.
+    let mut ds = data();
+    let bwt = ds.find("bwt").unwrap();
+    let pay: Vec<Option<f64>> = match &ds.columns[bwt] {
+        Column::Numeric(v) => v.iter().map(|x| x.map(|x| x * 1000.0)).collect(),
+        Column::Text(_) => panic!("bwt is numeric"),
+    };
+    ds.add_variable("pay", Column::Numeric(pay)).unwrap();
+    for method in ["pmm", "norm"] {
+        let spec: Spec = serde_json::from_value(serde_json::json!({ "analysis": "descriptives", "variables": ["age", "pay"], "auxiliary": ["lwt"], "method": method, "imputations": 5, "iterations": 5, "seed": 2027 })).unwrap();
+        let b = mi_pool::run(&ds, &spec).unwrap();
+        assert!(b.is_ok(), "{method}: {:?}", b.status);
+        // In thousands, the same draws give the same pooled mean, a thousandth the size.
+        let small: Spec = serde_json::from_value(serde_json::json!({ "analysis": "descriptives", "variables": ["age", "bwt"], "auxiliary": ["lwt"], "method": method, "imputations": 5, "iterations": 5, "seed": 2027 })).unwrap();
+        let s = mi_pool::run(&ds, &small).unwrap();
+        use prism_engine::result::Cell;
+        let mean = |b: &prism_engine::result::ResultBundle, k: &str| {
+            let row = b.tables[0].rows.iter().find(|r| matches!(&r[0], Cell::Text { text } if text == k)).expect("a row for the variable");
+            match row[1] { Cell::Number { value, .. } => value, _ => panic!("the estimate is a number") }
+        };
+        let (a, c) = (mean(&b, "pay"), mean(&s, "bwt"));
+        assert!((a / 1000.0 - c).abs() < 1e-6 * c.abs(), "{method}: {a} vs {c}");
+    }
+}

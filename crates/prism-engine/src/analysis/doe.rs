@@ -35,7 +35,9 @@ use crate::model::Dataset;
 use crate::result::{ResultBundle, Table};
 
 pub const DESIGN: &str = "doe.design";
-pub const METHOD_VERSION: u32 = 1;
+/// 2: factorial effects with residual degrees of freedom are judged by their t tests, Lenth's method being for
+/// saturated designs.
+pub const METHOD_VERSION: u32 = 2;
 
 /// FrF2's minimum-aberration designs: (factors, runs, generator columns).
 /// FrF2's Plackett-Burman generators (the first row; the others are its cyclic shifts).
@@ -484,8 +486,11 @@ fn letter(i: usize) -> String {
 }
 
 /// The word of a set of factors (bit mask) in letters.
+/// A word of the defining relation: single letters run together (ABC), longer names joined by "×" so they can be
+/// read apart (cache×jobs).
 fn word(mask: u32, names: &[String]) -> String {
-    (0..names.len()).filter(|&i| mask & (1 << i) != 0).map(|i| names[i].clone()).collect::<Vec<_>>().join("")
+    let sep = if names.iter().all(|n| n.chars().count() == 1) { "" } else { "×" };
+    (0..names.len()).filter(|&i| mask & (1 << i) != 0).map(|i| names[i].clone()).collect::<Vec<_>>().join(sep)
 }
 
 pub fn build(spec: &Spec) -> Result<Design> {
@@ -1214,7 +1219,7 @@ pub fn effects(ds: &Dataset, spec: &EffectsSpec) -> Result<ResultBundle> {
         foot.push(format!("Left out as aliased with earlier terms: {}.", dropped.join(", ")));
     }
     if df > 0.0 {
-        foot.push(format!("t tests on {} residual degrees of freedom.", apa::num(df, 0)));
+        foot.push(format!("t tests on {} residual degrees of freedom: with an error term, these are the tests to use. Lenth's method is for saturated designs, which have none{}.", apa::num(df, 0), if m < 7 { format!(", and is unreliable with only {m} effects") } else { String::new() }));
     }
     b.tables.push(Table { id: "effects".into(), title: "Effects".into(), columns: cols_t, rows: out, footnotes: foot });
     b.tables.push(Table {
@@ -1416,6 +1421,8 @@ pub fn response_surface(ds: &Dataset, spec: &RsmSpec) -> Result<ResultBundle> {
         let pv = f_sf(f, lof_df, pe_df);
         set(&mut b, "lof.ss", lof_ss);
         set(&mut b, "lof.f", f);
+        set(&mut b, "lof.df1", lof_df);
+        set(&mut b, "lof.df2", pe_df);
         set(&mut b, "lof.p", pv);
         set(&mut b, "pe.ss", pe_ss);
         anova.push(vec![text("  Lack of fit"), num(lof_df, 0), num(lof_ss, 4), num(lof_ss / lof_df, 4), num(f, 3), common::p(pv)]);
@@ -1658,6 +1665,8 @@ pub fn mixture(ds: &Dataset, spec: &MixSpec) -> Result<ResultBundle> {
         let lp = f_sf(lf, lof_df, pe_df);
         set(&mut b, "lof.ss", lof_ss);
         set(&mut b, "lof.f", lf);
+        set(&mut b, "lof.df1", lof_df);
+        set(&mut b, "lof.df2", pe_df);
         set(&mut b, "lof.p", lp);
         set(&mut b, "pe.ss", pe_ss);
         anova.push(vec![text("  Lack of fit"), num(lof_df, 0), num(lof_ss, 4), num(lof_ss / lof_df, 4), num(lf, 3), common::p(lp)]);

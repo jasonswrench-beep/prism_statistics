@@ -60,7 +60,7 @@ export function focusResult(items: OutputItem[]): void {
   focusNext = items[0]?.id ?? null;
 }
 
-export function OutputView({ items, onCopied, onChanged, onExport, onEdit, aiReady, hidden, onRecord }: { items: OutputItem[]; onCopied: (msg: string) => void; onChanged: () => void; onExport: (format: 'docx' | 'html' | 'pdf' | 'r') => void; onEdit?: (item: OutputItem) => void; aiReady: boolean; hidden?: Set<number>; onRecord?: () => void }) {
+export function OutputView({ items, onCopied, onChanged, onDataChanged, onExport, onEdit, aiReady, hidden, onRecord }: { items: OutputItem[]; onCopied: (msg: string) => void; onChanged: () => void; /** After a change to the data itself (new variables): loads the dataset again too. */ onDataChanged?: () => Promise<void>; onExport: (format: 'docx' | 'html' | 'pdf' | 'r') => void; onEdit?: (item: OutputItem) => void; aiReady: boolean; hidden?: Set<number>; onRecord?: () => void }) {
   const [current, setCurrent] = useState<number | null>(null);
   // Linked selection: cases brushed in a scatterplot, drawn in every chart that can show them.
   const [selection, setSelection] = useState<SelectionState | null>(null);
@@ -254,8 +254,9 @@ export function OutputView({ items, onCopied, onChanged, onExport, onEdit, aiRea
                     onClick={async () => {
                       try {
                         const r = await call<{ names: string[] }>('save_regression', { id: it.id });
+                        // New variables: the data grid and the dialogs' variable lists load the dataset again.
+                        await (onDataChanged ?? onChanged)();
                         onCopied(`Saved ${r.names.join(', ')} to the data.`);
-                        onChanged();
                       } catch (e) {
                         onCopied((e as Error).message);
                       }
@@ -276,13 +277,21 @@ export function OutputView({ items, onCopied, onChanged, onExport, onEdit, aiRea
                       <Icon name="copy" />
                       Duplicate
                     </button>
-                    <button type="button" className="btn ghost editsettings" onClick={() => setComparing(it)} aria-label={`Compare versions of ${b.title}`} title="Set this result beside another version of it, or beside a fresh run on the data as they are now">
-                      Compare…
-                    </button>
-                    <SensitivityButton item={it} onRan={onChanged} say={onCopied} />
-                    <button type="button" className="btn ghost editsettings" onClick={() => setFamilyFor(it)} title="Adjust this result's p values together with other results' (Holm and others)">
-                      Family…
-                    </button>
+                    {/* R's output is the code's own: no versions to compare, no checks to try remedies for, no p fields. */}
+                    {b.method_id !== 'external.r' && (
+                      <>
+                        <button type="button" className="btn ghost editsettings" onClick={() => setComparing(it)} aria-label={`Compare versions of ${b.title}`} title="Set this result beside another version of it, or beside a fresh run on the data as they are now">
+                          Compare…
+                        </button>
+                        {/* Remedies answer a flagged check; a family needs a p value. */}
+                        {b.diagnostics.some((d) => d.state === 'review_needed' || d.state === 'unsupported_condition') && <SensitivityButton item={it} onRan={onChanged} say={onCopied} />}
+                        {Object.entries(b.fields).some(([k, v]) => typeof v === 'number' && (k === 'p' || k.endsWith('.p'))) && (
+                          <button type="button" className="btn ghost editsettings" onClick={() => setFamilyFor(it)} title="Adjust this result's p values together with other results' (Holm and others)">
+                            Family…
+                          </button>
+                        )}
+                      </>
+                    )}
                   </>
                 )}
                 {it.stale && (
@@ -298,15 +307,15 @@ export function OutputView({ items, onCopied, onChanged, onExport, onEdit, aiRea
                   </span>
                 )}
               </div>
-              {it.stale && <div className="rmeta" style={{ color: 'var(--warn-ink)' }}>Running this analysis again now gives different numbers: the data changed after it was run (for example a new missing-value code), or a newer version of PrismStatistics computes it differently (the changelog says which). Run it again to update.{it.made_from ? ` It was made from ${it.made_from}; Check the numbers on the Record screen checks it against those data.` : ''}</div>}
+              {it.stale && <div className="rmeta" style={{ color: 'var(--warn-ink)' }}>Running this analysis again now gives different numbers: the data changed after it was run (for example a new missing-value code), or a newer version of PrismStatistics computes it differently (the changelog says which). Run it again to update.{it.made_from ? ` It was made from ${it.made_from}; the Record screen’s Check the numbers checks it against those data.` : ''}</div>}
               {(it.notes ?? []).map((n) => (
                 <div key={n} className="rmeta guidenote">
                   <Italic text={n} />
                 </div>
               ))}
               <div className="rmeta">
-                {b.method_id === 'power' ? 'Planning: no data used.' : b.method_id === 'teaching.simulation' ? 'Simulation: no data used.' : `${b.cases.analyzed} of ${b.cases.total} cases analyzed`}
-                {excluded > 0 && <> · excluded: {b.cases.excluded.map((e) => `${e.reason} (${e.count})`).join(', ')}</>}
+                {b.method_id === 'power' ? 'Planning: no data used.' : b.method_id === 'teaching.simulation' ? 'Simulation: no data used.' : b.method_id === 'doe.design' ? 'A design to run: no data used yet.' : b.method_id === 'external.r' ? `R had a copy of all ${b.cases.total} cases; how many it used is up to the code (print nrow() of what it analyzed to show it).` : `${b.cases.analyzed} of ${b.cases.total} cases analyzed${b.cases.by_variable ? ', each variable on its own valid values (its N is in the table)' : ''}`}
+                {excluded > 0 && b.cases.excluded.length > 0 && <> · excluded: {b.cases.excluded.map((e) => `${e.reason} (${e.count})`).join(', ')}</>}
               </div>
               <div className="tabpanel">
                 {b.status.state === 'failed' && (
@@ -432,7 +441,7 @@ export function OutputView({ items, onCopied, onChanged, onExport, onEdit, aiRea
         })}
       </div>
       {comparing && <CompareDialog item={comparing} items={items} onClose={() => setComparing(null)} />}
-      {selection && selection.count > 0 && <SelectionBar sel={selection} onClear={clearSelection} onSaved={(m) => (onCopied(m), onChanged())} />}
+      {selection && selection.count > 0 && <SelectionBar sel={selection} onClear={clearSelection} onSaved={async (m) => (await (onDataChanged ?? onChanged)(), onCopied(m))} />}
       {rCode && (
         <Modal
           title="Run this R code again?"

@@ -93,3 +93,28 @@ fn input_errors_are_plain() {
     let b = gee::run(&ohio, &serde_json::from_value(serde_json::json!({ "dependent": "age", "covariates": ["smoke"], "cluster": "id", "family": "binomial" })).unwrap()).unwrap();
     assert!(matches!(b.status, Status::Failed { .. }));
 }
+
+#[test]
+fn an_unstructured_correlation_beyond_one_fails_the_model() {
+    // Ten clusters whose first two occasions are large and alike and whose last two are near zero: the moment estimate
+    // of the first two occasions' correlation is about 2.
+    let mut d = Dataset::new("u");
+    let (mut id, mut t, mut y) = (Vec::new(), Vec::new(), Vec::new());
+    for c in 0..10 {
+        let s = if c % 2 == 0 { 1.0 } else { -1.0 };
+        for (k, v) in [5.0 * s, 5.0 * s, 0.1 * s, -0.1 * s].into_iter().enumerate() {
+            id.push(Some(c as f64 + 1.0));
+            t.push(Some(k as f64 + 1.0));
+            y.push(Some(v + 0.01 * (c * 4 + k) as f64));
+        }
+    }
+    for (n, v) in [("id", id), ("t", t), ("y", y)] {
+        d.add_variable(n, prism_engine::Column::Numeric(v)).unwrap();
+    }
+    let b = gee::run(&d, &serde_json::from_value(serde_json::json!({ "dependent": "y", "covariates": ["t"], "cluster": "id", "wave": "t", "family": "gaussian", "corstr": "unstructured" })).unwrap()).unwrap();
+    match &b.status {
+        Status::Failed { reason } => assert!(reason.contains("not a valid correlation matrix") || reason.contains("working correlation singular"), "{reason}"),
+        s => panic!("{s:?}"),
+    }
+    assert!(b.number("alpha.1").is_none());
+}

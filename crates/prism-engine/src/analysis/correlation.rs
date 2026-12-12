@@ -13,7 +13,7 @@ use crate::model::Dataset;
 use crate::result::{Cell, ResultBundle, Table};
 
 pub const METHOD_ID: &str = "corr.bivariate";
-pub const METHOD_VERSION: u32 = 3;
+pub const METHOD_VERSION: u32 = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -251,7 +251,7 @@ fn run_one(
                 let kappa = spec.prior_scale.unwrap_or(1.0 / 3.0);
                 let bf = super::bayes::correlation_log_bf_sided(cc.n as f64, cc.r, kappa, spec.alternative).exp();
                 set(&mut b, format!("{key}.bf10"), bf);
-                bf_rows.push(vec![text(format!("{} & {}", labels[i], labels[j])), num(cc.r, 3), num(bf, 3), num(1.0 / bf, 3), text(super::bayes::describe(bf))]);
+                bf_rows.push(vec![text(format!("{} & {}", labels[i], labels[j])), num(cc.r, 3), super::bayes::bf_cell(bf), super::bayes::bf_cell(1.0 / bf), text(super::bayes::describe(bf))]);
             }
             set(&mut b, format!("{key}.n"), x.len() as f64);
             match &c {

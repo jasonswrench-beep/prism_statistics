@@ -117,11 +117,35 @@ export function App() {
     setDialog(null);
     say('Pasted into the script (Script, on the left). Nothing was run.');
   };
+  // The result a dialog was opened from with Settings…: running the dialog replaces it (Duplicate keeps a copy first).
+  const reopenedFrom = useRef<number | null>(null);
+  useEffect(() => {
+    if (!dialog) reopenedFrom.current = null;
+  }, [dialog]);
   const reopen = (it: OutputItem) => {
     const id = dialogFor(it.command, it.args ?? {});
     if (!(id === 'ttest' || id === 'frequencies' || id === 'descriptives' || id === 'power' || ANALYSES[id])) return;
     setInitialArgs(it.args ?? {});
     setDialog(id);
+    reopenedFrom.current = it.id;
+  };
+  /** A dialog's Run finished: its results join the output, or take the place of the result it was reopened from. */
+  const finished = async (items: OutputItem[]) => {
+    const old = reopenedFrom.current;
+    reopenedFrom.current = null;
+    if (old !== null && items.length) {
+      try {
+        setOutput(await call<OutputItem[]>('replace_results', { old, new: items.map((i) => i.id) }));
+      } catch {
+        setOutput((o) => [...o, ...items]);
+      }
+    } else {
+      setOutput((o) => [...o, ...items]);
+    }
+    focusResult(items);
+    setDialog(null);
+    setScreen('output');
+    refresh();
   };
   const [sheetChoice, setSheetChoice] = useState<{ fileName: string; sheets: string[]; pick: (sheet: string) => void } | null>(null);
   const [sheetLinkOpen, setSheetLinkOpen] = useState(false);
@@ -681,7 +705,7 @@ export function App() {
         { label: 'Descriptive Statistics', submenu: [{ id: 'frequencies', label: 'Frequencies…', onSelect: () => setDialog('frequencies'), disabled: needData || notAllowed('frequencies') }, { id: 'descriptives', label: 'Descriptives…', onSelect: () => setDialog('descriptives'), disabled: needData || notAllowed('descriptives') }, open('explore', 'Explore…'), open('bootstrap', 'Bootstrap…'), open('crosstabs', 'Crosstabs…'), open('custom_tables', 'Custom Tables…')] },
         {
           label: 'Compare Means',
-          submenu: [open('ttest_one_sample', 'One-Sample T Test…'), { id: 'ttest', label: 'Independent-Samples T Test…', onSelect: () => setDialog('ttest'), disabled: needData || notAllowed('ttest') }, open('ttest_paired', 'Paired-Samples T Test…'), open('anova_oneway', 'One-Way ANOVA…'), open('yuen', 'Yuen’s Test (Trimmed Means)…'), open('yuen_paired', 'Paired Yuen Test…'), open('trimmed_anova', 'Robust ANOVA (Trimmed Means)…'), open('anova_factorial', 'Factorial ANOVA (Type III)…'), open('rm_anova', 'Repeated-Measures ANOVA…'), open('manova', 'MANOVA…')],
+          submenu: [open('ttest_one_sample', 'One-Sample T Test…'), { id: 'ttest', label: 'Independent-Samples T Test…', onSelect: () => setDialog('ttest'), disabled: needData || notAllowed('ttest') }, open('ttest_paired', 'Paired-Samples T Test…'), open('anova_oneway', 'One-Way ANOVA…'), open('yuen', 'Yuen’s Test (Trimmed Means)…'), open('yuen_paired', 'Paired Yuen Test (Trimmed Means)…'), open('trimmed_anova', 'Robust ANOVA (Trimmed Means)…'), open('anova_factorial', 'Factorial ANOVA…'), open('rm_anova', 'Repeated-Measures ANOVA…'), open('manova', 'MANOVA…')],
         },
         { label: 'Correlate', submenu: [open('correlation', 'Bivariate…'), open('partial_correlation', 'Partial…'), open('canonical', 'Canonical…')] },
         { label: 'Regression', submenu: [open('regression', 'Linear…'), open('curve', 'Curve Estimation…'), open('mediation', 'Mediation…'), open('moderation', 'Moderation…'), open('logistic', 'Binary Logistic…'), open('firth_logistic', 'Firth Logistic (penalized)…'), open('ordinal_regression', 'Ordinal Logistic…'), open('multinomial_regression', 'Multinomial Logistic…'), open('count_regression', 'Poisson and Negative Binomial…'), open('glm', 'Generalized Linear Model…'), open('panel', 'Panel Data…'), open('pgmm', 'Dynamic Panel (GMM)…'), open('penalized', 'Penalized (Lasso, Ridge, Elastic Net)…')] },
@@ -923,7 +947,7 @@ export function App() {
               ))}
             {screen === 'report' && <ReportView results={output} onExport={(f) => exportOutput(f, true)} />}
             {screen === 'script' && <ScriptView text={script} setText={setScript} onRan={(r) => (setOutput(r), refresh())} say={say} />}
-            {screen === 'output' && <OutputView items={output} onCopied={say} onChanged={refresh} onExport={exportOutput} onEdit={reopen} aiReady={!!ai?.enabled && !!ai?.installed} hidden={hiddenParagraphs(record, output)} onRecord={() => setScreen('record')} />}
+            {screen === 'output' && <OutputView items={output} onCopied={say} onChanged={refresh} onDataChanged={async () => (setDataset(await call<DatasetInfo>('dataset')), await refresh())} onExport={exportOutput} onEdit={reopen} aiReady={!!ai?.enabled && !!ai?.installed} hidden={hiddenParagraphs(record, output)} onRecord={() => setScreen('record')} />}
             {screen === 'record' && (project?.has_data ? <RecordView results={output} review={project?.review ?? null} record={record} onChanged={refresh} onExport={(f) => exportOutput(f, false, true)} /> : <p className="muted" style={{ padding: 24 }}>Open data or a project to keep a record of your work.</p>)}
           </div>
         </main>
@@ -1005,13 +1029,7 @@ export function App() {
           initial={(initialArgs as Partial<TTestSpec>) ?? undefined}
           onPaste={paste}
           onClose={() => setDialog(null)}
-          onDone={(items) => {
-            setOutput((o) => [...o, ...items]);
-            focusResult(items);
-            setDialog(null);
-            setScreen('output');
-            refresh();
-          }}
+          onDone={finished}
         />
       )}
       {(dialog === 'frequencies' || dialog === 'descriptives') && dataset && (
@@ -1021,13 +1039,7 @@ export function App() {
           initial={(initialArgs as { variables?: string[]; statistics?: string[] }) ?? undefined}
           onPaste={paste}
           onClose={() => setDialog(null)}
-          onDone={(items) => {
-            setOutput((o) => [...o, ...items]);
-            focusResult(items);
-            setDialog(null);
-            setScreen('output');
-            refresh();
-          }}
+          onDone={finished}
         />
       )}
       {dialog === 'cfa' && dataset && (
@@ -1039,13 +1051,7 @@ export function App() {
             setInitialArgs(args);
             setDialog('sem');
           }}
-          onDone={(items) => {
-            setOutput((o) => [...o, ...items]);
-            focusResult(items);
-            setDialog(null);
-            setScreen('output');
-            refresh();
-          }}
+          onDone={finished}
         />
       )}
       {(dialog === 'sem' || dialog === 'pls') && dataset && (
@@ -1058,13 +1064,7 @@ export function App() {
           initialArgs={initialArgs}
           onPaste={paste}
           onClose={() => setDialog(null)}
-          onDone={(items) => {
-            setOutput((o) => [...o, ...items]);
-            focusResult(items);
-            setDialog(null);
-            setScreen('output');
-            refresh();
-          }}
+          onDone={finished}
         />
       )}
       {dialog && ANALYSES[dialog] && dialog !== 'sem' && dialog !== 'pls' && dataset && (
@@ -1075,13 +1075,7 @@ export function App() {
           initial={initialArgs ? restore(ANALYSES[dialog], initialArgs) : undefined}
           onPaste={paste}
           onClose={() => setDialog(null)}
-          onDone={(items) => {
-            setOutput((o) => [...o, ...items]);
-            focusResult(items);
-            setDialog(null);
-            setScreen('output');
-            refresh();
-          }}
+          onDone={finished}
         />
       )}
       {sheetChoice && (
@@ -1119,13 +1113,7 @@ export function App() {
           initial={initialArgs ?? undefined}
           onPaste={paste}
           onClose={() => setDialog(null)}
-          onDone={(items) => {
-            setOutput((o) => [...o, ...items]);
-            focusResult(items);
-            setDialog(null);
-            setScreen('output');
-            refresh();
-          }}
+          onDone={finished}
         />
       )}
       {sheetLinkOpen && <SharedSheetDialog onOpen={loadSharedSheet} onClose={() => setSheetLinkOpen(false)} />}
@@ -1151,22 +1139,6 @@ export function App() {
       )}
       {checking && <ExportCheckDialog checks={checking.checks} format={checking.format} onClose={() => setChecking(null)} onExport={(incomplete) => (setChecking(null), exportOutput(checking.format, checking.report, false, incomplete))} />}
       {importing && <ImportPreviewDialog source={importing} onOpen={openPreviewed} onClose={() => setImporting(null)} />}
-      {pathPrompt && (
-        <PathDialog
-          title={pathPrompt.mode === 'open' ? 'Open project' : 'Save project'}
-          action={pathPrompt.mode === 'open' ? 'Open' : 'Save'}
-          initial={project?.path ?? ''}
-          onClose={() => (pathPrompt.resolve(null), setPathPrompt(null))}
-          onSubmit={(p) => (pathPrompt.resolve(p), setPathPrompt(null))}
-        />
-      )}
-      {unsaved && (
-        <UnsavedDialog
-          onClose={() => (unsaved.resolve(false), setUnsaved(null))}
-          onDiscard={() => (unsaved.resolve(true), setUnsaved(null))}
-          onSave={() => ((unsaved.resolve as (v: boolean | 'save') => void)('save'), setUnsaved(null))}
-        />
-      )}
       {dialog === 'updates' && <UpdatesDialog onClose={() => setDialog(null)} />}
       {dialog === 'advisories' && <AdvisoriesDialog onClose={() => setDialog(null)} onChanged={refresh} />}
       {dialog === 'support' && <SupportDialog onClose={() => setDialog(null)} say={say} />}
@@ -1174,38 +1146,20 @@ export function App() {
         <SimulationDialog
           onPaste={paste}
           onClose={() => setDialog(null)}
-          onDone={(items) => {
-            setOutput((o) => [...o, ...items]);
-            focusResult(items);
-            setDialog(null);
-            setScreen('output');
-            refresh();
-          }}
+          onDone={finished}
         />
       )}
       {dialog === 'extensions' && (
         <ExtensionsDialog
           dataset={dataset}
           onClose={() => setDialog(null)}
-          onDone={(items) => {
-            setOutput((o) => [...o, ...items]);
-            focusResult(items);
-            setDialog(null);
-            setScreen('output');
-            refresh();
-          }}
+          onDone={finished}
         />
       )}
       {dialog === 'rcode' && (
         <RCodeDialog
           onClose={() => setDialog(null)}
-          onDone={(items) => {
-            setOutput((o) => [...o, ...items]);
-            focusResult(items);
-            setDialog(null);
-            setScreen('output');
-            refresh();
-          }}
+          onDone={finished}
         />
       )}
       {dialog === 'disclosure' && <DisclosureDialog onClose={() => setDialog(null)} onChanged={refresh} />}
@@ -1268,6 +1222,24 @@ export function App() {
       {/* The key has its own prefix: a help page's id is often the same as its dialog's, and two siblings with one key
           leave React with a stray copy of the dialog. */}
       {help !== undefined && <HelpDialog key={`help:${help ?? ''}`} start={help} onClose={() => setHelp(undefined)} onExample={openExample} />}
+      {/* These two questions are asked while another dialog (Impute, Practice, Create Design…) is still open, so they come
+          last: overlays stack in document order, and one drawn earlier would sit behind the dialog that asked. */}
+      {pathPrompt && (
+        <PathDialog
+          title={pathPrompt.mode === 'open' ? 'Open project' : 'Save project'}
+          action={pathPrompt.mode === 'open' ? 'Open' : 'Save'}
+          initial={project?.path ?? ''}
+          onClose={() => (pathPrompt.resolve(null), setPathPrompt(null))}
+          onSubmit={(p) => (pathPrompt.resolve(p), setPathPrompt(null))}
+        />
+      )}
+      {unsaved && (
+        <UnsavedDialog
+          onClose={() => (unsaved.resolve(false), setUnsaved(null))}
+          onDiscard={() => (unsaved.resolve(true), setUnsaved(null))}
+          onSave={() => ((unsaved.resolve as (v: boolean | 'save') => void)('save'), setUnsaved(null))}
+        />
+      )}
     </div>
     </HelpContext.Provider>
   );

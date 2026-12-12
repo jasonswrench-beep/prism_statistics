@@ -301,7 +301,8 @@ export function DateDialog({ dataset, onClose, onDone, onPaste }: { dataset: Dat
           <input id="dateTarget" className="textinput" value={target} onChange={(e) => setTarget(e.target.value)} placeholder="age" />
         </>
       )}
-      <p className="fieldhint">Text must have a four-digit year. A cell that isn’t a real date, such as 31 February, is left missing and counted in the message afterwards.</p>
+      {/* How dates are read matters only for dates written as text (or numbers); a date variable says itself. */}
+      {!isDate && isText && <p className="fieldhint">Text must have a four-digit year. A cell that isn’t a real date, such as 31 February, is left missing and counted in the message afterwards.</p>}
       {kindProblem && <div className="fieldhint err">{kindProblem}</div>}
       {error && <div className="errbox" role="alert">{error}</div>}
     </Modal>

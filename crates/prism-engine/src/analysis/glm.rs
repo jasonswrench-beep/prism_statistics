@@ -24,7 +24,8 @@ use crate::model::Dataset;
 use crate::result::{Cell, ResultBundle, Table};
 
 pub const METHOD_ID: &str = "reg.glm";
-pub const METHOD_VERSION: u32 = 1;
+/// 2: an inverse Gaussian fit that fails from the usual starting means starts again from a gamma fit.
+pub const METHOD_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -251,15 +252,34 @@ pub(crate) struct Fit {
 }
 
 /// IRLS for a family and link. `cols` are the predictors (the intercept is added); `offset` enters η as it is.
+///
+/// The inverse Gaussian's first step from R's starting means often leaves its range (its variance grows as μ³), with no
+/// earlier step to halve back to. Then, as R's glm can be started, it starts from a gamma fit with the same link.
 pub(crate) fn fit(y: &[f64], cols: &[Vec<f64>], offset: &[f64], family: Family, link: Link) -> Option<Fit> {
+    fit_from(y, cols, offset, family, link, None).or_else(|| {
+        if family != Family::InverseGaussian {
+            return None;
+        }
+        let g = fit_from(y, cols, offset, Family::Gamma, link, None)?;
+        fit_from(y, cols, offset, family, link, Some(g.beta))
+    })
+}
+
+fn fit_from(y: &[f64], cols: &[Vec<f64>], offset: &[f64], family: Family, link: Link, start: Option<Vec<f64>>) -> Option<Fit> {
     let n = y.len();
     let p = cols.len() + 1;
     let row = |i: usize| -> Vec<f64> { std::iter::once(1.0).chain(cols.iter().map(|c| c[i])).collect() };
     let x: Vec<Vec<f64>> = (0..n).map(row).collect();
-    let mut eta: Vec<f64> = y.iter().map(|&v| link.eta(family.start(v))).collect();
+    let mut eta: Vec<f64> = match &start {
+        Some(b) => (0..n).map(|i| x[i].iter().zip(b).map(|(a, c)| a * c).sum::<f64>() + offset[i]).collect(),
+        None => y.iter().map(|&v| link.eta(family.start(v))).collect(),
+    };
     let mut mu: Vec<f64> = eta.iter().map(|&e| link.mu(e)).collect();
+    if !mu.iter().all(|&v| family.valid_mu(v)) {
+        return None;
+    }
     let mut dev: f64 = y.iter().zip(&mu).map(|(a, m)| family.dev(*a, *m)).sum();
-    let mut beta: Option<Vec<f64>> = None;
+    let mut beta: Option<Vec<f64>> = start;
     let mut last_inv = None;
     for it in 1..=100 {
         // Working response and weights.

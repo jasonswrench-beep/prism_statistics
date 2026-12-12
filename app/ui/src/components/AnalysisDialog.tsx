@@ -3,7 +3,7 @@
 // options with their defaults. Double-click (or Enter twice) moves a variable into the first box that takes it.
 
 import { HelpButton } from './HelpDialog';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { call } from '../bridge';
 import { fromRoles, optionDefault, optionShown, problem, visibleRoles, type AnalysisDef, type Collected, type OptionValue, type RoleDef } from '../analyses';
 import type { DatasetInfo, GroupCode, OutputItem, VariableInfo } from '../types';
@@ -31,22 +31,27 @@ export function AnalysisDialog({ def, dataset, initial, onClose, onDone, onPaste
   const [error, setError] = useState<string | null>(null);
   const [running, setRunning] = useState(false);
 
-  const used = new Set([...Object.values(roles).flat()]);
   const accepts = (r: RoleDef, v: VariableInfo) => r.accepts === 'any' || v.type === 'numeric';
   const shown = visibleRoles(def, options);
+  // A variable in a box an option has hidden (another chart type, say) is free again: it is not sent, and it may be
+  // moved into a box that shows.
+  const used = new Set(shown.flatMap((r) => roles[r.key] ?? []));
   const source = dataset.variables.filter((v) => !used.has(v.name) && shown.some((r) => accepts(r, v)));
 
   // Group codes for two-group pickers and reference categories, fetched whenever a variable lands in such a role.
   const needCodes = def.roles.filter((r) => r.twoGroups || r.reference || r.event).flatMap((r) => roles[r.key] ?? []);
-  const needKey = needCodes.join('\u0001');
+  // A code's n counts only the cases with values in the dialog's other variables too (and kept by Select Cases), so it
+  // is the n the analysis uses; the counts are fetched again when those variables change.
+  const others = [...used].sort();
+  const needKey = needCodes.join('\u0001') + '\u0002' + others.join('\u0001');
   useEffect(() => {
     for (const name of needCodes) {
-      if (codes[name] || codeErrors[name]) continue;
+      if (codeErrors[name]) continue;
       if (byName.get(name)?.type !== 'numeric') {
         setCodes((c) => ({ ...c, [name]: [] }));
         continue;
       }
-      call<GroupCode[]>('group_codes', { name })
+      call<GroupCode[]>('group_codes', { name, with: others.filter((o) => o !== name) })
         .then((c) => setCodes((all) => ({ ...all, [name]: c })))
         .catch((e: Error) => setCodeErrors((all) => ({ ...all, [name]: e.message })));
     }
@@ -75,7 +80,8 @@ export function AnalysisDialog({ def, dataset, initial, onClose, onDone, onPaste
     }
     const now = roles[r.key] ?? [];
     if (r.kind === 'one' && now.length) return false;
-    setRoles({ ...roles, [r.key]: [...now, v.name] });
+    const hidden = Object.fromEntries(def.roles.filter((h) => !shown.includes(h)).map((h) => [h.key, (roles[h.key] ?? []).filter((n) => n !== v.name)]));
+    setRoles({ ...roles, ...hidden, [r.key]: [...now, v.name] });
     setSelected(null);
     return true;
   };
@@ -88,6 +94,10 @@ export function AnalysisDialog({ def, dataset, initial, onClose, onDone, onPaste
   // Hidden roles send nothing.
   const collected: Collected = { roles: Object.fromEntries(def.roles.map((r) => [r.key, shown.includes(r) ? (roles[r.key] ?? []) : []])), pairs, groups, references, options };
   const firstProblem = problem(def, collected) ?? (def.roles.some((r) => r.kind === 'pairs' && pending[r.key]) ? 'Choose the second variable of the pair.' : null);
+  // What is still needed reads as a plain hint until the dialog has been used, not as an error on opening.
+  const opened = useRef<Collected | null>(null);
+  if (opened.current === null) opened.current = collected;
+  const fresh = JSON.stringify(collected) === JSON.stringify(opened.current);
   const codeError = needCodes.map((n) => codeErrors[n]).find(Boolean);
 
   // Before a costly job, the memory it may need beside what is free (PERF-02); a warning waits for Run anyway.
@@ -291,7 +301,7 @@ export function AnalysisDialog({ def, dataset, initial, onClose, onDone, onPaste
             </div>
           )}
           {firstProblem && !codeError && (
-            <div className="inline-err" aria-live="polite">
+            <div className={fresh ? 'inline-err hint' : 'inline-err'} aria-live="polite">
               <Icon name="info" />
               {firstProblem}
             </div>

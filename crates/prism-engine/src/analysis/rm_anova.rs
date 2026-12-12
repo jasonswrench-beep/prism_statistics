@@ -20,7 +20,8 @@ use crate::model::Dataset;
 use crate::result::{Cell, Diagnostic, DiagnosticState, ResultBundle, Table};
 
 pub const METHOD_ID: &str = "anova.repeated";
-pub const METHOD_VERSION: u32 = 1;
+/// 2: paired comparisons with a between-subjects factor, within each of its groups.
+pub const METHOD_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -53,7 +54,7 @@ pub struct Spec {
     pub between: Option<String>,
     #[serde(default)]
     pub correction: Correction,
-    /// Paired comparisons of the measures (without a between factor).
+    /// Paired comparisons of the measures (with a between factor, within each of its groups).
     #[serde(default)]
     pub post_hoc: PostHoc,
     #[serde(default)]
@@ -315,6 +316,10 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
                 set(&mut b, format!("{key}.{suffix}.df2"), d2);
                 set(&mut b, format!("{key}.{suffix}.p"), pv);
             }
+            // With two measures sphericity holds by definition (ε = 1), so the corrected rows would only repeat it.
+            if k == 2 && vi > 0 {
+                continue;
+            }
             rows_t.push(vec![
                 if vi == 0 { text(&e.label) } else { Cell::Empty },
                 text(*vname),
@@ -340,23 +345,28 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         title: "Tests of effects".into(),
         columns: vec!["Source".into(), "Correction".into(), "Sum of squares".into(), "df".into(), "Mean square".into(), "F".into(), "p".into(), "Partial η²".into(), "Generalized η²".into()],
         rows: rows_t,
-        footnotes: vec!["A correction multiplies both degrees of freedom of a within-subjects test by its epsilon; the F value is unchanged.".into()],
+        footnotes: vec![if k == 2 { "With two measures, sphericity holds by definition, so no correction is needed.".into() } else { "A correction multiplies both degrees of freedom of a within-subjects test by its epsilon; the F value is unchanged.".into() }],
     });
 
-    // Paired comparisons of the measures.
-    if spec.post_hoc != PostHoc::None && !mixed {
+    // Paired comparisons of the measures; with a between-subjects factor, within each of its groups (simple effects),
+    // the p values adjusted across every comparison in the table.
+    if spec.post_hoc != PostHoc::None {
         let mut raw = Vec::new();
         let mut pairs = Vec::new();
-        for a in 0..k {
-            for c in (a + 1)..k {
-                let xa: Vec<f64> = y.iter().map(|r| r[a]).collect();
-                let xc: Vec<f64> = y.iter().map(|r| r[c]).collect();
-                if let Some(t) = prismqda_stats::ttest::paired(&xa, &xc, spec.level) {
-                    raw.push(t.p);
-                    pairs.push((a, c, Some(t)));
-                } else {
-                    raw.push(f64::NAN);
-                    pairs.push((a, c, None));
+        let groups: Vec<Option<usize>> = if mixed { (0..g).map(Some).collect() } else { vec![None] };
+        for gi in &groups {
+            let rows_g: Vec<&Vec<f64>> = y.iter().zip(&group).filter(|(_, gg)| gi.is_none_or(|x| **gg == x)).map(|(r, _)| r).collect();
+            for a in 0..k {
+                for c in (a + 1)..k {
+                    let xa: Vec<f64> = rows_g.iter().map(|r| r[a]).collect();
+                    let xc: Vec<f64> = rows_g.iter().map(|r| r[c]).collect();
+                    if let Some(t) = prismqda_stats::ttest::paired(&xa, &xc, spec.level) {
+                        raw.push(t.p);
+                        pairs.push((*gi, a, c, Some(t)));
+                    } else {
+                        raw.push(f64::NAN);
+                        pairs.push((*gi, a, c, None));
+                    }
                 }
             }
         }
@@ -365,22 +375,33 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         let name = if spec.post_hoc == PostHoc::Holm { "Holm" } else { "Bonferroni" };
         set_text(&mut b, "post_hoc", name);
         let mut rows_p = Vec::new();
-        for (i, ((a, c, t), pa)) in pairs.iter().zip(&adj).enumerate() {
+        for (i, ((gi, a, c, t), pa)) in pairs.iter().zip(&adj).enumerate() {
             let key = format!("pair.{}", i + 1);
             set_text(&mut b, format!("{key}.a"), labels[*a].clone());
             set_text(&mut b, format!("{key}.b"), labels[*c].clone());
+            if let Some(gi) = gi {
+                set_text(&mut b, format!("{key}.group"), group_labels[*gi].clone());
+            }
             if let Some(t) = t {
                 set(&mut b, format!("{key}.diff"), t.estimate);
                 set(&mut b, format!("{key}.p"), *pa);
-                rows_p.push(vec![text(&labels[*a]), text(&labels[*c]), num(t.estimate, 3), num(t.se, 3), num(t.t, 3), num(t.df, 0), p_cell(t.p), p_cell(*pa)]);
+                let mut row = gi.map(|gi| vec![text(&group_labels[gi])]).unwrap_or_default();
+                row.extend([text(&labels[*a]), text(&labels[*c]), num(t.estimate, 3), num(t.se, 3), num(t.t, 3), num(t.df, 0), p_cell(t.p), p_cell(*pa)]);
+                rows_p.push(row);
             }
         }
+        let mut columns: Vec<String> = if mixed { vec![between_label.clone().unwrap_or_default()] } else { Vec::new() };
+        columns.extend(["Measure (I)".into(), "Measure (J)".into(), "Mean difference (I − J)".into(), "SE".into(), "t".into(), "df".into(), "p".into(), format!("p ({name})")]);
         b.tables.push(Table {
             id: "post_hoc".into(),
-            title: format!("Paired comparisons ({name})"),
-            columns: vec!["Measure (I)".into(), "Measure (J)".into(), "Mean difference (I − J)".into(), "SE".into(), "t".into(), "df".into(), "p".into(), format!("p ({name})")],
+            title: if mixed { format!("Paired comparisons within each group ({name})") } else { format!("Paired comparisons ({name})") },
+            columns,
             rows: rows_p,
-            footnotes: vec![format!("Paired t tests; p values adjusted by {name}'s method for the {} comparisons.", pairs.len())],
+            footnotes: vec![if mixed {
+                format!("Paired t tests of the measures within each category of {}, on that group's cases; p values adjusted by {name}'s method for all {} comparisons.", between_label.clone().unwrap_or_default(), pairs.len())
+            } else {
+                format!("Paired t tests; p values adjusted by {name}'s method for the {} comparisons.", pairs.len())
+            }],
         });
     }
 

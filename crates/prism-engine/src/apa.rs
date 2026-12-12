@@ -6,18 +6,98 @@
 use crate::dates::DateKind;
 use crate::result::ResultBundle;
 
+/// `x` with `decimals` decimals, rounded half away from zero on its shortest decimal form: 62.415 and 70.765 both
+/// round up (62.42, 70.77), as they would by hand, although the nearest binary values lie just below and just above the
+/// half. Formatting the binary value directly (`{:.2}`) rounds the first down and the second up.
+pub fn fixed(x: f64, decimals: usize) -> String {
+    if !x.is_finite() {
+        return format!("{x}");
+    }
+    // The shortest digits that read back as x, and where the decimal point falls among them.
+    let e = format!("{:e}", x.abs());
+    let (mant, exp) = e.split_once('e').expect("exponent form");
+    let mut digits: Vec<u8> = mant.bytes().filter(u8::is_ascii_digit).map(|b| b - b'0').collect();
+    let mut point: i64 = exp.parse::<i64>().expect("an exponent") + 1;
+    while point < 1 {
+        digits.insert(0, 0);
+        point += 1;
+    }
+    let keep = (point as usize) + decimals;
+    if digits.len() > keep {
+        let up = digits[keep] >= 5;
+        digits.truncate(keep);
+        if up {
+            let mut i = keep;
+            loop {
+                if i == 0 {
+                    digits.insert(0, 1);
+                    point += 1;
+                    break;
+                }
+                i -= 1;
+                if digits[i] == 9 {
+                    digits[i] = 0;
+                } else {
+                    digits[i] += 1;
+                    break;
+                }
+            }
+        }
+    }
+    digits.resize((point as usize) + decimals, 0);
+    let int: String = digits[..point as usize].iter().map(|d| char::from(b'0' + d)).collect::<String>();
+    let int = int.trim_start_matches('0');
+    let int = if int.is_empty() { "0" } else { int };
+    let frac: String = digits[point as usize..].iter().map(|d| char::from(b'0' + d)).collect();
+    let body = if decimals == 0 { int.to_string() } else { format!("{int}.{frac}") };
+    if x < 0.0 && body.bytes().any(|b| (b'1'..=b'9').contains(&b)) { format!("-{body}") } else { body }
+}
+
 /// A number with a fixed number of decimals, with a true minus sign.
 pub fn num(x: f64, decimals: usize) -> String {
     if x.is_infinite() {
-        return if x > 0.0 { "∞".into() } else { "−∞".into() };
+        return if x > 0.0 { "+∞".into() } else { "−∞".into() };
     }
-    let s = format!("{:.*}", decimals, x);
+    let s = fixed(x, decimals);
     // "-0.00" is not a number anyone should read.
     let s = if s.trim_start_matches('-').chars().all(|c| c == '0' || c == '.') { s.trim_start_matches('-').to_string() } else { s };
     s.replace('-', "\u{2212}")
 }
 
 /// A value as a person would type it (60, 2.5), with a true minus sign.
+/// A whole number with thousands separators: 3,628,800.
+pub fn thousands(n: usize) -> String {
+    let s = n.to_string();
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// A number in powers of ten from its base-10 logarithm, as people write it: 7.91 × 10⁶¹, 3.20 × 10⁻⁵.
+pub fn sci_log10(l10: f64) -> String {
+    let mut e = l10.floor();
+    let mut m = 10f64.powf(l10 - e);
+    if (m * 100.0).round() >= 1000.0 {
+        m /= 10.0;
+        e += 1.0;
+    }
+    let sup: String = format!("{}", e as i64).chars().map(|c| match c {
+        '-' => '⁻', '0' => '⁰', '1' => '¹', '2' => '²', '3' => '³', '4' => '⁴', '5' => '⁵', '6' => '⁶', '7' => '⁷', '8' => '⁸', _ => '⁹',
+    }).collect();
+    format!("{:.2} × 10{sup}", m)
+}
+
+/// A name in running text: lower case, except the people's names it holds (Hedges' g, Pearson r, Fisher's z).
+pub fn lower_name(s: &str) -> String {
+    const PROPER: [&str; 7] = ["Hedges", "Cohen", "Fisher", "Glass", "Pearson", "Spearman", "Kendall"];
+    s.split(' ').map(|w| if PROPER.iter().any(|p| w.starts_with(p)) { w.to_string() } else { w.to_lowercase() }).collect::<Vec<_>>().join(" ")
+}
+
 pub fn plain(x: f64) -> String {
     crate::model::format_code(x).replace('-', "\u{2212}")
 }
@@ -54,7 +134,8 @@ pub fn p_cell(p: f64) -> String {
 
 /// Degrees of freedom: whole numbers as integers, Welch-type fractional df with two decimals.
 pub fn df(x: f64) -> String {
-    if (x - x.round()).abs() < 1e-9 {
+    // Degrees of freedom that are whole up to rounding error (147.0000001) are written whole.
+    if (x - x.round()).abs() < 1e-6 {
         format!("{}", x.round() as i64)
     } else {
         num(x, 2)
@@ -170,7 +251,8 @@ pub fn exclusion_sentence(r: &ResultBundle) -> String {
         return String::new();
     }
     let word = if excluded == 1 { "case was" } else { "cases were" };
-    format!(" In total, {} {word} excluded from this analysis ({}).", count_words(excluded), exclusion_list(r))
+    let why = exclusion_list(r);
+    format!(" In total, {} {word} excluded from this analysis{}.", count_words(excluded), if why.is_empty() { String::new() } else { format!(" ({why})") })
 }
 
 /// Joins items as "a, b, and c" (APA uses the serial comma).
@@ -256,6 +338,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn decimal_halves_round_up_as_written() {
+        assert_eq!(fixed(62.415, 2), "62.42");
+        assert_eq!(fixed(70.765, 2), "70.77");
+        assert_eq!(fixed(9.325, 2), "9.33");
+        assert_eq!(fixed(1.425, 2), "1.43");
+        assert_eq!(fixed(0.125, 2), "0.13");
+        assert_eq!(fixed(-2.675, 2), "-2.68");
+        assert_eq!(fixed(9.995, 2), "10.00");
+        assert_eq!(fixed(0.0004, 3), "0.000");
+        assert_eq!(fixed(-0.0004, 3), "0.000");
+        assert_eq!(fixed(1234.5, 0), "1235");
+        assert_eq!(fixed(-0.0, 1), "0.0");
+        assert_eq!(num(-0.0, 1), "0.0");
+        assert_eq!(num(f64::INFINITY, 2), "+∞");
+        assert_eq!(fixed(1e-12, 2), "0.00");
+        assert_eq!(fixed(123456789.0, 1), "123456789.0");
+        assert_eq!(num(62.415, 2), "62.42");
+        assert_eq!(num(-1.005, 2), "\u{2212}1.01");
+    }
+
+    #[test]
     fn formats_like_apa() {
         assert_eq!(p_clause(0.0004), "< .001");
         assert_eq!(p_clause(0.0451), "= .045");
@@ -268,5 +371,18 @@ mod tests {
         assert_eq!(ci(0.95, 0.388, 0.738, 2), "95% CI [0.39, 0.74]");
         assert_eq!(count_words(3), "three");
         assert_eq!(count_words(12), "12");
+    }
+
+    #[test]
+    fn powers_of_ten_thousands_and_names_in_text() {
+        assert_eq!(sci_log10(61.0 + 7.914765636306281f64.log10()), "7.91 × 10⁶¹");
+        assert_eq!(sci_log10(3.2e-5f64.log10()), "3.20 × 10⁻⁵");
+        // 9.996 rounds up to the next power, not to "10.00 × 10²".
+        assert_eq!(sci_log10(999.6f64.log10()), "1.00 × 10³");
+        assert_eq!(thousands(3_628_800), "3,628,800");
+        assert_eq!(thousands(999), "999");
+        assert_eq!(lower_name("Hedges' g"), "Hedges' g");
+        assert_eq!(lower_name("Pearson r"), "Pearson r");
+        assert_eq!(lower_name("Log Odds Ratio"), "log odds ratio");
     }
 }

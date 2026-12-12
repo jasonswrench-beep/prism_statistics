@@ -9,7 +9,7 @@ Each result on the **Output** screen has the same parts:
 
 ## Working with a result
 
-- **Reopen** a result's dialog with the same settings to change something and run it again.
+- **Settings…** reopens a result's dialog with the same settings, to change something and run it again. The new result takes the old one's place; Edit › Undo brings the old one back, and to keep both, **Duplicate** the result first.
 - **Run again** updates a result marked out of date. It replaces the old numbers; to keep them, **Duplicate** the result first.
 - **Duplicate** keeps a copy of the result beside it, with the same settings and numbers. Change the copy (its **Settings…**, or **Run again**) and the original stays as it was. Edit › Undo takes the copy away.
 - **Sensitivity…** lists what the result's checks suggest running instead (a rank test when the shape of the data is in doubt, trimmed means for long tails, Welch's test for unequal spread, HC3 robust standard errors for a regression whose error variance changes) and runs the one you choose as its own analysis, placed right after the original and marked as its sensitivity analysis. If the two agree, the conclusion doesn't depend on that assumption; if they differ, say so.
@@ -19,7 +19,7 @@ Each result on the **Output** screen has the same parts:
 
 ## AI writing (optional, experimental)
 
-**Tools › AI writing (experimental)…** can draft a fuller paragraph from a result's numbers, using an AI model you connect. It is off until you set it up.
+**Tools › AI writing (experimental)…** can draft a fuller paragraph from a result's numbers, using a small language model that runs on this computer: nothing is sent anywhere. It is off until you turn it on and download the model once.
 
 - The draft is labeled as written by AI.
 - The numbers in the draft are checked against the result, and any number that doesn't match is flagged.

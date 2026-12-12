@@ -15,7 +15,7 @@ use crate::model::Dataset;
 use crate::result::{Diagnostic, DiagnosticState, ResultBundle, Table};
 
 pub const METHOD_ID: &str = "scale.reliability";
-pub const METHOD_VERSION: u32 = 1;
+pub const METHOD_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Spec {
@@ -190,7 +190,9 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         if rit < 0.0 {
             negative.push(labels[i].clone());
         }
-        let name = if reversed[i] { format!("{} (reversed)", labels[i]) } else { labels[i].clone() };
+        // A label that already says the item is reversed ("… (reverse-keyed)") isn't marked twice.
+        let says = labels[i].to_lowercase().contains("revers");
+        let name = if reversed[i] && !says { format!("{} (reversed)", labels[i]) } else { labels[i].clone() };
         rows.push(vec![text(name), opt(d.mean, 3), opt(d.sd, 3), num(rit, 3), num(a_del, 3)]);
     }
     b.tables.push(Table {

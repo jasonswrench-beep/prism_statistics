@@ -5,8 +5,47 @@ import type { ResultCell } from './types';
 
 const MINUS = '−';
 
+/** x with `decimals` decimals, rounded half away from zero on its shortest decimal form (as apa.rs `fixed`): 62.415 and
+ * 70.765 both round up, though toFixed rounds the first down because its binary value lies just below the half. */
+export function fixed(x: number, decimals: number): string {
+  if (!Number.isFinite(x)) return String(x);
+  const [mant, exp] = Math.abs(x).toExponential().split('e');
+  const digits = mant.replace('.', '').split('').map(Number);
+  let point = Number(exp) + 1;
+  while (point < 1) {
+    digits.unshift(0);
+    point += 1;
+  }
+  const keep = point + decimals;
+  if (digits.length > keep) {
+    const up = digits[keep] >= 5;
+    digits.length = keep;
+    if (up) {
+      let i = keep;
+      for (;;) {
+        if (i === 0) {
+          digits.unshift(1);
+          point += 1;
+          break;
+        }
+        i -= 1;
+        if (digits[i] === 9) digits[i] = 0;
+        else {
+          digits[i] += 1;
+          break;
+        }
+      }
+    }
+  }
+  while (digits.length < point + decimals) digits.push(0);
+  const int = digits.slice(0, point).join('').replace(/^0+(?=\d)/, '') || '0';
+  const frac = digits.slice(point).join('');
+  const body = decimals === 0 ? int : `${int}.${frac}`;
+  return x < 0 && /[1-9]/.test(body) ? `-${body}` : body;
+}
+
 export function num(x: number, decimals: number): string {
-  let s = x.toFixed(decimals);
+  let s = fixed(x, decimals);
   if (/^-0(\.0+)?$/.test(s)) s = s.slice(1);
   return s.replace('-', MINUS);
 }
@@ -44,9 +83,12 @@ export function italicRuns(text: string): { text: string; italic: boolean; sub?:
     });
 }
 
-/** The paragraph as plain text, for the clipboard. */
+const SUBSCRIPTS: Record<string, string> = { a: 'ₐ', e: 'ₑ', h: 'ₕ', i: 'ᵢ', j: 'ⱼ', k: 'ₖ', l: 'ₗ', m: 'ₘ', n: 'ₙ', o: 'ₒ', p: 'ₚ', r: 'ᵣ', s: 'ₛ', t: 'ₜ', u: 'ᵤ', v: 'ᵥ', x: 'ₓ', '+': '₊', '-': '₋', '=': '₌', '(': '₍', ')': '₎', 0: '₀', 1: '₁', 2: '₂', 3: '₃', 4: '₄', 5: '₅', 6: '₆', 7: '₇', 8: '₈', 9: '₉' };
+
+/** The paragraph as plain text, for the clipboard: subscripts in Unicode when every character has one (Mₜ, η²ₚ), as
+ * plain letters when not (dz); as export.rs `plain_subscripts`, without the italic markers. */
 export function plainText(text: string): string {
-  return text.replace(/\*/g, '').replace(/<\/?sub>/g, '');
+  return text.replace(/\*/g, '').replace(/<sub>([^<]*)<\/sub>/g, (_, s: string) => ([...s].every((c) => c in SUBSCRIPTS) ? [...s].map((c) => SUBSCRIPTS[c]).join('') : s));
 }
 
 /** Parses value labels written one per line as "1 = Urban". Returns an error message for the first bad line. */
@@ -90,9 +132,11 @@ export function maskAccount(text: string): string {
   return text.replace(/((?:[A-Za-z]:(?:\\{1,2}|\/)Users|\/home|\/Users)(?:\\{1,2}|\/))[^\\/"\n]+/gi, '$1•••');
 }
 
-/** A folder with the account's own folder (C:\Users\name, /home/name) put as "your user folder", so the account name isn't shown. */
+/** A folder with the account's own folder (C:\Users\name, /home/name) put as "your user folder", so the account name isn't shown.
+ * A Windows path (one with a drive letter) gets backslashes throughout, so a folder joined from mixed parts reads as one. */
 export function withoutAccount(path: string): string {
-  return path.replace(/^(?:[A-Za-z]:[\\/]Users|\/home|\/Users)[\\/][^\\/]+(?=[\\/]|$)/i, 'your user folder');
+  const native = /^[A-Za-z]:/.test(path) ? path.replace(/\//g, '\\') : path;
+  return maskAccount(native.replace(/^(?:[A-Za-z]:[\\/]Users|\/home|\/Users)[\\/][^\\/]+(?=[\\/]|$)/i, 'your user folder'));
 }
 
 /** A path per line from the browser's text box; blank lines left out. */

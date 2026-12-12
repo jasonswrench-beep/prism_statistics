@@ -26,7 +26,7 @@ use crate::model::Dataset;
 use crate::result::{CaseAccounting, ResultBundle, Table};
 
 pub const METHOD_ID: &str = "missing.mi_analysis";
-pub const METHOD_VERSION: u32 = 1;
+pub const METHOD_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -102,6 +102,14 @@ fn normal(rng: &mut SplitMix64) -> f64 {
 fn chisq(rng: &mut SplitMix64, df: usize) -> f64 {
     (0..df).map(|_| normal(rng).powi(2)).sum()
 }
+/// A column's mean and standard deviation (1 when it has no spread), for centring and scaling a predictor.
+fn center_scale(c: &[f64]) -> (f64, f64) {
+    let n = c.len().max(1) as f64;
+    let m = c.iter().sum::<f64>() / n;
+    let sd = (c.iter().map(|v| (v - m).powi(2)).sum::<f64>() / n).sqrt();
+    (m, if sd > 0.0 && sd.is_finite() { sd } else { 1.0 })
+}
+
 
 /// One completed dataset by chained equations.
 fn impute_once(cols: &[Vec<Option<f64>>], iterations: usize, method: Method, rng: &mut SplitMix64) -> Option<Vec<Vec<f64>>> {
@@ -119,7 +127,10 @@ fn impute_once(cols: &[Vec<Option<f64>>], iterations: usize, method: Method, rng
         for &j in &with_missing {
             let obs: Vec<usize> = (0..n).filter(|&i| cols[j][i].is_some()).collect();
             let preds: Vec<usize> = (0..p).filter(|&k| k != j).collect();
-            let row = |data: &Vec<Vec<f64>>, i: usize| -> Vec<f64> { std::iter::once(1.0).chain(preds.iter().map(|&k| data[k][i])).collect() };
+            // Each predictor centred and scaled, so that X'X stays well conditioned when a variable is in large units
+            // (pay in dollars beside a 1-5 rating); the model and its fitted values are the same.
+            let scale: Vec<(f64, f64)> = data.iter().map(|c| center_scale(c)).collect();
+            let row = |data: &Vec<Vec<f64>>, i: usize| -> Vec<f64> { std::iter::once(1.0).chain(preds.iter().map(|&k| (data[k][i] - scale[k].0) / scale[k].1)).collect() };
             let k = preds.len() + 1;
             let mut xtx = vec![vec![0.0; k]; k];
             let mut xty = vec![0.0; k];
@@ -401,7 +412,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         if spec.auxiliary.is_empty() { String::new() } else { format!(", with {} auxiliary variable{}", spec.auxiliary.len(), if spec.auxiliary.len() == 1 { "" } else { "s" }) }
     );
     let excluded = if n < n_all { vec![crate::result::Exclusion { reason: "every variable missing".into(), count: n_all - n }] } else { Vec::new() };
-    let mut b = common::bundle(METHOD_ID, METHOD_VERSION, format!("Multiple Imputation {what}"), serde_json::to_value(spec).expect("a spec always serializes"), CaseAccounting { total: n_all, analyzed: n, excluded }, note);
+    let mut b = common::bundle(METHOD_ID, METHOD_VERSION, format!("Multiple Imputation {what}"), serde_json::to_value(spec).expect("a spec always serializes"), CaseAccounting { by_variable: false, total: n_all, analyzed: n, excluded }, note);
     set(&mut b, "n", n as f64);
     set(&mut b, "m", spec.imputations as f64);
     set(&mut b, "complete", complete as f64);

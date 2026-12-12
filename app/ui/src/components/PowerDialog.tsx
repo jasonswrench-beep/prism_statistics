@@ -28,6 +28,7 @@ export function PowerDialog({ initial, onClose, onDone, onPaste }: { initial?: R
   const [test, setTest] = useState<Test>((a.test as Test) ?? 'independent');
   const [solve, setSolve] = useState<'n' | 'power'>((a.solve_for as 'n' | 'power') ?? 'n');
   const [raw, setRaw] = useState(a.effect_size == null);
+  const DEFAULTS: Record<string, string> = { es: '0.5', diff: '5', sd: '10', means: '10, 12, 14', groups: '3', p1: '0.6', p2: '0.4', r: '0.3', alpha: '0.05', power: '0.80', n: '50' };
   const [f, setF] = useState<Record<string, string>>({
     es: (a.test !== 'correlation' && given('effect_size')) || '0.5',
     diff: given('mean_difference') ?? '5',
@@ -106,6 +107,10 @@ export function PowerDialog({ initial, onClose, onDone, onPaste }: { initial?: R
       onClose={onClose}
       footer={
         <>
+          {/* Reset, as the other dialogs have: the defaults, not the settings it was opened with. */}
+          <button type="button" className="btn" onClick={() => (setTest('independent'), setSolve('n'), setRaw(true), setF(DEFAULTS), setError(null))}>
+            Reset
+          </button>
           <button type="button" className="btn" onClick={onClose}>
             Cancel
           </button>
@@ -162,7 +167,7 @@ export function PowerDialog({ initial, onClose, onDone, onPaste }: { initial?: R
           </fieldset>
         )}
         {test === 'correlation' && field('r', 'Expected correlation (r)')}
-        {test !== 'correlation' && !raw && field('es', `Cohen's ${symbol}`)}
+        {test !== 'correlation' && !raw && field('es', `Cohen’s ${symbol}`)}
         {test === 'anova' && !raw && field('groups', 'Number of groups')}
         {isT(test) && raw && field('diff', test === 'one_sample' ? 'Difference from the test value' : test === 'paired' ? 'Mean of the differences' : 'Difference between the group means')}
         {isT(test) && raw && field('sd', test === 'paired' ? 'SD of the differences' : test === 'independent' ? 'SD within each group' : 'SD of the scores')}
@@ -170,7 +175,7 @@ export function PowerDialog({ initial, onClose, onDone, onPaste }: { initial?: R
         {test === 'anova' && raw && field('sd', 'SD within each group')}
         {isP(test) && raw && field('p1', test === 'one_proportion' ? 'Expected proportion' : 'Proportion in group 1')}
         {isP(test) && raw && field('p2', test === 'one_proportion' ? 'Proportion it is compared with' : 'Proportion in group 2')}
-        {field('alpha', 'Alpha (two-sided)')}
+        {field('alpha', test === 'anova' ? 'Alpha' : 'Alpha (two-sided)')}
         {solve === 'n' ? field('power', 'Power wanted') : field('n', grouped(test) ? 'N per group' : test === 'paired' ? 'Number of pairs' : 'N')}
       </div>
       <p className="fieldhint">Base the effect on earlier studies or on the smallest effect that would matter, not on a label like &ldquo;medium&rdquo;. Groups are assumed to be the same size.</p>

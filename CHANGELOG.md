@@ -2,6 +2,44 @@
 
 ## Unreleased
 
+### Fixes from the book's lessons
+
+The fixes below came from working through every lesson of the book with the program.
+
+- **Statistics.** These changes:
+  - Holm post hoc comparisons no longer show Bonferroni intervals.
+  - A mixed repeated-measures ANOVA offers paired comparisons.
+  - Quasi-complete separation stops a logistic model with a message.
+  - A two-valued moderator is probed at its two values.
+  - The one-way ICC no longer accepts the consistency type.
+  - Multiple imputation and Little's test work with variables in large units.
+  - A two-indicator factor correlated with another factor is identified, as lavaan finds it.
+  - Training and test cases are split before cases without a fold are dropped.
+  - Error bars for a 0/1 variable use Wilson intervals.
+  - Random forest ranks variables by permutation importance.
+  - Propensity scores check the actual weights for overlap.
+  - Control charts can label their samples with a variable.
+  - Cox regression adds a test of proportional hazards. It matches R's `cox.zph`.
+  - MANOVA gives each multivariate test its own partial η².
+  - Very large or small Bayes factors read as powers of ten (7.91 × 10⁶¹).
+- **Testing families.** These changes:
+  - Correlation pairs are named by their variables.
+  - Post hoc pairs say they are already adjusted.
+  - Assumption checks are left out of the tests offered.
+  - The R and script exports carry the family's adjustment.
+- **Run R Code.** Results keep all of R's warnings. The tables add a row-name column only when the data have row names, and very small numbers keep their digits.
+- **Wording.** Many paragraphs, notes and labels were corrected, among them:
+  - Singular and plural counts.
+  - People's names in effect sizes (Hedges' g).
+  - Cohen's d<sub>z</sub> in the paired t test.
+  - The Cox paragraph names the event, not the time variable.
+  - Export buttons name formats as DOCX, Markdown and LaTeX.
+- **Dialogs.** These changes:
+  - A dialog no longer opens showing an error before anything was chosen.
+  - Power Analysis has Reset.
+  - Pick lists leave out date variables where they make no sense.
+  - Menus and dialogs use the same names.
+
 - **Prism Codebook's files open as its dictionary describes them.** A clean .csv file with its `.dictionary.json` beside it (File › Open Data in the window now finds it), its workbook, and its .dta file with the missing codes it wrote as `.a` come in with their labels, value labels, measures, roles and missing codes.
 - **Closing the window with unsaved changes asks first.** The X now offers the same Save, Don't save and Cancel choice as opening another file; before, the window closed without asking and the work could only be found again under Recover unsaved work.
 - **A missing code on a text variable counts as missing.** When a .sav file or Prism Codebook's files declare one (`n/a` on `city`, say), the cells holding it are made empty, so an analysis leaves them out; the opening message names the codes and counts the cells. Before, the code stayed ordinary text and was counted as an answer.

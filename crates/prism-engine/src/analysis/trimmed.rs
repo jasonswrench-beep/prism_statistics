@@ -20,7 +20,8 @@ use crate::result::{ResultBundle, Table};
 pub const YUEN: &str = "robust.yuen";
 pub const YUEN_PAIRED: &str = "robust.yuen_paired";
 pub const T1WAY: &str = "robust.t1way";
-pub const METHOD_VERSION: u32 = 1;
+/// 2: two groups count a left-out case for the same first reason as the t test (group, then outcome).
+pub const METHOD_VERSION: u32 = 2;
 
 fn default_trim() -> f64 {
     0.2
@@ -88,24 +89,30 @@ fn yuen_one(ds: &Dataset, spec: &YuenSpec, name: &str) -> Result<ResultBundle> {
     let (c1, c2) = spec.groups;
     let mut tally = Tally::default();
     let (mut x1, mut x2) = (Vec::new(), Vec::new());
+    // Each case is counted once, for the first reason, in the order the t test uses: the group, then the outcome.
     for (y, g) in ys.iter().zip(&gs) {
-        if tally.check(g, "grouping variable") || tally.check(y, "test variable") {
+        if tally.check(g, "grouping variable") {
             continue;
         }
         let gv = g.value().expect("checked");
+        if gv != c1 && gv != c2 {
+            tally.add("in neither compared group");
+            continue;
+        }
+        if tally.check(y, "test variable") {
+            continue;
+        }
         if gv == c1 {
             x1.push(y.value().expect("checked"));
-        } else if gv == c2 {
-            x2.push(y.value().expect("checked"));
         } else {
-            tally.add("in neither group");
+            x2.push(y.value().expect("checked"));
         }
     }
     let (l1, l2) = (g_var.value_text(c1), g_var.value_text(c2));
     let pct = apa::num(spec.trim * 100.0, 0);
     let lv = level_text(spec.level);
-    let note = format!("Yuen's test of {pct}% trimmed means for two independent groups ({l1} = {}, {l2} = {}), with winsorized variances and Welch-type degrees of freedom, as R's WRS2::yuen; {lv} confidence interval for the difference ({l1} minus {l2}). Cases were used when both variables had valid values. Computed by PrismStatistics.", format_code(c1), format_code(c2));
-    let mut b = common::bundle(YUEN, METHOD_VERSION, format!("Yuen's Test: {}", y_var.display_name()), serde_json::to_value(spec).expect("a spec always serializes"), tally.accounting(ys.len(), x1.len() + x2.len()), note);
+    let note = format!("Yuen’s test of {pct}% trimmed means for two independent groups ({l1} = {}, {l2} = {}), with winsorized variances and Welch-type degrees of freedom, as R's WRS2::yuen; {lv} confidence interval for the difference ({l1} minus {l2}). Cases were used when both variables had valid values. Computed by PrismStatistics.", format_code(c1), format_code(c2));
+    let mut b = common::bundle(YUEN, METHOD_VERSION, format!("Yuen’s Test: {}", y_var.display_name()), serde_json::to_value(spec).expect("a spec always serializes"), tally.in_order(&["grouping variable", "in neither compared group", "test variable"]).accounting(ys.len(), x1.len() + x2.len()), note);
     set_text(&mut b, "y.label", y_var.display_name());
     set_text(&mut b, "g1.label", l1.clone());
     set_text(&mut b, "g2.label", l2.clone());
@@ -141,7 +148,7 @@ fn yuen_one(ds: &Dataset, spec: &YuenSpec, name: &str) -> Result<ResultBundle> {
     });
     b.tables.push(Table {
         id: "test".into(),
-        title: "Yuen's test".into(),
+        title: "Yuen’s test".into(),
         columns: vec!["Difference".into(), "SE".into(), "t".into(), "df".into(), "p".into(), format!("{lv} CI lower"), format!("{lv} CI upper")],
         rows: vec![vec![num(diff, 3), num(se, 3), num(t, 3), num(df, 2), p(pv), num(diff - q * se, 3), num(diff + q * se, 3)]],
         footnotes: vec![format!("Difference = {l1} minus {l2}.")],
@@ -173,7 +180,7 @@ fn paired_one(ds: &Dataset, spec: &PairedSpec, first: &str, second: &str) -> Res
     let (x, y, tally, total) = super::ttest_paired::matched(ds, first, second)?;
     let pct = apa::num(spec.trim * 100.0, 0);
     let lv = level_text(spec.level);
-    let note = format!("Yuen's test of {pct}% trimmed means for paired measures ({l1} minus {l2}), with the winsorized covariance, as R's WRS2::yuend; {lv} confidence interval. Cases were used when both variables had valid values. Computed by PrismStatistics.");
+    let note = format!("Yuen’s test of {pct}% trimmed means for paired measures ({l1} minus {l2}), with the winsorized covariance, as R's WRS2::yuend; {lv} confidence interval. Cases were used when both variables had valid values. Computed by PrismStatistics.");
     let mut b = common::bundle(YUEN_PAIRED, METHOD_VERSION, format!("Paired Yuen Test: {l1} and {l2}"), serde_json::to_value(spec).expect("a spec always serializes"), tally.accounting(total, x.len()), note);
     set_text(&mut b, "x1.label", l1.clone());
     set_text(&mut b, "x2.label", l2.clone());

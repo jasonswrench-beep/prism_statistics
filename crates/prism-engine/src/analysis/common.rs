@@ -78,6 +78,16 @@ pub const MAX_LEVELS: usize = 50;
 /// The categories of a variable and each case's category. Numeric variables are grouped by code (in code order, labeled
 /// with their value labels); text variables by their text (in alphabetical order).
 pub fn categories(ds: &Dataset, name: &str) -> Result<(Vec<Slot<usize>>, Vec<Level>)> {
+    categories_up_to(ds, name, MAX_LEVELS)
+}
+
+/// The clusters of a multilevel model (people, teams, schools): as `categories`, with no limit on how many there are,
+/// since a longitudinal study or a large survey has hundreds.
+pub fn clusters(ds: &Dataset, name: &str) -> Result<(Vec<Slot<usize>>, Vec<Level>)> {
+    categories_up_to(ds, name, usize::MAX)
+}
+
+fn categories_up_to(ds: &Dataset, name: &str, max: usize) -> Result<(Vec<Slot<usize>>, Vec<Level>)> {
     let i = ds
         .find(name)
         .ok_or_else(|| Error::UnknownVariable(name.to_string()))?;
@@ -145,7 +155,7 @@ pub fn categories(ds: &Dataset, name: &str) -> Result<(Vec<Slot<usize>>, Vec<Lev
             )
         }
     };
-    if levels.len() > MAX_LEVELS {
+    if levels.len() > max {
         return Err(Error::Invalid(format!(
             "{} has {} different values, which is too many to be a grouping variable.",
             var.display_name(),
@@ -183,8 +193,15 @@ impl Tally {
         }
     }
 
+    /// Lists the reasons in the order the cases are checked, not the order they first turned up, so that the same data
+    /// always read the same: each reason goes by the first of `order` it starts with, and unmatched ones go last.
+    pub fn in_order(mut self, order: &[&str]) -> Self {
+        self.0.sort_by_key(|(r, _)| order.iter().position(|p| r.starts_with(p)).unwrap_or(order.len()));
+        self
+    }
+
     pub fn accounting(self, total: usize, analyzed: usize) -> CaseAccounting {
-        CaseAccounting {
+        CaseAccounting { by_variable: false,
             total,
             analyzed,
             excluded: self

@@ -56,14 +56,14 @@ for (i in seq_along(items)) for (j in seq_along(items)) if (block[i] != block[j]
 put("pls.srmr", sqrt(mean(((S - Sig)[lower.tri(S, diag = TRUE)])^2)))
 
 # Q²predict (PLSpredict, Shmueli et al., 2019) with ten folds made by a fixed rule (case i in fold i mod 10), each
-# training model estimated by seminr and its holdout predicted from direct antecedents.
+# training model estimated by seminr and its holdout predicted from the earliest antecedents (predict_EA).
 fold <- (seq_len(nrow(mobi)) - 1) %% 10
 endo_items <- unlist(lapply(c("Expectation", "Satisfaction", "Loyalty", "Quality", "Value", "Complaints"), function(k) rownames(L)[L[, k] != 0]))
 sse <- setNames(rep(0, length(endo_items)), endo_items); sso <- sse
 for (f in 0:9) {
   train <- mobi[fold != f, ]; test <- mobi[fold == f, ]
   mt <- suppressMessages(fit(train))
-  pr <- predict(mt, test)
+  pr <- predict(mt, test, technique = predict_EA)
   for (it in endo_items) {
     sse[it] <- sse[it] + sum((test[[it]] - pr$predicted_items[, it])^2)
     sso[it] <- sso[it] + sum((test[[it]] - mean(train[[it]]))^2)

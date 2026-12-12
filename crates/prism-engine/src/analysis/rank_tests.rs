@@ -16,7 +16,7 @@ use crate::result::{Cell, ResultBundle, Table};
 pub const MANN_WHITNEY: &str = "np.mann_whitney";
 pub const WILCOXON: &str = "np.wilcoxon";
 pub const KRUSKAL: &str = "np.kruskal";
-pub const METHOD_VERSION: u32 = 2;
+pub const METHOD_VERSION: u32 = 3;
 
 // ---------------------------------------------------------------- Mann-Whitney
 
@@ -288,7 +288,7 @@ fn wilcoxon_one(
                 num(sum_pos, 2),
             ],
             vec![
-                text("Ties (dropped)"),
+                text("Zero differences (dropped)"),
                 count(ties),
                 Cell::Empty,
                 Cell::Empty,

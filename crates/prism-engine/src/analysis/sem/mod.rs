@@ -34,8 +34,10 @@ pub const SEM: &str = "sem.model";
 /// 2 (both since 0.2.2, the last release with 1): Bayesian runs thin their draws within each chain (for LOOIC's
 /// relative efficiencies), which changes DIC, WAIC and PPP when more than 8000 draws are kept and a chain's length is
 /// not a multiple of the thinning step; and with fixed observed predictors, the robust (MLM, MLR) scaling and the
-/// Satorra-Bentler standard errors leave the predictors' own moments out, as lavaan.
-pub const METHOD_VERSION: u32 = 2;
+/// Satorra-Bentler standard errors leave the predictors' own moments out, as lavaan. 3: in a two-level model a fixed
+/// predictor named at both levels keeps its within mean at 0 and gives up one mean in the df, not two; with a scaled
+/// test the fit table lists the scaled values first and the unscaled ones last, labeled.
+pub const METHOD_VERSION: u32 = 3;
 
 /// The method note's sentence on the fit indices of a robust fit with missing data.
 const ROBUST_FIML_NOTE: &str = " Scaled CFI, TLI and RMSEA use the scaled χ²; robust CFI, TLI and RMSEA (with a 90% interval) are the FIML-corrected ones of Zhang and Savalei (2020), as lavaan computes them: the complete-data χ² of the estimates against the EM (unrestricted) moments, corrected by its own scaling factor.";
@@ -1175,35 +1177,60 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     ];
     // Least squares has no likelihood.
     fit_rows.retain(|r| !matches!(&r[1], crate::result::Cell::Number { value, .. } if value.is_nan()));
+    // With a scaled test the unscaled χ², p and indices are not the ones to report: they move to the end of the
+    // table, labeled, and the scaled and robust ones come first.
+    let mut unscaled: Vec<Vec<crate::result::Cell>> = Vec::new();
+    if m.scaled.is_some() {
+        let first = ["χ²", "p", "CFI", "TLI", "RMSEA [90% CI]", "p (RMSEA ≤ .05)"];
+        let (moved, kept): (Vec<_>, Vec<_>) = fit_rows.into_iter().partition(|r| matches!(&r[0], crate::result::Cell::Text { text: label } if first.contains(&label.as_str())));
+        unscaled = moved
+            .into_iter()
+            .map(|mut r| {
+                if let crate::result::Cell::Text { text: label } = &r[0] {
+                    r[0] = text(format!("{label} (unscaled)"));
+                }
+                r
+            })
+            .collect();
+        fit_rows = kept;
+    }
+    let mut scaled_rows = Vec::new();
     if let Some(sc) = &m.scaled {
         let name = match spec.estimator {
             Estimator::Mlm => "Satorra-Bentler",
             Estimator::Wlsmv => "mean- and variance-adjusted",
             _ => "Yuan-Bentler",
         };
-        fit_rows.push(vec![text(format!("Scaled χ² ({name})")), num(sc.chisq, 2)]);
-        fit_rows.push(vec![text("Scaling factor"), num(sc.c, 3)]);
-        fit_rows.push(vec![text("p (scaled)"), common::p(sc.pvalue)]);
+        scaled_rows.push(vec![text(format!("Scaled χ² ({name})")), num(sc.chisq, 2)]);
+        scaled_rows.push(vec![text("Scaling factor"), num(sc.c, 3)]);
+        scaled_rows.push(vec![text("p (scaled)"), common::p(sc.pvalue)]);
         if pr.fiml || pr.ordinal.is_some() {
-            fit_rows.push(vec![text("Scaled CFI"), text(small(sc.cfi))]);
-            fit_rows.push(vec![text("Scaled TLI"), text(small(sc.tli))]);
-            fit_rows.push(vec![text("Scaled RMSEA"), text(small(sc.rmsea))]);
+            scaled_rows.push(vec![text("Scaled CFI"), text(small(sc.cfi))]);
+            scaled_rows.push(vec![text("Scaled TLI"), text(small(sc.tli))]);
+            scaled_rows.push(vec![text("Scaled RMSEA"), text(small(sc.rmsea))]);
         }
         // The robust indices (with missing data the FIML-corrected ones, beside the scaled ones).
         if pr.ordinal.is_none() && sc.cfi_robust.is_finite() && sc.rmsea_robust.is_finite() {
-            fit_rows.push(vec![text("Robust CFI"), text(small(sc.cfi_robust))]);
-            fit_rows.push(vec![text("Robust TLI"), text(small(sc.tli_robust))]);
-            fit_rows.push(vec![text("Robust RMSEA [90% CI]"), text(format!("{} [{}, {}]", small(sc.rmsea_robust), small(sc.rmsea_robust_lo), small(sc.rmsea_robust_hi)))]);
-            fit_rows.push(vec![text("p (robust RMSEA ≤ .05)"), common::p(sc.rmsea_robust_p)]);
+            scaled_rows.push(vec![text("Robust CFI"), text(small(sc.cfi_robust))]);
+            scaled_rows.push(vec![text("Robust TLI"), text(small(sc.tli_robust))]);
+            scaled_rows.push(vec![text("Robust RMSEA [90% CI]"), text(format!("{} [{}, {}]", small(sc.rmsea_robust), small(sc.rmsea_robust_lo), small(sc.rmsea_robust_hi)))]);
+            scaled_rows.push(vec![text("p (robust RMSEA ≤ .05)"), common::p(sc.rmsea_robust_p)]);
         }
     }
+    // df first, then the scaled test and indices, then the rest.
+    let df_at = fit_rows.iter().position(|r| matches!(&r[0], crate::result::Cell::Text { text: label } if label == "df")).map_or(0, |i| i + 1);
+    fit_rows.splice(df_at..df_at, scaled_rows);
     fit_rows.push(vec![text("Free parameters"), count(model.nfree)]);
     fit_rows.push(vec![text("Cases"), count(n as usize)]);
     if pr.fiml {
         fit_rows.push(vec![text("Missing-data patterns"), count(blocks.len())]);
     }
-    let fit_note = format!("Baseline (independence) model: χ²({}) = {}.", crate::apa::num(m.base_df, 0), crate::apa::num(m.base_chisq, 2));
-    b.tables.push(Table { id: "fit".into(), title: "Model fit".into(), columns: vec!["Measure".into(), "Value".into()], rows: fit_rows, footnotes: vec![fit_note] });
+    let mut fit_notes = vec![format!("Baseline (independence) model: χ²({}) = {}.", crate::apa::num(m.base_df, 0), crate::apa::num(m.base_chisq, 2))];
+    if !unscaled.is_empty() {
+        fit_rows.extend(unscaled);
+        fit_notes.push("With this estimator, report the scaled test and the scaled or robust indices; the unscaled values at the end of the table assume normal data and are given for comparison only.".into());
+    }
+    b.tables.push(Table { id: "fit".into(), title: "Model fit".into(), columns: vec!["Measure".into(), "Value".into()], rows: fit_rows, footnotes: fit_notes });
     b.tables.extend(param_tables);
 
     // R² of endogenous variables.

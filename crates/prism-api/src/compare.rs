@@ -153,6 +153,25 @@ pub(crate) fn compare(a: &ResultBundle, b: &ResultBundle, args_a: &Value, args_b
     })
 }
 
+/// Two fitted models of the same cases with a log-likelihood and a parameter count (IRT models, say): the likelihood-
+/// ratio test of the one with fewer parameters against the other. It is valid only when the smaller model is the larger
+/// one with some parameters fixed (the Rasch model within the 2PL), which the reader judges; the note says so.
+fn likelihood_ratio(a: &ResultBundle, b: &ResultBundle) -> Option<Value> {
+    let (la, lb) = (a.number("logl")?, b.number("logl")?);
+    let (ka, kb) = (a.number("npar")?, b.number("npar")?);
+    if !(a.is_ok() && b.is_ok()) || a.number("n")? != b.number("n")? || a.cases.analyzed != b.cases.analyzed || ka == kb {
+        return None;
+    }
+    let ((ls, ks, small), (lbig, kbig)) = if ka < kb { ((la, ka, "a"), (lb, kb)) } else { ((lb, kb, "b"), (la, ka)) };
+    let chi2 = (2.0 * (lbig - ls)).max(0.0);
+    let df = kbig - ks;
+    let p = prism_engine::dist::chisq_sf(chi2, df);
+    Some(json!({
+        "chi2": chi2, "df": df, "p": p, "smaller": small,
+        "text": format!("Likelihood-ratio test of the model with fewer parameters: χ²({}) = {}, p {}. It holds only if that model is the other with some parameters fixed (the Rasch model within the 2PL, say) and both used the same cases.", prism_engine::apa::df(df), prism_engine::apa::num(chi2, 2), prism_engine::apa::p_clause(p)),
+    }))
+}
+
 impl Session {
     /// The result and the settings that made it.
     fn result_and_args(&self, id: u32) -> Result<(&StoredResult, &Value, &str), String> {
@@ -215,6 +234,9 @@ impl Session {
             }
         };
         let mut out = compare(&ra.bundle, &bundle_b, args_a, &args_b);
+        if let Some(lr) = likelihood_ratio(&ra.bundle, &bundle_b) {
+            out["likelihood_ratio"] = lr;
+        }
         out["a"] = json!({ "label": format!("Result {a}"), "title": ra.bundle.title, "made_from": crate::made_from(p, ra) });
         out["b"] = json!({ "label": label_b, "title": bundle_b.title, "made_from": made_b });
         Ok(out)

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { cellText, fileName, maskAccount, withoutAccount, italicRuns, num, parseCodes, parseValueLabels, pCell, plainText } from './format';
+import { cellText, fileName, maskAccount, withoutAccount, italicRuns, fixed, num, parseCodes, parseValueLabels, pCell, plainText } from './format';
 
 test('numbers and p values read like the engine writes them', () => {
   assert.equal(num(-1.5, 2), '−1.50');
@@ -21,7 +21,8 @@ test('italic markers become runs', () => {
     { text: 'z', italic: false, sub: true },
     { text: ' = 1', italic: false },
   ]);
-  assert.equal(plainText('*r*<sub>s</sub>(55) = .44'), 'rs(55) = .44');
+  assert.equal(plainText('*r*<sub>s</sub>(55) = .44'), 'rₛ(55) = .44');
+  assert.equal(plainText('*d*<sub>z</sub> = 0.45, η²<sub>G</sub>'), 'dz = 0.45, η²G');
 });
 
 test('value labels and missing codes parse, and bad lines are named', () => {
@@ -54,5 +55,18 @@ test('a setting is shown without the account name in its paths', () => {
 test('a folder is shown without the account name', () => {
   assert.equal(withoutAccount('C:\\Users\\someone\\AppData\\Local\\PrismStatistics\\models'), 'your user folder\\AppData\\Local\\PrismStatistics\\models');
   assert.equal(withoutAccount('/home/someone/.local/share/prism'), 'your user folder/.local/share/prism');
+  assert.equal(withoutAccount('C:/Users/someone/AppData/Local/org.prism/appdata\\models\\qwen3-4b-q4km'), 'your user folder\\AppData\\Local\\org.prism\\appdata\\models\\qwen3-4b-q4km');
   assert.equal(withoutAccount('D:\\Models'), 'D:\\Models');
+});
+
+test('decimal halves round up as written, not as stored in binary', () => {
+  assert.equal(fixed(62.415, 2), '62.42');
+  assert.equal(fixed(70.765, 2), '70.77');
+  assert.equal(fixed(1.005, 2), '1.01');
+  assert.equal(fixed(9.995, 2), '10.00');
+  assert.equal(fixed(-2.675, 2), '-2.68');
+  assert.equal(fixed(-0.0004, 3), '0.000');
+  assert.equal(fixed(1234.5, 0), '1235');
+  assert.equal(fixed(1e-12, 2), '0.00');
+  assert.equal(num(62.415, 2), '62.42');
 });

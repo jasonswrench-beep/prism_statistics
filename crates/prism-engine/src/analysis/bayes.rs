@@ -65,7 +65,7 @@ pub fn add_sided(b: &mut ResultBundle, log_bf: f64, prior: &str, alt: Alternativ
         id: "bayes".into(),
         title: "Bayes factor".into(),
         columns: vec![name.into(), inverse.into(), "Evidence".into(), "Prior".into()],
-        rows: vec![vec![num(bf, 3), num(1.0 / bf, 3), text(describe(bf)), text(prior)]],
+        rows: vec![vec![bf_cell(bf), bf_cell(1.0 / bf), text(describe(bf)), text(prior)]],
         footnotes: vec![format!("{name} is how many times more likely the data are {meaning} than if there is none ({inverse} = 1 / {name}). Computed as R's BayesFactor package does with these priors.")],
     });
 }
@@ -325,4 +325,14 @@ pub fn describe(bf10: f64) -> String {
     let (side, bf) = if bf10 >= 1.0 { ("for", bf10) } else { ("against", 1.0 / bf10) };
     let strength = if bf < 3.0 { "anecdotal" } else if bf < 10.0 { "moderate" } else if bf < 30.0 { "strong" } else if bf < 100.0 { "very strong" } else { "extreme" };
     format!("{strength} evidence {side} an effect")
+}
+
+/// A Bayes factor in a table: three decimals, or powers of ten when it is very large or small (7.91 × 10⁶¹), where
+/// three decimals would print 62 digits or 0.000.
+pub(crate) fn bf_cell(bf: f64) -> crate::result::Cell {
+    if bf.is_finite() && bf > 0.0 && !(0.001..1000.0).contains(&bf) {
+        text(crate::apa::sci_log10(bf.log10()))
+    } else {
+        num(bf, 3)
+    }
 }

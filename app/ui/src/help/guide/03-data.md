@@ -57,7 +57,7 @@ Variable View has one row per variable, with its name, label, type, measure, val
 
 ## Cleaning and reshaping
 
-- **Data › Data Health…** finds problems such as numbers stored as text, likely missing-value codes, identifiers measured as scale, spellings that differ only in case or spaces, and duplicate cases. You see a preview before any fix is applied, and nothing is removed or merged unless you choose it.
+- **Data › Data Health…** finds problems such as numbers stored as text, likely missing-value codes, outliers, identifiers measured as scale, spellings that differ only in case or spaces, and duplicate cases. You see a preview before any fix is applied, and nothing is removed or merged unless you choose it.
 - **Transform › Compute Variable…, Recode… and Scale Score…** make new variables.
 - **Transform › Reverse Score…** reverses items worded the other way round, **Rank Cases…** turns values into ranks, **Standardize (z-scores)…** makes z-scores, and **Date and Time…** makes years, months, weekdays or ages from dates stored as text or as other programs' date numbers.
 - **Data › Sort Cases…** puts the cases in order of one or more variables.

@@ -27,7 +27,9 @@ use crate::model::Dataset;
 use crate::result::{Diagnostic, DiagnosticState, ResultBundle, Table};
 
 pub const METHOD_ID: &str = "causal.propensity";
-pub const METHOD_VERSION: u32 = 1;
+/// 2: the overlap check names the case with the largest weight and its share; under weighting the balance check no
+/// longer suggests a caliper.
+pub const METHOD_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -237,12 +239,24 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     srows.push(vec![text(format!("Score range, {cl}")), text(format!("{} to {}", apa::num(rc.0, 3), apa::num(rc.1, 3)))]);
     b.tables.push(Table { id: "sample".into(), title: "Samples and overlap".into(), columns: vec!["".into(), "Value".into()], rows: srows, footnotes: Vec::new() });
     if worst > 0.1 {
-        b.diagnostics.push(Diagnostic { id: "balance".into(), title: "Balance".into(), state: DiagnosticState::ReviewNeeded, message: format!("After {}, a covariate's standardized mean difference is still {} (above 0.1). Add interactions or squares of covariates to the score model, or use a caliper.", if spec.method == Method::Weighting { "weighting" } else { "matching" }, apa::num(worst, 2)) });
+        b.diagnostics.push(Diagnostic { id: "balance".into(), title: "Balance".into(), state: DiagnosticState::ReviewNeeded, message: format!("After {}, a covariate's standardized mean difference is still {} (above 0.1). Add interactions or squares of covariates to the score model{}.", if spec.method == Method::Weighting { "weighting" } else { "matching" }, apa::num(worst, 2), if spec.method == Method::Matching { ", or use a (narrower) caliper" } else { "" }) });
     } else {
         b.diagnostics.push(Diagnostic { id: "balance".into(), title: "Balance".into(), state: DiagnosticState::NoConcernDetected, message: format!("Every standardized mean difference is within 0.1 after {}.", if spec.method == Method::Weighting { "weighting" } else { "matching" }) });
     }
-    if spec.method == Method::Weighting && (rt.0 < 0.01 || rc.1 > 0.99 || rt.1 > 0.99 || rc.0 < 0.01) {
-        b.diagnostics.push(Diagnostic { id: "overlap".into(), title: "Overlap".into(), state: DiagnosticState::ReviewNeeded, message: "Some scores are below .01 or above .99: those cases get very large weights, and the estimate leans on a few of them. Look at the score ranges, or match instead.".into() });
+    if spec.method == Method::Weighting && n > 0 {
+        // Judged by the weights themselves: which case has the largest, and how much of its group's weight that is. A
+        // score near 0 or 1 matters only where it makes a large weight (a treated case near 0, a control near 1).
+        let imax = (0..n).fold(0, |a, i| if w[i] > w[a] { i } else { a });
+        let group_total: f64 = (0..n).filter(|&i| treated[i] == treated[imax]).map(|i| w[i]).sum();
+        let share = w[imax] / group_total;
+        set(&mut b, "weight.max", w[imax]);
+        set(&mut b, "weight.max.share", share);
+        let who = if treated[imax] { tl.clone() } else { cl.clone() };
+        if w[imax] > 10.0 || share > 0.1 {
+            b.diagnostics.push(Diagnostic { id: "overlap".into(), title: "Overlap".into(), state: DiagnosticState::ReviewNeeded, message: format!("The largest weight is {} (a {who} case with a score of {}), {}% of its group's total weight, so the estimate leans on a few cases. Look at the score ranges, simplify the score model, or match instead.", apa::num(w[imax], 2), apa::no_leading_zero(ps[imax], 3), apa::num(100.0 * share, 1)) });
+        } else {
+            b.diagnostics.push(Diagnostic { id: "overlap".into(), title: "Overlap".into(), state: DiagnosticState::NoConcernDetected, message: format!("The largest weight is {} ({}% of its group's total weight).", apa::num(w[imax], 2), apa::num(100.0 * share, 1)) });
+        }
     }
     // The scores of each group, as a dot plot.
     let groups = vec![(tl.clone(), (0..n).filter(|&i| treated[i]).map(|i| ps[i]).collect::<Vec<_>>()), (cl.clone(), (0..n).filter(|&i| !treated[i]).map(|i| ps[i]).collect::<Vec<_>>())];

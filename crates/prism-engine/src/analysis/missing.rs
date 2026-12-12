@@ -21,7 +21,9 @@ use crate::result::{CaseAccounting, ResultBundle, Table};
 
 pub const PATTERNS: &str = "missing.patterns";
 pub const MI_REGRESSION: &str = "missing.mi_regression";
-pub const METHOD_VERSION: u32 = 1;
+/// 3: covariance matrices are inverted on the correlation scale and EM converges on each variable's own scale, so
+/// variables in large units no longer drop Little's test; the note says when the test isn't computed.
+pub const METHOD_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PatternsSpec {
@@ -38,6 +40,18 @@ fn values(ds: &Dataset, name: &str) -> Result<Vec<Option<f64>>> {
 }
 
 /// Maximum likelihood mean and covariance of multivariate normal data with missing values, by EM.
+/// The inverse of a covariance matrix, found on its correlation scale: variables in very different units (dollars
+/// beside a 0/1 code) would otherwise look singular to a tolerance set by the largest entry.
+fn invert_cov(s: &Mat) -> Option<Mat> {
+    let d: Vec<f64> = s.iter().enumerate().map(|(i, r)| r[i].sqrt()).collect();
+    if d.iter().any(|v| !(v.is_finite() && *v > 0.0)) {
+        return None;
+    }
+    let r: Mat = s.iter().enumerate().map(|(i, row)| row.iter().enumerate().map(|(j, v)| v / (d[i] * d[j])).collect()).collect();
+    let inv = invert(&r)?;
+    Some(inv.iter().enumerate().map(|(i, row)| row.iter().enumerate().map(|(j, v)| v / (d[i] * d[j])).collect()).collect())
+}
+
 pub fn em(rows: &[Vec<Option<f64>>], p: usize) -> Option<(Vec<f64>, Mat)> {
     let n = rows.len() as f64;
     let mut mu: Vec<f64> = (0..p).map(|j| { let v: Vec<f64> = rows.iter().filter_map(|r| r[j]).collect(); v.iter().sum::<f64>() / v.len() as f64 }).collect();
@@ -52,7 +66,7 @@ pub fn em(rows: &[Vec<Option<f64>>], p: usize) -> Option<(Vec<f64>, Mat)> {
             let mut extra = vec![vec![0.0; p]; p];
             if !m.is_empty() {
                 let soo: Mat = o.iter().map(|&a| o.iter().map(|&c| sigma[a][c]).collect()).collect();
-                let inv = if o.is_empty() { Vec::new() } else { invert(&soo)? };
+                let inv = if o.is_empty() { Vec::new() } else { invert_cov(&soo)? };
                 // Regression of the missing on the observed: B = S_mo S_oo⁻¹.
                 let bm: Mat = m.iter().map(|&a| (0..o.len()).map(|k| o.iter().enumerate().map(|(l, &c)| sigma[a][c] * inv[l][k]).sum()).collect()).collect();
                 for (mi, &a) in m.iter().enumerate() {
@@ -73,7 +87,10 @@ pub fn em(rows: &[Vec<Option<f64>>], p: usize) -> Option<(Vec<f64>, Mat)> {
         }
         let new_mu: Vec<f64> = t1.iter().map(|v| v / n).collect();
         let new_sigma: Mat = (0..p).map(|a| (0..p).map(|c| t2[a][c] / n - new_mu[a] * new_mu[c]).collect()).collect();
-        let change = new_mu.iter().zip(&mu).map(|(a, b)| (a - b).abs()).chain(new_sigma.iter().flatten().zip(sigma.iter().flatten()).map(|(a, b)| (a - b).abs())).fold(0.0, f64::max);
+        // The change on each variable's own scale (relative to its standard deviation or variance), so a variable in
+        // large units doesn't keep EM going on rounding alone.
+        let sd: Vec<f64> = (0..p).map(|a| new_sigma[a][a].abs().sqrt().max(1e-300)).collect();
+        let change = new_mu.iter().zip(&mu).enumerate().map(|(a, (x, y))| (x - y).abs() / sd[a]).chain((0..p).flat_map(|a| (0..p).map(move |c| (a, c))).map(|(a, c)| (new_sigma[a][c] - sigma[a][c]).abs() / (sd[a] * sd[c]))).fold(0.0, f64::max);
         mu = new_mu;
         sigma = new_sigma;
         if change < 1e-12 {
@@ -93,7 +110,7 @@ pub fn patterns(ds: &Dataset, spec: &PatternsSpec) -> Result<ResultBundle> {
     let n = cols[0].len();
     let rows: Vec<Vec<Option<f64>>> = (0..n).map(|r| cols.iter().map(|c| c[r]).collect()).collect();
     let note = "Missing values are empty cells and user-missing codes. Little's MCAR test uses the numeric variables' maximum likelihood means and covariances from the EM algorithm; it tests whether the means of the observed values differ across the missingness patterns more than chance allows. Computed by PrismStatistics.".to_string();
-    let mut b = common::bundle(PATTERNS, METHOD_VERSION, format!("Missing Data Patterns: {}", labels.join(", ")), serde_json::to_value(spec).expect("a spec always serializes"), CaseAccounting { total: n, analyzed: n, excluded: Vec::new() }, note);
+    let mut b = common::bundle(PATTERNS, METHOD_VERSION, format!("Missing Data Patterns: {}", labels.join(", ")), serde_json::to_value(spec).expect("a spec always serializes"), CaseAccounting { by_variable: false, total: n, analyzed: n, excluded: Vec::new() }, note);
     set(&mut b, "n", n as f64);
     set(&mut b, "p", p as f64);
     let mut rows_v = Vec::new();
@@ -149,12 +166,15 @@ pub fn patterns(ds: &Dataset, spec: &PatternsSpec) -> Result<ResultBundle> {
                 let nj = vals.len() as f64;
                 let means: Vec<f64> = (0..o.len()).map(|k| vals.iter().map(|v| v[k]).sum::<f64>() / nj).collect();
                 let s: Mat = o.iter().map(|&a| o.iter().map(|&c| sigma[a][c]).collect()).collect();
-                let Some(inv) = invert(&s) else { ok = false; break };
+                let Some(inv) = invert_cov(&s) else { ok = false; break };
                 let dvec: Vec<f64> = o.iter().enumerate().map(|(k, &a)| means[k] - mu[a]).collect();
                 d2 += nj * (0..o.len()).map(|a| (0..o.len()).map(|c| dvec[a] * inv[a][c] * dvec[c]).sum::<f64>()).sum::<f64>();
                 df += o.len();
             }
             let df = df as f64 - q as f64;
+            if !ok || df <= 0.0 {
+                little_missing(&mut b, if ok { "the missingness patterns leave no degrees of freedom" } else { "the observed variables' covariance matrix is singular in some pattern (a variable may be constant there, or one a combination of others)" });
+            }
             if ok && df > 0.0 {
                 let pv = chisq_sf(d2, df);
                 set(&mut b, "little.chi2", d2);
@@ -169,9 +189,18 @@ pub fn patterns(ds: &Dataset, spec: &PatternsSpec) -> Result<ResultBundle> {
                     footnotes: vec![format!("Numeric variables only ({q}). A significant result is evidence that the values are not missing completely at random; a non-significant one does not show that they are.")],
                 });
             }
+        } else {
+            little_missing(&mut b, "the EM algorithm found no maximum likelihood covariance matrix");
         }
+    } else {
+        little_missing(&mut b, if q < 2 { "it needs at least two numeric variables" } else { "there are too few cases for the numeric variables" });
     }
     Ok(b)
+}
+
+/// Says in the method note why Little's MCAR test isn't in the result, rather than leaving it out without a word.
+fn little_missing(b: &mut ResultBundle, why: &str) {
+    b.method_note = b.method_note.replace(" Computed by PrismStatistics.", &format!(" Little's MCAR test was not computed: {why}. Computed by PrismStatistics."));
 }
 
 // ---------------------------------------------------------------- Multiple imputation
@@ -235,6 +264,14 @@ pub fn pool(q: &[f64], u: &[f64], dfcom: f64) -> Pooled {
     let fmi = (riv + 2.0 / (df + 3.0)) / (1.0 + riv);
     Pooled { estimate: qbar, within: ubar, between: b, total: t, df, fmi, riv }
 }
+/// A column's mean and standard deviation (1 when it has no spread), for centring and scaling a predictor.
+fn center_scale(c: &[f64]) -> (f64, f64) {
+    let n = c.len().max(1) as f64;
+    let m = c.iter().sum::<f64>() / n;
+    let sd = (c.iter().map(|v| (v - m).powi(2)).sum::<f64>() / n).sqrt();
+    (m, if sd > 0.0 && sd.is_finite() { sd } else { 1.0 })
+}
+
 
 /// Standard normal draws (Box-Muller).
 fn normal(rng: &mut SplitMix64) -> f64 {
@@ -265,7 +302,10 @@ fn impute(cols: &[Vec<Option<f64>>], iterations: usize, rng: &mut SplitMix64) ->
         for &j in &with_missing {
             let obs: Vec<usize> = (0..n).filter(|&i| cols[j][i].is_some()).collect();
             let preds: Vec<usize> = (0..p).filter(|&k| k != j).collect();
-            let row = |i: usize| -> Vec<f64> { std::iter::once(1.0).chain(preds.iter().map(|&k| data[k][i])).collect() };
+            // Each predictor centred and scaled, so that X'X stays well conditioned when a variable is in large units
+            // (pay in dollars beside a 1-5 rating); the model and its fitted values are the same.
+            let scale: Vec<(f64, f64)> = data.iter().map(|c| center_scale(c)).collect();
+            let row = |i: usize| -> Vec<f64> { std::iter::once(1.0).chain(preds.iter().map(|&k| (data[k][i] - scale[k].0) / scale[k].1)).collect() };
             let k = preds.len() + 1;
             let mut xtx = vec![vec![0.0; k]; k];
             let mut xty = vec![0.0; k];
@@ -329,7 +369,7 @@ pub fn mi_regression(ds: &Dataset, spec: &MiSpec) -> Result<ResultBundle> {
         spec.seed,
         if spec.auxiliary.is_empty() { String::new() } else { format!(", with {} auxiliary variable{}", spec.auxiliary.len(), if spec.auxiliary.len() == 1 { "" } else { "s" }) }
     );
-    let mut b = common::bundle(MI_REGRESSION, METHOD_VERSION, format!("Multiple Imputation Regression: {}", labels[0]), serde_json::to_value(spec).expect("a spec always serializes"), CaseAccounting { total: n_all, analyzed: n, excluded: if n < n_all { vec![crate::result::Exclusion { reason: "every variable missing".into(), count: n_all - n }] } else { Vec::new() } }, note);
+    let mut b = common::bundle(MI_REGRESSION, METHOD_VERSION, format!("Multiple Imputation Regression: {}", labels[0]), serde_json::to_value(spec).expect("a spec always serializes"), CaseAccounting { by_variable: false, total: n_all, analyzed: n, excluded: if n < n_all { vec![crate::result::Exclusion { reason: "every variable missing".into(), count: n_all - n }] } else { Vec::new() } }, note);
     set_text(&mut b, "y.label", labels[0].clone());
     set(&mut b, "n", n as f64);
     set(&mut b, "m", spec.imputations as f64);

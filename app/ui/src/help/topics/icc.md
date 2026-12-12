@@ -12,7 +12,7 @@ Choose **Analyze › Scale › Intraclass Correlation**. Move one variable per r
 
 ## Options
 - **Model**: Two-way (default; the same raters rate every subject) or One-way (different raters for different subjects).
-- **Type**: Absolute agreement (default) or Consistency (two-way only). Absolute agreement counts a rater who is always two points higher as disagreeing; consistency only asks whether raters rank subjects the same way.
+- **Type** (two-way model only): Absolute agreement (default) or Consistency. The one-way model has only agreement, ICC(1), so the choice is hidden when One-way is chosen. Absolute agreement counts a rater who is always two points higher as disagreeing; consistency only asks whether raters rank subjects the same way.
 - **Unit**: Single rater (default) or Average of the raters. Use the average when your final scores will be the mean of the raters.
 - **Confidence interval (%)**: 95.
 

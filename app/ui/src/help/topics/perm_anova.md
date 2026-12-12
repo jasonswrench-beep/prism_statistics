@@ -6,6 +6,7 @@ A permutation version of one-way ANOVA: tests whether three or more groups diffe
 - One grouping factor and a numeric outcome, when you don't want to rely on normality, especially with small groups.
 - It uses the familiar F statistic; only the p value is found differently.
 - With larger samples and roughly normal data, the regular **One-Way ANOVA** under Compare Means gives nearly the same p value plus effect sizes and post hoc tests. For a rank-based test, use **Kruskal-Wallis**.
+- It tests means, so outliers sway it as much as the ANOVA: with outliers, use **Robust ANOVA** (trimmed means) or **Kruskal-Wallis** instead.
 
 ## How to run it
 Choose **Analyze › Permutation Tests › One-Way ANOVA**. Put the numeric outcome in **Outcome** and the grouping variable in **Factor**.

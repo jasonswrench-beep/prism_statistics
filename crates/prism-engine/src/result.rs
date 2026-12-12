@@ -57,6 +57,10 @@ pub struct CaseAccounting {
     pub total: usize,
     pub analyzed: usize,
     pub excluded: Vec<Exclusion>,
+    /// Each variable uses its own valid values (Descriptives of several variables): `analyzed` counts the cases with a
+    /// value in any of them, and each variable's own N is in the table.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub by_variable: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

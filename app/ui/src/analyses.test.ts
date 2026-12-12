@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ANALYSES, dialogFor, optionShown, parseKey, restore, roiValues } from './analyses';
+import { ANALYSES, dialogFor, optionShown, parseKey, problem, restore, roiValues } from './analyses';
 
 // The arguments each dialog would send, as recorded in a project. Reopening a result (Settings…) must give a dialog that
 // sends exactly these again.
@@ -194,4 +194,55 @@ test('roles set in Variable View fill a new dialog where the boxes take them, an
   assert.deepEqual(fromRoles(ANALYSES.regression, vars.map((v) => ({ ...v, role: null }))), {});
   const anova = fromRoles(ANALYSES.anova_oneway, vars);
   assert.ok(Object.values(anova).flat().includes('group'), JSON.stringify(anova));
+});
+
+test('a number left empty where the hint says it may be is not an error', () => {
+  const filled = (id: string, roles: Record<string, string[]>) => {
+    const def = ANALYSES[id];
+    const options = Object.fromEntries(def.options.map((o) => [o.key, o.default]));
+    return problem(def, { roles, pairs: {}, groups: {}, references: {}, options });
+  };
+  assert.equal(filled('factor', { variables: ['a', 'b', 'c', 'd'] }), null);
+  const pen = filled('penalized', { dependent: ['y'], covariates: ['a', 'b'], factors: [] });
+  assert.ok(!pen || !pen.includes('must be a number'), pen ?? '');
+});
+
+test('a random slope placed only in its own box is a fixed effect too', () => {
+  const def = ANALYSES.mixed_model;
+  const c = restore(def, { dependent: 'Reaction', covariates: [], factors: [], group: 'Subject', random_slopes: ['Days'], reml: true, level: 0.95 });
+  assert.deepEqual(c.roles.covariates, []);
+  assert.deepEqual((def.build(c) as { covariates: string[] }).covariates, ['Days']);
+});
+
+test('a hidden number option is not checked, and optional ones may stay empty', () => {
+  for (const [id, args] of [
+    ['propensity', SAMPLES.propensity],
+    ['ts_acf', SAMPLES.ts_acf],
+    ['ts_smooth', SAMPLES.ts_smooth],
+  ] as const) {
+    const def = ANALYSES[id];
+    const c = restore(def, args);
+    for (const o of def.options) if (o.type === 'number' && o.default === '') c.options[o.key] = '';
+    if (id === 'propensity') {
+      c.options.method = 'weighting';
+      c.options.caliper = 'not a number';
+    }
+    assert.equal(problem(def, c), null, id);
+  }
+});
+
+test('an individuals chart keeps its sample label', () => {
+  const def = ANALYSES.spc;
+  const args = { chart: 'imr', measures: ['rate'], label: 'day', nsigmas: 3, run_length: 8, lsl: null, usl: null, target: null };
+  assert.deepEqual(def.build(restore(def, args)), args);
+});
+
+test('a hold-out of 0% or an empty box means no split, and an empty box does not stop Run', () => {
+  const def = ANALYSES.tree;
+  const c = restore(def, { dependent: 'y', predictors: ['x'] });
+  c.options.holdout_percent = '0';
+  assert.equal((def.build(c) as Record<string, unknown>).holdout, undefined);
+  c.options.holdout_percent = '';
+  c.roles.test_marker = ['test'];
+  assert.deepEqual((def.build(c) as Record<string, unknown>).holdout, { variable: 'test' });
 });

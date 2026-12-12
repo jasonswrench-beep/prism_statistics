@@ -26,7 +26,7 @@ One **Bootstrap** table with a row per variable, pair or term:
 - **BCa** interval: corrected for bias and skew; usually the better one to report.
 - **Resamples used**: the resamples in which the statistic could be computed.
 
-More resamples make the interval ends more stable. Report the seed so others can repeat your numbers.
+More resamples make the interval ends more stable. The **Number of resamples** check draws them all again with the next seed and reports how far the interval ends move, in standard errors. More than a quarter of a standard error asks for more resamples; a BCa interval that moves far more than the percentile interval rests on a few extreme resamples (long-tailed data such as pay), so report the percentile interval instead. Report the seed so others can repeat your numbers.
 
 ## Checked against
 The interval arithmetic follows R's `boot` package; the estimates are checked against R's `mean()`, `median()`, `sd()`, `cor()` and `lm()`.

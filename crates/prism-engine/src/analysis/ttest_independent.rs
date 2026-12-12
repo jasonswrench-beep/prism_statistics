@@ -13,7 +13,7 @@ use crate::model::{format_code, Dataset, NumericCell};
 use crate::result::{CaseAccounting, Cell, Diagnostic, DiagnosticState, Exclusion, Field, ResultBundle, Status, Table};
 
 pub const METHOD_ID: &str = "ttest.independent";
-pub const METHOD_VERSION: u32 = 2;
+pub const METHOD_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -103,7 +103,7 @@ fn run_one(ds: &Dataset, spec: &Spec, group_var: &crate::model::Variable, groups
 
     let label1 = group_var.value_text(c1);
     let label2 = group_var.value_text(c2);
-    let cases = CaseAccounting {
+    let cases = CaseAccounting { by_variable: false,
         total: ys.len(),
         analyzed: x1.len() + x2.len(),
         excluded: excluded.into_iter().map(|(reason, count)| Exclusion { reason: reason.to_string(), count }).collect(),
@@ -268,19 +268,19 @@ fn run_one(ds: &Dataset, spec: &Spec, group_var: &crate::model::Variable, groups
     bundle.diagnostics.push(match spec.estimator {
         Estimator::Welch => Diagnostic {
             id: "variances".into(),
-            title: "Unequal spread".into(),
+            title: "Equal spread".into(),
             state: DiagnosticState::NoConcernDetected,
             message: format!("Welch's test doesn't assume equal spread. The larger SD is {} times the smaller.", crate::apa::num(ratio, 2)),
         },
         Estimator::Student if ratio > 2.0 => Diagnostic {
             id: "variances".into(),
-            title: "Unequal spread".into(),
+            title: "Equal spread".into(),
             state: DiagnosticState::ReviewNeeded,
             message: format!("The larger SD is {} times the smaller, and Student's test assumes equal spread. Welch's test is one click away.", crate::apa::num(ratio, 2)),
         },
         Estimator::Student => Diagnostic {
             id: "variances".into(),
-            title: "Unequal spread".into(),
+            title: "Equal spread".into(),
             state: DiagnosticState::NoConcernDetected,
             message: format!("The larger SD is {} times the smaller.", crate::apa::num(ratio, 2)),
         },

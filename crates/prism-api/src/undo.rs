@@ -56,6 +56,7 @@ pub(crate) fn label(command: &str) -> Option<&'static str> {
         "load_sas_catalog" => "Value labels from catalog",
         "run_script" => "Run script",
         "clear_results" => "Clear output",
+        "replace_results" => "Change result settings",
         _ => return None,
     })
 }
@@ -122,7 +123,7 @@ impl Session {
             if self.edits != edits {
                 let had = seqs(&before);
                 let added: Vec<u32> = seqs(now).into_iter().filter(|s| !had.contains(s)).collect();
-                self.undo.push(Step { label: label(command).unwrap_or_default().to_string(), snapshot: before, remove: added, restore: Vec::new(), results: command == "clear_results" });
+                self.undo.push(Step { label: label(command).unwrap_or_default().to_string(), snapshot: before, remove: added, restore: Vec::new(), results: matches!(command, "clear_results" | "replace_results") });
                 if self.undo.len() > DEPTH {
                     self.undo.remove(0);
                 }

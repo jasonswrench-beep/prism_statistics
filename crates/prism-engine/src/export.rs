@@ -146,6 +146,39 @@ pub fn runs(text: &str) -> Vec<Run> {
     out
 }
 
+/// A paragraph for plain-text places (the console, the clipboard): `*italic*` markers stay, as Markdown reads them, and
+/// each `<sub>x</sub>` becomes Unicode subscripts when every character has one (*M*ₜ, η²ₚ) or plain text when not (*d*z),
+/// so no raw HTML tags are shown.
+pub fn plain_subscripts(text: &str) -> String {
+    runs(text)
+        .iter()
+        .map(|r| {
+            if r.italic {
+                format!("*{}*", r.text)
+            } else if r.sub {
+                subscript(&r.text).unwrap_or_else(|| r.text.clone())
+            } else {
+                r.text.clone()
+            }
+        })
+        .collect()
+}
+
+/// `s` in Unicode subscript characters, when each has one.
+pub fn subscript(s: &str) -> Option<String> {
+    s.chars()
+        .map(|c| {
+            Some(match c {
+                '0'..='9' => char::from_u32(0x2080 + (c as u32 - '0' as u32))?,
+                'a' => 'ₐ', 'e' => 'ₑ', 'h' => 'ₕ', 'i' => 'ᵢ', 'j' => 'ⱼ', 'k' => 'ₖ', 'l' => 'ₗ', 'm' => 'ₘ', 'n' => 'ₙ', 'o' => 'ₒ',
+                'p' => 'ₚ', 'r' => 'ᵣ', 's' => 'ₛ', 't' => 'ₜ', 'u' => 'ᵤ', 'v' => 'ᵥ', 'x' => 'ₓ', '+' => '₊', '-' => '₋', '=' => '₌',
+                '(' => '₍', ')' => '₎',
+                _ => return None,
+            })
+        })
+        .collect()
+}
+
 /// Statistical symbols that APA sets in italics when they head a column.
 const SYMBOLS: [&str; 20] = ["t", "F", "p", "df", "df1", "df2", "N", "n", "M", "SD", "SE", "r", "rho", "B", "U", "V", "H", "z", "R", "R²"];
 
@@ -170,7 +203,7 @@ pub fn cases_line(b: &ResultBundle) -> String {
     if b.method_id == crate::analysis::teaching::SIMULATION {
         return "Simulation: no data used.".into();
     }
-    let mut s = format!("{} of {} cases analyzed", b.cases.analyzed, b.cases.total);
+    let mut s = format!("{} of {} cases analyzed{}", b.cases.analyzed, b.cases.total, if b.cases.by_variable { ", each variable on its own valid values (its N is in the table)" } else { "" });
     if !b.cases.excluded.is_empty() {
         s += &format!("; excluded: {}", b.cases.excluded.iter().map(|e| format!("{} ({})", e.reason, e.count)).collect::<Vec<_>>().join(", "));
     }
@@ -501,6 +534,11 @@ pub fn docx(header: &Header, items: &[Item]) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plain_text_paragraphs_show_no_tags() {
+        assert_eq!(plain_subscripts("(*M*<sub>t</sub> = 3.20), *d*<sub>z</sub> = 0.45, η²<sub>p</sub> = .10, σ²<sub>3</sub>"), "(*M*ₜ = 3.20), *d*z = 0.45, η²ₚ = .10, σ²₃");
+    }
 
     #[test]
     fn markup_becomes_runs() {

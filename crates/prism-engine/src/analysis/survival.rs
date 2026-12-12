@@ -17,12 +17,13 @@ use crate::apa;
 use crate::chart::{self, Chart};
 use crate::error::{Error, Result};
 use crate::model::Dataset;
-use crate::result::{Cell, ResultBundle, Table};
+use crate::result::{Cell, Diagnostic, DiagnosticState, ResultBundle, Table};
 
 pub const KM: &str = "surv.km";
 pub const COX: &str = "surv.cox";
 pub const ROC: &str = "roc.analysis";
-pub const METHOD_VERSION: u32 = 1;
+/// 2: Cox regression tests proportional hazards (as cox.zph).
+pub const METHOD_VERSION: u32 = 2;
 
 fn default_level() -> f64 {
     0.95
@@ -174,7 +175,9 @@ pub fn km(ds: &Dataset, spec: &KmSpec) -> Result<ResultBundle> {
                 set(&mut b, format!("{key}.{f}"), v);
             }
         }
-        summary.push(vec![text(&name), count(c.n), count(c.events), opt(med, 2), opt(med_lo, 2), opt(med_hi, 2)]);
+        // Times recorded as whole numbers are shown as such (29, not 29.00).
+        let d = if times.iter().all(|t| t.fract() == 0.0) { 0 } else { 2 };
+        summary.push(vec![text(&name), count(c.n), count(c.events), opt(med, d), opt(med_lo, d), opt(med_hi, d)]);
         for (k, s) in c.steps.iter().enumerate() {
             if k == 0 {
                 set(&mut b, format!("{key}.first.surv"), s.4);
@@ -307,6 +310,72 @@ fn cox_ll(beta: &[f64], t: &[f64], e: &[bool], x: &[Vec<f64>]) -> (f64, Vec<f64>
     (ll, g, h)
 }
 
+/// The proportional-hazards test of R's cox.zph (survival 3, transform "km"): a score test, at the fitted
+/// coefficients, for adding each predictor times g(t), with g the left-continuous Kaplan-Meier curve of all cases at the
+/// event time. Within a time every case shares g(t), so the scores and information of the added terms are each event
+/// time's own (Efron's for ties) weighted by g(t) and g(t)². Returns each predictor's chi-square (1 df) and the global
+/// one (p df).
+fn ph_test(beta: &[f64], t: &[f64], e: &[bool], x: &[Vec<f64>]) -> Option<(Vec<f64>, f64)> {
+    let p = beta.len();
+    let n = t.len();
+    let w: Vec<f64> = (0..n).map(|i| (0..p).map(|j| beta[j] * x[j][i]).sum::<f64>().exp()).collect();
+    let mut times: Vec<f64> = (0..n).filter(|&i| e[i]).map(|i| t[i]).collect();
+    times.sort_by(f64::total_cmp);
+    times.dedup();
+    let q = 2 * p;
+    let mut u = vec![0.0; q];
+    let mut info = vec![vec![0.0; q]; q];
+    let mut km = 1.0;
+    for &tt in &times {
+        let risk: Vec<usize> = (0..n).filter(|&i| t[i] >= tt).collect();
+        let dead: Vec<usize> = (0..n).filter(|&i| t[i] == tt && e[i]).collect();
+        let d = dead.len() as f64;
+        let g = km;
+        km *= 1.0 - d / risk.len() as f64;
+        let s0r: f64 = risk.iter().map(|&i| w[i]).sum();
+        let s0d: f64 = dead.iter().map(|&i| w[i]).sum();
+        let s1r: Vec<f64> = (0..p).map(|j| risk.iter().map(|&i| w[i] * x[j][i]).sum()).collect();
+        let s1d: Vec<f64> = (0..p).map(|j| dead.iter().map(|&i| w[i] * x[j][i]).sum()).collect();
+        let mut ut = vec![0.0; p];
+        let mut it = vec![vec![0.0; p]; p];
+        for &i in &dead {
+            for j in 0..p {
+                ut[j] += x[j][i];
+            }
+        }
+        for l in 0..dead.len() {
+            let f = l as f64 / d;
+            let phi = s0r - f * s0d;
+            let a: Vec<f64> = (0..p).map(|j| (s1r[j] - f * s1d[j]) / phi).collect();
+            for j in 0..p {
+                ut[j] -= a[j];
+                for k in 0..p {
+                    let s2 = risk.iter().map(|&i| w[i] * x[j][i] * x[k][i]).sum::<f64>() - f * dead.iter().map(|&i| w[i] * x[j][i] * x[k][i]).sum::<f64>();
+                    it[j][k] += s2 / phi - a[j] * a[k];
+                }
+            }
+        }
+        for j in 0..p {
+            u[j] += ut[j];
+            u[p + j] += g * ut[j];
+            for k in 0..p {
+                info[j][k] += it[j][k];
+                info[j][p + k] += g * it[j][k];
+                info[p + j][k] += g * it[j][k];
+                info[p + j][p + k] += g * g * it[j][k];
+            }
+        }
+    }
+    // The coefficients' own scores are zero at the fit; they stay free in each test.
+    let test = |idx: &[usize]| -> Option<f64> {
+        let m: Mat = idx.iter().map(|&a| idx.iter().map(|&c| info[a][c]).collect()).collect();
+        let inv = invert(&m)?;
+        Some(idx.iter().enumerate().map(|(a, &ia)| idx.iter().enumerate().map(|(c, &ic)| u[ia] * inv[a][c] * u[ic]).sum::<f64>()).sum())
+    };
+    let each: Option<Vec<f64>> = (0..p).map(|j| test(&(0..p).chain([p + j]).collect::<Vec<_>>())).collect();
+    Some((each?, test(&(0..q).collect::<Vec<_>>())?))
+}
+
 pub fn cox(ds: &Dataset, spec: &CoxSpec) -> Result<ResultBundle> {
     check_level(spec.level)?;
     if spec.covariates.is_empty() && spec.factors.is_empty() {
@@ -394,7 +463,33 @@ pub fn cox(ds: &Dataset, spec: &CoxSpec) -> Result<ResultBundle> {
     set(&mut b, "df", df);
     set(&mut b, "loglik", ll);
     b.tables.push(Table { id: "tests".into(), title: "Tests of the model".into(), columns: vec!["Test".into(), "Chi-square".into(), "df".into(), "p".into()], rows: rows_f, footnotes: Vec::new() });
-    b.diagnostics.push(not_assessed("ph", "Proportional hazards", "The model assumes each predictor multiplies the hazard by the same amount at every time. Compare Kaplan-Meier curves by group: curves that cross suggest the assumption fails."));
+    match ph_test(&beta, &t, &e, &x) {
+        Some((each, global)) => {
+            let mut rows_ph = Vec::new();
+            let mut flagged = Vec::new();
+            for j in 0..p {
+                let pv = chisq_sf(each[j], 1.0);
+                set(&mut b, format!("term.{}.ph.chi2", j + 1), each[j]);
+                set(&mut b, format!("term.{}.ph.p", j + 1), pv);
+                if pv < 0.05 {
+                    flagged.push(pr.names[j].clone());
+                }
+                rows_ph.push(vec![text(&pr.names[j]), num(each[j], 3), num(1.0, 0), common::p(pv)]);
+            }
+            let gp = chisq_sf(global, df);
+            set(&mut b, "ph.chi2", global);
+            set(&mut b, "ph.p", gp);
+            rows_ph.push(vec![text("Global"), num(global, 3), num(df, 0), common::p(gp)]);
+            b.tables.push(Table { id: "ph".into(), title: "Test of proportional hazards".into(), columns: vec!["Predictor".into(), "Chi-square".into(), "df".into(), "p".into()], rows: rows_ph, footnotes: vec!["Score tests for each predictor's effect changing with time (times the Kaplan-Meier curve), as R's cox.zph. A small p value suggests the hazard ratio is not the same at every time.".into()] });
+            let (state, message) = if flagged.is_empty() && gp >= 0.05 {
+                (DiagnosticState::NoConcernDetected, format!("No predictor's effect changed detectably with time (global χ²({}) = {}, p {}).", apa::plain(df), apa::num(global, 2), apa::p_clause(gp)))
+            } else {
+                (DiagnosticState::ReviewNeeded, format!("The hazard ratio may change with time{} (global χ²({}) = {}, p {}). Look at the Kaplan-Meier curves by group, model the effect as changing with time, or stratify by that variable.", if flagged.is_empty() { String::new() } else { format!(" for {}", apa::series(&flagged)) }, apa::plain(df), apa::num(global, 2), apa::p_clause(gp)))
+            };
+            b.diagnostics.push(Diagnostic { id: "ph".into(), title: "Proportional hazards".into(), state, message });
+        }
+        None => b.diagnostics.push(not_assessed("ph", "Proportional hazards", "The test of proportional hazards could not be computed (its information matrix is singular). Compare Kaplan-Meier curves by group: curves that cross suggest the assumption fails.")),
+    }
     Ok(b)
 }
 
@@ -497,6 +592,6 @@ pub fn roc(ds: &Dataset, spec: &RocSpec) -> Result<ResultBundle> {
 struct CaseAccountingShim;
 impl CaseAccountingShim {
     fn all(total: usize) -> crate::result::CaseAccounting {
-        crate::result::CaseAccounting { total, analyzed: total, excluded: Vec::new() }
+        crate::result::CaseAccounting { by_variable: false, total, analyzed: total, excluded: Vec::new() }
     }
 }

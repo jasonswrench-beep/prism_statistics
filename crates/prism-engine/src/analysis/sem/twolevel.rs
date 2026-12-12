@@ -513,7 +513,9 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     for (i, &u) in bi.iter().enumerate() {
         mu_all[u] += h1ib.mean[i];
     }
-    let h1mv: Vec<f64> = v.iter().map(|&u| mu_all[u]).collect();
+    // A variable with a between part has its within mean at 0 (its mean is the between one): a fixed predictor named at
+    // both levels must not take the overall mean at level 1 as well.
+    let h1mv: Vec<f64> = v.iter().enumerate().map(|(i, &u)| if both[i] { 0.0 } else { mu_all[u] }).collect();
     let h1mb: Vec<f64> = bi.iter().map(|&u| mu_all[u]).collect();
 
     // The model: fixed predictors at the saturated estimates; started from them.
@@ -545,7 +547,10 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     let q = pair.q() as f64;
     let (nxw, nxb) = (pair.w.xvars.len() as f64, pair.b.xvars.len() as f64);
     let (pvf, pbf) = (pv as f64, pb as f64);
-    let moments_n = pvf * (pvf + 1.0) / 2.0 + pbf * (pbf + 1.0) / 2.0 + vars.len() as f64 - (nxw * (nxw + 1.0) / 2.0 + nxw) - (nxb * (nxb + 1.0) / 2.0 + nxb);
+    // The fixed predictors' moments are not modeled. A mean is counted once per variable, so a predictor fixed at both
+    // levels gives up one mean, not two.
+    let nxw_means = pair.w.xvars.iter().filter(|&&i| !both[i]).count() as f64;
+    let moments_n = pvf * (pvf + 1.0) / 2.0 + pbf * (pbf + 1.0) / 2.0 + vars.len() as f64 - (nxw * (nxw + 1.0) / 2.0 + nxw_means) - (nxb * (nxb + 1.0) / 2.0 + nxb);
     let df = moments_n - q;
     let chisq = (2.0 * (f1.ll - f.ll)).max(0.0);
     let (bchisq, bdf) = match &fb {

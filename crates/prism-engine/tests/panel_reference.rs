@@ -124,3 +124,32 @@ fn two_way_and_time_random_effects() {
     let b = prism_engine::analysis::panel::run(&e, &serde_json::from_value(spec("twoways")).unwrap()).unwrap();
     assert!(matches!(b.status, prism_engine::result::Status::Failed { .. }), "{:?}", b.status);
 }
+
+#[test]
+fn tests_for_time_and_two_way_effects_and_a_predictor_fixed_within_firms() {
+    let g = data("grunfeld.csv");
+    // The specification tests are for the model's own effects.
+    let b = run(&g, grunfeld("within", serde_json::json!({ "effect": "twoways" })));
+    assert!(compare(&b, "g2", 1e-8) >= 7);
+    assert_eq!(b.text("tests.effect").as_deref(), Some("individual and time"));
+    let text = paragraph(&b).unwrap();
+    assert!(text.contains("for individual and time effects") && text.contains("Individual and time effects were"), "{text}");
+    let b = run(&g, grunfeld("within", serde_json::json!({ "effect": "time" })));
+    assert!(compare(&b, "gt", 1e-8) >= 9);
+    // Random effects estimate a predictor that does not vary within firms; the tests use the slopes both models have.
+    let mut gc = g.clone();
+    let firm = prism_engine::analysis::common::numeric(&gc, "firm").unwrap();
+    let big: Vec<Option<f64>> = firm.iter().map(|s| s.value().map(|f| if f <= 5.0 { 1.0 } else { 0.0 })).collect();
+    gc.add_variable("big", prism_engine::Column::Numeric(big)).unwrap();
+    let spec = |m: &str| serde_json::json!({ "dependent": "inv", "covariates": ["value", "capital", "big"], "individual": "firm", "time": "year", "model": m });
+    let b = run(&gc, spec("random"));
+    assert!(compare(&b, "grandomc", 1e-8) > 20);
+    assert!(compare(&b, "gc", 1e-8) >= 9);
+    // Fixed effects cannot, and say which predictor and why; a failed model analyzes no cases.
+    let w = panel::run(&gc, &serde_json::from_value(spec("within")).unwrap()).unwrap();
+    match &w.status {
+        Status::Failed { reason } => assert!(reason.contains("big does not vary within individuals"), "{reason}"),
+        s => panic!("{s:?}"),
+    }
+    assert_eq!(w.cases.analyzed, 0);
+}

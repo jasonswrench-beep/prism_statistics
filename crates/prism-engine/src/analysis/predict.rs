@@ -30,7 +30,8 @@ use crate::model::Dataset;
 use crate::result::{Diagnostic, DiagnosticState, ResultBundle, Table};
 
 pub const PREDICT: &str = "predict.penalized";
-pub const METHOD_VERSION: u32 = 1;
+/// 3: test cases are set aside before cases without a fold are dropped, so a test case needs no fold.
+pub const METHOD_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
@@ -352,17 +353,6 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     } else {
         regression::prepare(ds, &reg)?
     };
-    // Folds from a fold variable, if given (cases without one are dropped).
-    let given: Option<Vec<Slot<f64>>> = spec.fold_variable.as_ref().map(|f| numeric(ds, f)).transpose()?;
-    if let Some(g) = &given {
-        let keep: Vec<usize> = (0..pr.used.len()).filter(|&i| g[pr.used[i]].value().is_some()).collect();
-        for _ in 0..pr.used.len() - keep.len() {
-            pr.tally.add("no fold");
-        }
-        pr.y = keep.iter().map(|&i| pr.y[i]).collect();
-        pr.columns = pr.columns.iter().map(|c| keep.iter().map(|&i| c[i]).collect()).collect();
-        pr.used = keep.iter().map(|&i| pr.used[i]).collect();
-    }
     // The test cases leave the design here, so everything below is the training cases' alone.
     let mut test_y: Vec<f64> = Vec::new();
     let mut test_x: Vec<Vec<f64>> = Vec::new();
@@ -374,6 +364,17 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         pr.y = tr.iter().map(|&i| pr.y[i]).collect();
         pr.columns = pr.columns.iter().map(|c| tr.iter().map(|&i| c[i]).collect()).collect();
         pr.used = tr.iter().map(|&i| pr.used[i]).collect();
+    }
+    // Folds from a fold variable, if given (training cases without one are dropped; test cases need none).
+    let given: Option<Vec<Slot<f64>>> = spec.fold_variable.as_ref().map(|f| numeric(ds, f)).transpose()?;
+    if let Some(g) = &given {
+        let keep: Vec<usize> = (0..pr.used.len()).filter(|&i| g[pr.used[i]].value().is_some()).collect();
+        for _ in 0..pr.used.len() - keep.len() {
+            pr.tally.add("no fold");
+        }
+        pr.y = keep.iter().map(|&i| pr.y[i]).collect();
+        pr.columns = pr.columns.iter().map(|c| keep.iter().map(|&i| c[i]).collect()).collect();
+        pr.used = keep.iter().map(|&i| pr.used[i]).collect();
     }
     let n = pr.y.len();
     let p = pr.columns.len();
@@ -395,7 +396,8 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         if binary { "binomial deviance" } else { "mean squared error" },
         if spec.choice == Choice::Min { "the minimum CV error" } else { "the one-standard-error rule" }
     );
-    let mut b = common::bundle(PREDICT, METHOD_VERSION, format!("Penalized {} Regression: {}", if binary { "Logistic" } else { "Linear" }, pr.y_label), serde_json::to_value(spec).expect("a spec always serializes"), pr.tally.clone().accounting(pr.total, n), note);
+    // Test cases are analyzed too (they judge the model), not left out: training and test together.
+    let mut b = common::bundle(PREDICT, METHOD_VERSION, format!("Penalized {} Regression: {}", if binary { "Logistic" } else { "Linear" }, pr.y_label), serde_json::to_value(spec).expect("a spec always serializes"), pr.tally.clone().accounting(pr.total, n + test_y.len()), note);
     set_text(&mut b, "y.label", pr.y_label.clone());
     set(&mut b, "n", n as f64);
     set(&mut b, "alpha", alpha);

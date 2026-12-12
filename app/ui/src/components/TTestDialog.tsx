@@ -3,7 +3,7 @@
 
 import { getSettings } from '../settings';
 import { HelpButton } from './HelpDialog';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { call } from '../bridge';
 import type { DatasetInfo, GroupCode, OutputItem, TTestSpec, VariableInfo } from '../types';
 import { Icon } from './Icon';
@@ -25,14 +25,21 @@ export function TTestDialog({ dataset, initial, onClose, onDone, onPaste }: { da
   const [error, setError] = useState<string | null>(null);
   const [running, setRunning] = useState(false);
 
+  // The grouping variable whose codes were last fetched: a new one picks its first two codes.
+  const lastGroup = useRef<string | null>(null);
   const available = numeric.filter((v) => !tests.includes(v.name) && v.name !== group);
 
   useEffect(() => {
     if (!group) return setCodes([]);
-    call<GroupCode[]>('group_codes', { name: group })
+    // Each code's n counts the cases with values in the test variables too, so it is the n the test uses.
+    call<GroupCode[]>('group_codes', { name: group, with: tests })
       .then((c) => {
         setCodeError(null);
         setCodes(c);
+        const has = (g: number | null) => g !== null && c.some((x) => x.code === g);
+        // Counted again for other test variables: the groups stay as chosen.
+        if (group === lastGroup.current && has(g1) && has(g2)) return;
+        lastGroup.current = group;
         // Reopened with the same grouping variable: keep the groups chosen before when they still exist.
         const kept = group === initial?.grouping_variable && initial?.groups && initial.groups.every((g) => c.some((x) => x.code === g)) ? initial.groups : null;
         setG1(kept ? kept[0] : (c[0]?.code ?? null));
@@ -42,7 +49,8 @@ export function TTestDialog({ dataset, initial, onClose, onDone, onPaste }: { da
         setCodes([]);
         setCodeError(e.message);
       });
-  }, [group]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [group, tests.join('\u0001')]);
 
   const toTests = () => {
     if (selected && available.some((v) => v.name === selected)) {
@@ -244,7 +252,7 @@ export function TTestDialog({ dataset, initial, onClose, onDone, onPaste }: { da
           )}
         </div>
         <footer>
-          <button type="button" className="btn" onClick={() => (setTests([]), setGroup(null), setEstimator('welch'), setLevel('95'))}>
+          <button type="button" className="btn" onClick={() => (setTests([]), setGroup(null), setEstimator('welch'), setLevel(String(getSettings().level)))}>
             Reset
           </button>
           <button type="button" className="btn" onClick={onClose}>

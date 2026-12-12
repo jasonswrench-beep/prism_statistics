@@ -44,6 +44,9 @@ pub struct Part {
     pub group: Option<String>,
     /// A sentence for the method note: which cases were used and how they were weighted.
     pub note: String,
+    /// Select Cases without weights or a split: the condition, and how many cases the file holds and how many it left
+    /// out, so the result's case line can count the cases not selected.
+    pub selection: Option<(String, usize, usize)>,
 }
 
 /// The dataset with only `rows` (a row may repeat), keeping every variable's settings.
@@ -60,9 +63,39 @@ pub fn select_rows(ds: &Dataset, rows: &[usize]) -> Dataset {
     out
 }
 
+/// A lone `=` outside quotes, as in `setting = 1`, read as the comparison `==` it plainly means in a condition (it
+/// otherwise selected nothing, silently). `==`, `<=`, `>=` and `!=` are left alone.
+pub fn single_equals(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len() + 4);
+    let mut quote: Option<char> = None;
+    for (i, &c) in chars.iter().enumerate() {
+        match quote {
+            Some(q) => {
+                if c == q && (i == 0 || chars[i - 1] != '\\') {
+                    quote = None;
+                }
+                out.push(c);
+            }
+            None => {
+                if c == '"' || c == '\'' {
+                    quote = Some(c);
+                    out.push(c);
+                } else if c == '=' && !matches!(i.checked_sub(1).map(|k| chars[k]), Some('=' | '<' | '>' | '!')) && chars.get(i + 1) != Some(&'=') {
+                    out.push_str("==");
+                } else {
+                    out.push(c);
+                }
+            }
+        }
+    }
+    out
+}
+
 /// The rows a filter keeps: those where the formula is true (or a nonzero number). Missing counts as not selected, as
 /// R's `subset` does.
 fn filtered(ds: &Dataset, text: &str) -> Result<Vec<usize>> {
+    let text = &single_equals(text);
     let f = formula::parse(&crate::dates::expand(ds, text)?).map_err(|e| Error::Invalid(format!("The Select cases condition can't be read: {}.", e.message)))?;
     let names: Vec<String> = ds.variables.iter().map(|v| v.name.clone()).collect();
     let columns: Vec<Vec<Value>> = (0..ds.variables.len())
@@ -104,8 +137,12 @@ pub fn parts(ds: &Dataset, settings: &DataSettings) -> Result<Vec<Part>> {
     let n = ds.n_rows();
     let mut rows: Vec<usize> = (0..n).collect();
     let mut notes = Vec::new();
+    let mut selection = None;
     if let Some(f) = settings.filter.as_deref().filter(|f| !f.trim().is_empty()) {
         rows = filtered(ds, f)?;
+        if settings.weight.is_none() && settings.split.is_none() {
+            selection = Some((f.trim().to_string(), n, n - rows.len()));
+        }
         notes.push(format!("Cases were selected by the condition {} ({} of {n} cases).", f.trim(), rows.len()));
     }
     if let Some(w) = &settings.weight {
@@ -133,7 +170,7 @@ pub fn parts(ds: &Dataset, settings: &DataSettings) -> Result<Vec<Part>> {
     let base = select_rows(ds, &rows);
     let note = notes.join(" ");
     let Some(split) = &settings.split else {
-        return Ok(vec![Part { data: base, group: None, note }]);
+        return Ok(vec![Part { data: base, group: None, note, selection }]);
     };
     let (slots, levels) = categories(&base, split).map_err(|_| Error::Invalid(format!("There is no variable named {split} to split the file by.")))?;
     let label = base.variable(split)?.display_name().to_string();
@@ -145,10 +182,23 @@ pub fn parts(ds: &Dataset, settings: &DataSettings) -> Result<Vec<Part>> {
             data: select_rows(&base, &these),
             note: format!("{}{}Split file: these results are for the cases with {group}.", note, if note.is_empty() { "" } else { " " }),
             group: Some(group),
+            selection: None,
         });
     }
     if out.is_empty() {
         return Err(Error::Invalid(format!("No selected case has a value of {label}, so there is nothing to split.")));
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::single_equals;
+
+    #[test]
+    fn a_single_equals_sign_compares() {
+        assert_eq!(single_equals("setting = 1"), "setting == 1");
+        assert_eq!(single_equals("a == 1 & b <= 2 & c >= 3 & d != 4"), "a == 1 & b <= 2 & c >= 3 & d != 4");
+        assert_eq!(single_equals("city = \"a=b\""), "city == \"a=b\"");
+    }
 }

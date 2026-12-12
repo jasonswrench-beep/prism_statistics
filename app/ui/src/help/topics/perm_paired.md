@@ -5,6 +5,7 @@ A permutation test of whether two measures of the same cases differ on average, 
 ## When to use it
 - The same people (or matched pairs) give both values, and you don't want to rely on the differences being normal, especially with few pairs.
 - With more pairs and roughly normal differences, the **Paired-Samples T Test** gives nearly the same answer and a confidence interval. For a rank-based test, use **Wilcoxon Signed-Rank**.
+- It tests means, so outliers sway it as much as the paired t test: with outliers, use the **paired Yuen test** or the **Wilcoxon** test instead.
 
 ## How to run it
 Choose **Analyze › Permutation Tests › Paired Measures**. Put one measure in **First measure** and the other in **Second measure**. The difference is first minus second.

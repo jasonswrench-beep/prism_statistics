@@ -99,3 +99,33 @@ fn paste_preview() {
     // An empty paste is refused.
     assert!(health::paste(&mut ds, 0, "id", "", false).is_err());
 }
+
+#[test]
+fn outliers_per_variable_measures_and_labelled_codes() {
+    // toolcount: 30 ordinary values and one far out; rating and gender: few codes, gender labelled; sat: 1 to 10 with
+    // 99 labelled "Don't know".
+    let mut csv = String::from("toolcount,rating,gender,sat\n");
+    for i in 0..30 {
+        csv += &format!("{},{},{},{}\n", 3 + i % 5, 1 + i % 5, 1 + i % 3, 1 + i % 10);
+    }
+    csv += "10000,3,2,99\n";
+    let (mut ds, _) = read_bytes("o.csv", "o", csv.as_bytes(), None).unwrap();
+    for v in ["toolcount", "rating", "gender", "sat"] {
+        ds.variable_mut(v).unwrap().measure = Measure::Scale;
+    }
+    let g = ds.variable_mut("gender").unwrap();
+    g.value_labels = vec![ValueLabel { value: 1.0, label: "Man".into() }, ValueLabel { value: 2.0, label: "Woman".into() }, ValueLabel { value: 3.0, label: "Non-binary".into() }];
+    ds.variable_mut("sat").unwrap().value_labels = vec![ValueLabel { value: 99.0, label: "Don't know".into() }];
+    let h = health::check(&ds);
+    let o = find(&h, "outliers", "toolcount");
+    assert_eq!(o.cases, [31]);
+    assert!(o.message.contains("10000"), "{}", o.message);
+    assert!(!h.findings.iter().any(|f| f.kind == "outliers" && f.variables != ["toolcount"]), "{:#?}", h.findings);
+    let g = find(&h, "few_codes", "gender");
+    assert_eq!(g.variables, ["gender"], "one variable per finding");
+    assert_eq!(g.other, Some(Fix::SetMeasure { name: "gender".into(), measure: Measure::Nominal }));
+    assert!(g.message.contains("1 = Man"), "{}", g.message);
+    assert_eq!(find(&h, "few_codes", "rating").fix, Some(Fix::SetMeasure { name: "rating".into(), measure: Measure::Ordinal }));
+    let m = find(&h, "missing_codes", "sat");
+    assert!(m.message.contains("99 (Don't know)"), "{}", m.message);
+}

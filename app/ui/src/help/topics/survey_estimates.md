@@ -15,7 +15,7 @@ Choose **Analyze › Complex Samples › Survey Estimates**. Move the variables 
 - **Confidence interval (%)**: 95.
 
 ## What you get
-A table of weighted estimates with design-based standard errors and confidence intervals, and a note giving the weight, the number of PSUs and strata, and the design degrees of freedom (PSUs minus strata), which the intervals use.
+A table of weighted estimates with design-based standard errors and confidence intervals, and a note giving the weight, the number of PSUs and strata, and the design degrees of freedom (PSUs minus strata). The intervals use the normal distribution, as the survey package's confint does; with few PSUs, intervals on the design degrees of freedom are wider (Survey Regression uses them).
 
 Variances are computed by linearization with the "ultimate cluster" method, treating first-stage sampling as with replacement unless a finite population correction is given; with one, each stratum's variance is multiplied by 1 − f, f the share of its PSUs sampled. With no clusters, each case is its own PSU; with no strata, there is a single stratum. Design-based standard errors are usually larger than naive ones when cases within a cluster resemble each other.
 

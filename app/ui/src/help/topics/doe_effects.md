@@ -5,7 +5,7 @@ Estimates the main effects and interactions in a two-level factorial or fraction
 ## When to use it
 - You ran a two-level design (for example one made with **Create Design**) and want to know which factors and interactions move the response.
 - Screening experiments with few or no degrees of freedom left for error.
-- For designs with three or more levels per factor and curvature, use **Response Surface**; for general factorial data, **Analyze › Compare Means › Factorial ANOVA (Type III)**.
+- For designs with three or more levels per factor and curvature, use **Response Surface**; for general factorial data, **Analyze › Compare Means › Factorial ANOVA**.
 
 ## How to run it
 Choose **Analyze › Design of Experiments › Factorial Effects**. Move the measured outcome into **Response** and the factors into **Two-level factors**. Each factor needs two settings (center points halfway between are allowed) or two categories; they are coded −1 and +1.

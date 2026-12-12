@@ -154,7 +154,7 @@ fn run_one(ds: &Dataset, spec: &Spec, name: &str) -> Result<ResultBundle> {
         footnotes: super::sided::footnotes(spec.alternative, "Mean difference = mean minus the test value.", "the mean is greater than the test value", "the mean is less than the test value"),
     });
     b.tables
-        .push(effect_table(&lv, "Cohen's d (mean difference / SD)", &t));
+        .push(effect_table(&lv, "Cohen's d (mean difference / SD)", "Hedges' g (small-sample corrected d)", &t));
     if spec.bayes {
         let r = spec.prior_scale.unwrap_or(std::f64::consts::FRAC_1_SQRT_2);
         let n = x.len() as f64;
@@ -169,7 +169,7 @@ fn run_one(ds: &Dataset, spec: &Spec, name: &str) -> Result<ResultBundle> {
 }
 
 /// The effect-size table shared by the one-sample and paired tests.
-pub(crate) fn effect_table(lv: &str, d_name: &str, t: &prismqda_stats::ttest::TTest) -> Table {
+pub(crate) fn effect_table(lv: &str, d_name: &str, g_name: &str, t: &prismqda_stats::ttest::TTest) -> Table {
     Table {
         id: "effect".into(),
         title: "Effect size".into(),
@@ -187,7 +187,7 @@ pub(crate) fn effect_table(lv: &str, d_name: &str, t: &prismqda_stats::ttest::TT
                 num(t.d_ci.1, 3),
             ],
             vec![
-                text("Hedges' g (small-sample corrected d)"),
+                text(g_name),
                 num(t.g, 3),
                 num(t.g_ci.0, 3),
                 num(t.g_ci.1, 3),

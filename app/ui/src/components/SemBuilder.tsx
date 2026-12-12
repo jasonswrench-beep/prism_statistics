@@ -406,7 +406,7 @@ export function SemBuilder({ kind, def, dataset, initial, initialArgs, onClose, 
                 </svg>
               </div>
               <div className="fieldhint" aria-live="polite">
-                {say || (tool === 'select' ? 'Drag variables onto the canvas; drag to move them. Choose Path or Covariance, then click two variables.' : start ? `From ${start}: click the other end.` : 'Click the first variable.')}
+                {say || (tool === 'select' ? (kind === 'pls' ? 'Drag variables onto the canvas; drag to move them. Choose Path, then click two variables.' : 'Drag variables onto the canvas; drag to move them. Choose Path or Covariance, then click two variables.') : start ? `From ${start}: click the other end.` : 'Click the first variable.')}
               </div>
             </div>
 

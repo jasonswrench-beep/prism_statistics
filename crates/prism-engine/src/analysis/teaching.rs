@@ -164,10 +164,10 @@ pub fn simulation(spec: &SimulationSpec) -> Result<ResultBundle> {
         Kind::Power => "Simulation: Power of a t Test",
     };
     let note = format!(
-        "{} repetitions from {pop}, drawn with PrismStatistics's seeded generator (SplitMix64, seed {}). Results vary with the seed by about the Monte Carlo standard error shown. Computed by PrismStatistics.",
+        "{} repetitions from {pop}, drawn with PrismStatistics’s seeded generator (SplitMix64, seed {}). Results vary with the seed by about the Monte Carlo standard error shown. Computed by PrismStatistics.",
         spec.reps, spec.seed
     );
-    let mut b = common::bundle(SIMULATION, METHOD_VERSION, title.to_string(), serde_json::to_value(spec).expect("a spec always serializes"), CaseAccounting { total: 0, analyzed: 0, excluded: Vec::new() }, note);
+    let mut b = common::bundle(SIMULATION, METHOD_VERSION, title.to_string(), serde_json::to_value(spec).expect("a spec always serializes"), CaseAccounting { by_variable: false, total: 0, analyzed: 0, excluded: Vec::new() }, note);
     set_text(&mut b, "kind", format!("{:?}", spec.kind).to_lowercase());
     set(&mut b, "reps", spec.reps as f64);
     set(&mut b, "n", n as f64);

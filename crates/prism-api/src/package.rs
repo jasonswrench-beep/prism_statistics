@@ -22,14 +22,40 @@ use sha2::{Digest, Sha256};
 
 use crate::{parse, Session};
 
+/// The testing families as comments for script.txt and as p.adjust calls for analysis.R; empty without families.
+fn family_appendix(families: &[Value]) -> (String, String) {
+    let (mut s, mut r) = (String::new(), String::new());
+    for f in families {
+        let name = f["name"].as_str().unwrap_or("");
+        let members: Vec<&Value> = f["members"].as_array().map(|m| m.iter().filter(|m| m["p"].is_number()).collect()).unwrap_or_default();
+        if members.len() < 2 {
+            continue;
+        }
+        let method = f["method"].as_str().unwrap_or("holm");
+        let r_method = match method {
+            "bh" => "BH",
+            m => m,
+        };
+        s.push_str(&format!("\n# Testing family \"{name}\": these p values are adjusted together ({}).\n", f["method_words"].as_str().unwrap_or(method)));
+        r.push_str(&format!("\n# Testing family \"{name}\": the p values below come from the results above.\np_family <- c(\n"));
+        for (i, m) in members.iter().enumerate() {
+            let label = m["label"].as_str().unwrap_or("").replace(['\n', '\r'], " ");
+            let (pv, adj) = (m["p"].as_f64().unwrap_or(f64::NAN), m["adjusted"].as_f64().unwrap_or(f64::NAN));
+            s.push_str(&format!("#   {label}: p = {pv:.6}, adjusted p = {adj:.6}\n"));
+            r.push_str(&format!("  {:?} = {pv:.17}{}\n", label, if i + 1 < members.len() { "," } else { "" }));
+        }
+        r.push_str(&format!(")\np.adjust(p_family, method = \"{r_method}\")\n"));
+    }
+    (s, r)
+}
+
 fn hex(bytes: &[u8]) -> String {
     Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// UTC now as ISO 8601 (seconds).
+/// Local now as ISO 8601 (seconds), with its offset from UTC.
 fn now() -> String {
-    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) as f64;
-    prism_engine::dates::format(prism_engine::dates::DateKind::DateTime, secs).replace(' ', "T") + "Z"
+    chrono::Local::now().format("%Y-%m-%dT%H:%M:%S%:z").to_string()
 }
 
 /// A name safe in a zip entry and on every file system.
@@ -60,8 +86,11 @@ impl Session {
             files.push(("project.pstat".into(), prism_engine::project::to_bytes(&p).map_err(|e| e.to_string())?));
             files.push((data_name.clone(), csv.clone()));
         }
-        files.push(("script.txt".into(), crate::script::from_history(self)?.into_bytes()));
-        files.push(("analysis.R".into(), crate::rscript::script(&p).into_bytes()));
+        // The testing families adjust p values across results; the scripts rerun the unadjusted ones, so each carries
+        // the adjustment as well (R's p.adjust gives the same adjusted values).
+        let (fam_script, fam_r) = family_appendix(&crate::guide::families(&p));
+        files.push(("script.txt".into(), (crate::script::from_history(self)? + &fam_script).into_bytes()));
+        files.push(("analysis.R".into(), (crate::rscript::script(&p) + &fam_r).into_bytes()));
         let doc = |v: Result<Value, String>| v.ok().and_then(|v| v["base64"].as_str().and_then(|b| base64::engine::general_purpose::STANDARD.decode(b).ok()));
         if let Some(b) = doc(self.export_record("html", None)) {
             files.push(("record.html".into(), b));
@@ -199,6 +228,26 @@ mod tests {
         assert_eq!(m["dataset"]["included"], false);
         assert!(m["left_out"].to_string().contains("without them"), "{}", m["left_out"]);
         assert_eq!(m["dataset"]["csv_sha256"].as_str().unwrap().len(), 64);
+    }
+
+    #[test]
+    fn the_scripts_carry_the_testing_family() {
+        let mut s = Session::new();
+        s.handle("open_text", json!({ "name": "study.csv", "text": "g,y,z\n1,3,1\n1,4,2\n1,6,2\n2,5,3\n2,7,5\n2,9,4\n" })).unwrap();
+        let a = s.handle("ttest_independent", json!({ "test_variables": ["y"], "grouping_variable": "g", "groups": [1, 2] })).unwrap()[0]["id"].clone();
+        let b = s.handle("ttest_independent", json!({ "test_variables": ["z"], "grouping_variable": "g", "groups": [1, 2] })).unwrap()[0]["id"].clone();
+        s.handle("family_save", json!({ "name": "Primary", "method": "bh", "members": [[a, "p"], [b, "p"]] })).unwrap();
+        let out = s.handle("reproduction_package", json!({})).unwrap();
+        let bytes = base64::engine::general_purpose::STANDARD.decode(out["base64"].as_str().unwrap()).unwrap();
+        let mut z = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+        let mut text = |n: &str| {
+            let mut v = String::new();
+            z.by_name(n).unwrap().read_to_string(&mut v).unwrap();
+            v
+        };
+        let (script, r) = (text("script.txt"), text("analysis.R"));
+        assert!(script.contains("# Testing family \"Primary\"") && script.contains("adjusted p ="), "{script}");
+        assert!(r.contains("p.adjust(p_family, method = \"BH\")"), "{r}");
         assert_eq!(hex(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
     }
 }

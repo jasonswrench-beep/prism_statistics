@@ -30,7 +30,7 @@ use crate::model::{Column, Dataset, Measure as Level};
 use crate::result::{Diagnostic, DiagnosticState, ResultBundle, Table};
 
 pub const META: &str = "meta.analysis";
-pub const METHOD_VERSION: u32 = 1;
+pub const METHOD_VERSION: u32 = 2;
 
 /// How each study's effect size is obtained.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -994,7 +994,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
             title: "Small-study effects (publication bias)".into(),
             columns: vec!["Method".into(), "Result".into(), "p".into(), "Estimate".into()],
             rows,
-            footnotes: vec!["Egger's test regresses the effects on their standard errors; the limit estimate is the effect expected of a study with standard error 0. Trim and fill (L0 estimator) imputes the studies an asymmetric funnel suggests are missing. Both have little power with fewer than 10 studies.".into()],
+            footnotes: vec![format!("Egger's test regresses the effects on their standard errors; the limit estimate is the effect expected of a study with standard error 0. Trim and fill (L0 estimator) imputes the studies an asymmetric funnel suggests are missing.{}", if k < 10 { format!(" Both have little power with fewer than 10 studies (there are {k}).") } else { String::new() })],
         });
     }
 
@@ -1036,7 +1036,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     if spec.funnel && p == 1 && k >= 3 {
         let pts: Vec<(f64, f64)> = (0..k).map(|i| (y[i], v[i].sqrt())).collect();
         let filled = tf.as_ref().map_or(Vec::new(), |t| t.filled.clone());
-        let alt = format!("Funnel plot of {k} studies' {} against their standard errors, centered on the pooled estimate {}{}.", name.to_lowercase(), apa::num(f.beta[0], 2), if filled.is_empty() { String::new() } else { format!("; {} studies imputed by trim and fill are hollow", filled.len()) });
+        let alt = format!("Funnel plot of {k} studies' {} against their standard errors, centered on the pooled estimate {}{}.", apa::lower_name(&name), apa::num(f.beta[0], 2), if filled.is_empty() { String::new() } else { format!("; {} studies imputed by trim and fill are hollow", filled.len()) });
         b.charts.push(chart::Chart { id: "funnel".into(), title: "Funnel plot".into(), svg: chart::funnel(&pts, &filled, f.beta[0], name, &alt), alt });
     }
 
@@ -1122,7 +1122,7 @@ fn bayes_report(mut b: ResultBundle, spec: &Spec, y: &[f64], v: &[f64], labels: 
         title: "Posterior summaries".into(),
         columns: vec!["Parameter".into(), "Median".into(), "Mean".into(), "SD".into(), format!("{lv} credible interval"), "Mode".into()],
         rows,
-        footnotes: vec![format!("Effect sizes are {}; intervals are the shortest containing {lv} of the posterior. I² at the posterior median of τ: {}%.", name.to_lowercase(), apa::num(100.0 * post.i2_median, 1))],
+        footnotes: vec![format!("Effect sizes are {}; intervals are the shortest containing {lv} of the posterior. I² at the posterior median of τ: {}%.", apa::lower_name(&name), apa::num(100.0 * post.i2_median, 1))],
     });
     let mut srows = Vec::new();
     for i in 0..k {

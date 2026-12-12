@@ -489,3 +489,38 @@ fn two_level_models() {
     let b = fit(&d, serde_json::json!({ "model": "level: 1\n  fw =~ y1 + y2 + y3\nlevel: 2\n  fb =~ y1 + y2 + y3", "cluster": "cluster" }));
     assert!(compare(&b, "mlcfa", 2e-4, 2e-4) > 40);
 }
+
+#[test]
+fn two_level_predictor_at_both_levels() {
+    // y1 predicts y2 within and between clusters; with fixed.x (lavaan's default) and without it the model is
+    // saturated (χ² 0 on 0 df) and the slopes are lavaan's (reference/make_twolevel_fixedx_reference.R).
+    let d = data("twolevel.csv");
+    let r: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&std::fs::read_to_string(reference_dir().join("twolevel_fixedx_reference.json")).unwrap()).unwrap();
+    let m = "level: 1\n  y2 ~ y1\nlevel: 2\n  y2 ~ y1 + w1";
+    for (prefix, fx) in [("fx", true), ("nfx", false)] {
+        let b = fit(&d, serde_json::json!({ "model": m, "cluster": "cluster", "fixed_x": fx }));
+        assert_eq!(b.number("fit.df"), Some(0.0), "{prefix}");
+        assert!(b.number("fit.chisq").unwrap() < 1e-4, "{prefix}: χ² {:?}", b.number("fit.chisq"));
+        let n = b.number("par.count").unwrap() as usize;
+        for (par, level, key) in [("y2~y1", "within", "y2~y1.1"), ("y2~y1", "between", "y2~y1.2"), ("y2~w1", "between", "y2~w1.2")] {
+            let k = (1..=n).find(|&k| b.text(&format!("par.{k}.label")).unwrap().replace(' ', "") == par && b.text(&format!("par.{k}.group")).as_deref() == Some(level)).unwrap_or_else(|| panic!("{prefix}: no {level} {par}"));
+            for (field, tol) in [("est", 1e-4), ("se", 2e-3)] {
+                let (got, want) = (b.number(&format!("par.{k}.{field}")).unwrap(), r[&format!("{prefix}.{key}.{field}")].as_f64().unwrap());
+                assert!((got - want).abs() <= tol * want.abs().max(1.0), "{prefix} {level} {par} {field}: {got} vs lavaan {want}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_two_indicator_factor_correlated_with_another_is_identified() {
+    // Two indicators are enough when the factor correlates with another (lavaan: χ²(4) = 7.0199145016, the second
+    // loading 0.4753912313, the covariance 0.4629943715).
+    let hs = data("holzinger.csv");
+    let b = fit(&hs, serde_json::json!({ "model": "visual =~ x1 + x2\ntextual =~ x4 + x5 + x6" }));
+    assert!((b.number("fit.chisq").unwrap() - 7.019_914_501_6).abs() < 1e-6, "{:?}", b.number("fit.chisq"));
+    assert_eq!(b.number("fit.df"), Some(4.0));
+    let est = |label: &str| (1..=b.number("par.count").unwrap() as usize).find(|k| b.text(&format!("par.{k}.label")) == Some(label)).and_then(|k| b.number(&format!("par.{k}.est"))).unwrap();
+    assert!((est("visual =~ x2") - 0.475_391_231_3).abs() < 1e-6);
+    assert!((est("visual ~~ textual") - 0.462_994_371_5).abs() < 1e-6);
+}

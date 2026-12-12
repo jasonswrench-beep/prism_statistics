@@ -26,7 +26,9 @@ use crate::model::Dataset;
 use crate::result::{Diagnostic, DiagnosticState, ResultBundle, Table};
 
 pub const PLS: &str = "pls.model";
-pub const METHOD_VERSION: u32 = 1;
+/// 2: Q²predict by the earliest antecedents (PLSpredict as Shmueli et al. describe it), not the direct ones; no
+/// reliability, AVE or HTMT for formative blocks.
+pub const METHOD_VERSION: u32 = 2;
 
 fn default_level() -> f64 {
     0.95
@@ -388,10 +390,15 @@ fn total_effects(model: &PlsModel, est: &Estimate) -> Mat {
     total
 }
 
-/// Predicted indicator values of `test` rows from a model estimated on training data (direct antecedents, as
-/// seminr's predict_DA).
+/// Predicted indicator values of `test` rows from a model estimated on training data, by the earliest antecedents as
+/// PLSpredict (Shmueli et al., 2016, 2019; seminr's predict_EA): only the exogenous constructs' scores come from the
+/// test case's indicators, and every endogenous construct is predicted from them through the paths (its total effects),
+/// never from the test case's own indicators of other endogenous constructs.
 fn predict(model: &PlsModel, est: &Estimate, test: &[Vec<f64>]) -> Vec<Vec<f64>> {
     let k = model.constructs.len();
+    let endo = model.endogenous();
+    let exo: Vec<usize> = (0..k).filter(|c| !endo.contains(c)).collect();
+    let total = total_effects(model, est);
     let scores: Vec<Vec<f64>> = test
         .iter()
         .map(|row| model.constructs.iter().map(|c| c.items.iter().map(|&i| (row[i] - est.means[i]) / est.sds[i] * est.weights[i]).sum()).collect())
@@ -399,16 +406,7 @@ fn predict(model: &PlsModel, est: &Estimate, test: &[Vec<f64>]) -> Vec<Vec<f64>>
     test.iter()
         .zip(&scores)
         .map(|(_, s)| {
-            let pred: Vec<f64> = (0..k)
-                .map(|c| {
-                    let ante: Vec<(usize, f64)> = model.paths.iter().enumerate().filter(|(_, p)| p.1 == c).map(|(pi, p)| (p.0, est.paths[pi])).collect();
-                    if ante.is_empty() {
-                        s[c]
-                    } else {
-                        ante.iter().map(|(a, b)| s[*a] * b).sum()
-                    }
-                })
-                .collect();
+            let pred: Vec<f64> = (0..k).map(|c| if endo.contains(&c) { exo.iter().map(|&a| total[a][c] * s[a]).sum() } else { s[c] }).collect();
             let mut out = vec![0.0; model.items.len()];
             for (ci, c) in model.constructs.iter().enumerate() {
                 for &i in &c.items {
@@ -468,7 +466,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     };
     let note = format!(
         "PLS-SEM by Lohmöller's algorithm with the {scheme_name} weighting scheme, as seminr: standardized indicators, mode A blocks (=~) weighted by covariances and mode B blocks (<~) by regression, iterated until the outer weights change by less than 1e-12 in total. Paths are regressions of the construct scores. Reliability as seminr (α, ρA, ρC, AVE), HTMT (arithmetic means), f² by refitting without each path, SRMR of the saturated composite model (Henseler et al., 2014){}{}. Computed by PrismStatistics.",
-        if spec.folds >= 2 { format!(", and Q²predict over {} folds of cases (case i in fold i mod {})", spec.folds, spec.folds) } else { String::new() },
+        if spec.folds >= 2 { format!(", and Q²predict (PLSpredict, earliest antecedents) over {} folds of cases (case i in fold i mod {})", spec.folds, spec.folds) } else { String::new() },
         if spec.bootstrap > 0 { format!("; standard errors, t tests (n − 1 df) and {lv} percentile intervals from {} bootstrap resamples (seed {})", spec.bootstrap, spec.seed) } else { String::new() },
     );
     let mut b = common::bundle(PLS, METHOD_VERSION, "PLS-SEM".into(), serde_json::to_value(spec).expect("a spec always serializes"), tally.accounting(total, n), note);
@@ -663,9 +661,14 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         for (f, v) in [("alpha", a), ("rhoA", rho_a), ("rhoC", rho_c), ("ave", ave)] {
             set(&mut b, format!("{f}.{}", c.name), v);
         }
-        rel_rows.push(vec![text(c.name.clone()), num(a, 3), num(rho_a, 3), num(rho_c, 3), num(ave, 3)]);
+        // A formative block's indicators need not correlate, so internal consistency and AVE say nothing about it.
+        if c.mode_b && it.len() > 1 {
+            rel_rows.push(vec![text(c.name.clone()), text("n/a"), text("n/a"), text("n/a"), text("n/a")]);
+        } else {
+            rel_rows.push(vec![text(c.name.clone()), num(a, 3), num(rho_a, 3), num(rho_c, 3), num(ave, 3)]);
+        }
     }
-    b.tables.push(Table { id: "reliability".into(), title: "Reliability and convergent validity".into(), columns: vec!["Construct".into(), "Cronbach's α".into(), "ρA".into(), "ρC".into(), "AVE".into()], rows: rel_rows, footnotes: vec!["α, ρA and ρC should exceed .70 and AVE .50 (for mode A blocks). Single-indicator constructs are given 1, and ρA of mode B blocks is 1, as in seminr.".into()] });
+    b.tables.push(Table { id: "reliability".into(), title: "Reliability and convergent validity".into(), columns: vec!["Construct".into(), "Cronbach's α".into(), "ρA".into(), "ρC".into(), "AVE".into()], rows: rel_rows, footnotes: vec!["α, ρA and ρC should exceed .70 and AVE .50 (for mode A blocks). Single-indicator constructs are given 1. They do not apply to formative (mode B) blocks, whose indicators need not correlate (n/a); judge those by their weights and collinearity.".into()] });
 
     // HTMT (arithmetic means; a single-indicator construct's monotrait mean is 1).
     let mono = |c: &Construct| -> f64 {
@@ -687,7 +690,9 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
             let het: Vec<f64> = ca.items.iter().flat_map(|&i| cb.items.iter().map(move |&j| (i, j))).map(|(i, j)| rr(i, j).abs()).collect();
             let h = het.iter().sum::<f64>() / het.len() as f64 / (mono(ca) * mono(cb)).sqrt();
             set(&mut b, format!("htmt.{}.{}", cb.name, ca.name), h);
-            row.push(num(h, 3));
+            // HTMT is for reflective (mode A) blocks; a formative block's indicators need not correlate. The value is
+            // kept in the result (as seminr gives it) but not shown.
+            row.push(if (ca.mode_b && ca.items.len() > 1) || (cb.mode_b && cb.items.len() > 1) { text("n/a") } else { num(h, 3) });
         }
         row.push(text("—"));
         while row.len() <= k {
@@ -697,7 +702,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     }
     let mut cols = vec!["Construct".to_string()];
     cols.extend(names.iter().map(|s| s.to_string()));
-    b.tables.push(Table { id: "htmt".into(), title: "Discriminant validity: HTMT".into(), columns: cols, rows: htmt_rows, footnotes: vec!["Heterotrait-monotrait ratios (Henseler, Ringle & Sarstedt, 2015) from the absolute indicator correlations; values below .85 (or .90) suggest discriminant validity.".into()] });
+    b.tables.push(Table { id: "htmt".into(), title: "Discriminant validity: HTMT".into(), columns: cols, rows: htmt_rows, footnotes: vec!["Heterotrait-monotrait ratios (Henseler, Ringle & Sarstedt, 2015) from the absolute indicator correlations; values below .85 (or .90) suggest discriminant validity. Not computed for formative (mode B) blocks (n/a).".into()] });
 
     // Total effects.
     let tot = total_effects(&model, &est);
@@ -773,7 +778,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     }
     b.tables.insert(0, Table { id: "fit".into(), title: "Model fit".into(), columns: vec!["Measure".into(), "Value".into()], rows: fit_rows, footnotes: vec!["SRMR compares the indicator correlations with those implied by the loadings and the construct correlations (Henseler et al., 2014); below .08 is commonly taken as good fit.".into()] });
     if !q2_rows.is_empty() {
-        b.tables.push(Table { id: "q2predict".into(), title: "Q²predict".into(), columns: vec!["Construct".into(), "Indicator".into(), "Q²predict".into()], rows: q2_rows, footnotes: vec![format!("PLSpredict (Shmueli et al., 2019) over {} folds (case i in fold i mod {}): 1 minus the prediction errors over the errors of the training mean. Above 0, the model predicts better than the mean.", spec.folds, spec.folds)] });
+        b.tables.push(Table { id: "q2predict".into(), title: "Q²predict".into(), columns: vec!["Construct".into(), "Indicator".into(), "Q²predict".into()], rows: q2_rows, footnotes: vec![format!("PLSpredict (Shmueli et al., 2019) over {} folds (case i in fold i mod {}), each endogenous construct predicted from the exogenous constructs' indicators through the paths (earliest antecedents): 1 minus the prediction errors over the errors of the training mean. Above 0, the model predicts better than the mean.", spec.folds, spec.folds)] });
     }
 
     // Multigroup analysis.

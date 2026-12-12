@@ -228,7 +228,7 @@ fn runs_one(ds: &Dataset, spec: &RunsSpec, name: &str) -> Result<ResultBundle> {
         Cut::Mean => "the mean",
         Cut::Value => "the value given",
     };
-    let mut b = mk(RUNS, format!("Runs Test: {l}"), spec, tally.accounting(cells.len(), v.len()), format!("Wald-Wolfowitz runs test of whether the values of {l}, in the order of the cases, fall below and at-or-above {how} ({}) in a random order. Two-sided exact p value, with the normal approximation (continuity-corrected) beside it.", apa::plain(cut)));
+    let mut b = mk(RUNS, format!("Runs Test: {l}"), spec, tally.accounting(cells.len(), v.len()), format!("Wald-Wolfowitz runs test of whether the values of {l}, in the order of the cases, fall below and at-or-above {how} ({}) in a random order. Two-sided exact p value, with the normal approximation (continuity-corrected) beside it.", apa::plain((cut * 1e9).round() / 1e9)));
     set_text(&mut b, "var.label", l.clone());
     set(&mut b, "cut", cut);
     let seq: Vec<bool> = v.iter().map(|x| *x >= cut).collect();

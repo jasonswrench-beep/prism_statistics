@@ -59,7 +59,7 @@ fn rasch_and_2pl_fit_match_mirt() {
 #[test]
 fn the_paragraph_gives_the_p_of_m2() {
     let text = prism_engine::templates::paragraph(&fit("lsat7.csv", "graded")).unwrap();
-    assert!(text.contains("*M*2(5) = 11.94, *p* = .036, RMSEA = .037"), "{text}");
+    assert!(text.contains("*M*<sub>2</sub>(5) = 11.94, *p* = .036, RMSEA = .037"), "{text}");
 }
 
 #[test]
@@ -69,5 +69,10 @@ fn graded_model_fit_matches_mirt() {
     // Science has 10 margins and 16 parameters, so M2* has no degrees of freedom; mirt stops, and so does this.
     assert!(sci.number("m2").is_none());
     assert!(sci.diagnostics.iter().any(|d| d.id == "fit" && d.message.contains("could not be computed")));
-    assert!(compare(&fit("bfi3.csv", "graded"), "bfi3") >= 35);
+    let bfi = fit("bfi3.csv", "graded");
+    assert!(compare(&bfi, "bfi3") >= 35);
+    // M2* for ordered items: its asterisk mustn't pair with the italic markers and swallow the p.
+    let text = prism_engine::templates::paragraph(&bfi).unwrap();
+    let shown: String = prism_engine::export::runs(&text).iter().map(|r| if r.italic { format!("_{}_", r.text) } else { r.text.clone() }).collect();
+    assert!(shown.contains("_M_2∗(") && shown.contains(", _p_ "), "{shown}");
 }

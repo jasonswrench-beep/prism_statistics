@@ -20,7 +20,7 @@ Choose **Analyze › Compare Means › Independent-Samples T Test** (or the tool
 - **Group statistics**: N, mean, SD and standard error for each group.
 - **Independent-samples t test**: t, df, p, the mean difference and its confidence interval. A small p value says the means differ; the interval shows by how much.
 - **Effect size**: Hedges' g with the pooled SD, the difference in SD units. Judge its size against earlier studies in your field.
-- Checks on **group sizes**, **unequal spread** and **shape and outliers**, so you know whether the result needs a second look.
+- Checks on **group sizes**, **equal spread** and **shape and outliers**, so you know whether the result needs a second look.
 
 Groups are chosen by code, never by label or position, so relabeling a group can't change which cases are compared.
 

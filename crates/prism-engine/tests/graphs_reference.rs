@@ -135,6 +135,13 @@ fn error_bars_titles_and_tables() {
     // ±1 SD around the setosa mean 5.006 (SD 0.3525).
     let cell = |b: &ResultBundle, c: usize| serde_json::to_value(&b.tables[0].rows[0][c]).unwrap()["value"].as_f64().unwrap();
     assert!((cell(&sd, 4) - (5.006 - 0.352_489_7)).abs() < 1e-6);
+    // A 0/1 mean gets Wilson's score interval: 9 of 10 is 0.9 with interval 0.5958 to 0.9821 (R's prop.test without
+    // correction), not a t interval reaching past 1.
+    let mut d = Dataset::new("yes");
+    d.add_variable("g", prism_engine::Column::Numeric(vec![Some(1.0); 10])).unwrap();
+    d.add_variable("y", prism_engine::Column::Numeric((0..10).map(|i| Some(if i == 0 { 0.0 } else { 1.0 })).collect())).unwrap();
+    let w = run(&d, serde_json::json!({ "kind": "bar", "variables": ["g"], "bar_stat": "mean", "mean_of": "y", "error": "ci" })).remove(0);
+    assert!((cell(&w, 4) - 0.595_850).abs() < 1e-5 && (cell(&w, 5) - 0.982_124).abs() < 1e-5, "{:?}", w.tables[0].rows[0]);
     assert_eq!(ci.charts[0].title, "Sepals");
     assert!(ci.charts[0].svg.contains("Mean length (cm)"));
     // A dot plot lists what it drew; a scatterplot lists its points.
@@ -145,4 +152,23 @@ fn error_bars_titles_and_tables() {
     let points = sc.tables.iter().find(|t| t.id == "points").unwrap();
     assert_eq!(points.rows.len(), 150);
     assert_eq!(points.columns, ["sepal_length", "petal_length"]);
+}
+
+#[test]
+fn whole_numbers_over_a_short_range_get_a_bar_each() {
+    // A 0 to 10 rating: eleven bars, centred on the values, and counts on whole-number ticks.
+    let mut csv = String::from("jobsat\n");
+    for i in 0..60 {
+        csv += &format!("{}\n", [0, 1, 3, 5, 6, 7, 7, 8, 8, 8, 9, 10][i % 12]);
+    }
+    let (ds, _) = prism_engine::import::read_bytes("j.csv", "j", csv.as_bytes(), None).unwrap();
+    let b = &run(&ds, serde_json::json!({ "kind": "histogram", "variables": ["jobsat"] }))[0];
+    let t = b.tables.iter().find(|t| t.id == "bins").unwrap();
+    assert_eq!(t.columns, ["Value", "Count"]);
+    assert_eq!(t.rows.len(), 11, "one bar for each value from 0 to 10");
+    assert_eq!(serde_json::to_value(&t.rows[8][1]).unwrap()["value"], 15, "the 8s alone");
+    let svg = &b.charts[0].svg;
+    for bad in [">2.5<", ">7.5<", ">12.5<"] {
+        assert!(!svg.contains(bad), "a fractional count tick {bad}");
+    }
 }

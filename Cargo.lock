@@ -2352,6 +2352,7 @@ name = "prism-api"
 version = "1.0.1"
 dependencies = [
  "base64 0.22.1",
+ "chrono",
  "openstage-a11y",
  "prism-ai",
  "prism-engine",

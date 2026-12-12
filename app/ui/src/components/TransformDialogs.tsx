@@ -28,7 +28,8 @@ export function Footer({ onClose, onRun, disabled, running, action }: { onClose:
 
 /** A list of variables to tick. */
 export function Pick({ dataset, chosen, onChange, numericOnly, label }: { dataset: DatasetInfo; chosen: string[]; onChange: (v: string[]) => void; numericOnly?: boolean; label: string }) {
-  const vars = dataset.variables.filter((v) => !numericOnly || v.type === 'numeric');
+  // Dates are numbers underneath, but scaling, reversing or summing them means nothing: numeric lists leave them out.
+  const vars = dataset.variables.filter((v) => !numericOnly || (v.type === 'numeric' && !v.date));
   return (
     <fieldset className="pickbox" style={{ maxHeight: 180, overflowY: 'auto', border: '1px solid var(--line, #ccc)', padding: 8 }}>
       <legend className="fieldlabel">{label}</legend>

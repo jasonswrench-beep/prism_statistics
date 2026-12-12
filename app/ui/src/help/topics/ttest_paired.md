@@ -19,7 +19,7 @@ Choose **Analyze › Compare Means › Paired-Samples T Test**. Add one or more 
 - **Paired-samples statistics**: N, mean, SD and standard error of each measure.
 - **Paired-samples correlation**: how closely the two measures track each other. A higher correlation is why a paired design is more sensitive than comparing separate groups.
 - **Paired-samples t test**: the mean difference with its SD and confidence interval, t, df and p. If the interval excludes zero, the measures differ on average.
-- **Effect size**: Cohen's d_z, the mean difference over the SD of the differences. It is named as d_z because it is not on the same scale as a two-group d.
+- **Effect size**: Cohen's d<sub>z</sub>, the mean difference over the SD of the differences, with Hedges' g<sub>z</sub> beside it. It is named d<sub>z</sub> because it is not on the same scale as a two-group d.
 
 A case is used only when both measures of the pair are valid; the others are counted and reported.
 

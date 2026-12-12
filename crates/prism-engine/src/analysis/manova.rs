@@ -16,7 +16,7 @@ use crate::model::Dataset;
 use crate::result::{Diagnostic, DiagnosticState, ResultBundle, Table};
 
 pub const METHOD_ID: &str = "anova.manova";
-pub const METHOD_VERSION: u32 = 1;
+pub const METHOD_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Spec {
@@ -121,7 +121,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         .map(|&gi| rows.iter().filter(|&&r| gslots[r].value() == Some(gi)).map(|&r| cells.iter().map(|c| c[r].value().expect("checked")).collect()).collect())
         .collect();
     let note = format!(
-        "One-way multivariate analysis of variance of {pn} outcomes across the groups of {f_label}: Pillai's trace, Wilks' lambda, the Hotelling-Lawley trace and Roy's largest root, with the F approximations R's summary.manova uses (Roy's is an upper bound, so its p value is a lower bound). Box's M tests equal covariance matrices (chi-square approximation). Effect size: partial eta squared for Pillai's trace (V / s). Cases were used when every outcome and the factor had valid values. Computed by PrismStatistics."
+        "One-way multivariate analysis of variance of {pn} outcomes across the groups of {f_label}: Pillai's trace, Wilks' lambda, the Hotelling-Lawley trace and Roy's largest root, with the F approximations R's summary.manova uses (Roy's is an upper bound, so its p value is a lower bound). Box's M tests equal covariance matrices (chi-square approximation). Effect size: partial eta squared for each test (V / s, 1 − Λ^(1/s), (T / s) / (1 + T / s), λ₁ / (1 + λ₁), λ₁ the largest eigenvalue). Cases were used when every outcome and the factor had valid values. Computed by PrismStatistics."
     );
     let mut b = common::bundle(METHOD_ID, METHOD_VERSION, format!("MANOVA: {} by {f_label}", labels.join(", ")), serde_json::to_value(spec).expect("a spec always serializes"), tally.accounting(total, n), note);
     set_text(&mut b, "factor.label", f_label.clone());
@@ -190,15 +190,20 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         }
         rows_t.push(vec![text(name), num(t.stat, 4), num(t.f, 3), num(t.df1, 2), num(t.df2, 2), p(t.p)]);
     }
+    // Each test's own partial eta squared, by the usual formulas: V / s, 1 − Λ^(1/s), (T / s) / (1 + T / s) and
+    // λ₁ / (1 + λ₁), λ₁ being the largest eigenvalue.
     let pes = ts[0].stat / s;
-    set(&mut b, "pillai.pes", pes);
+    let all_pes = [pes, 1.0 - ts[1].stat.powf(1.0 / s), (ts[2].stat / s) / (1.0 + ts[2].stat / s), ts[3].stat / (1.0 + ts[3].stat)];
+    for (key, v) in keys.iter().zip(all_pes) {
+        set(&mut b, format!("{key}.pes"), v);
+    }
     set_text(&mut b, "test", match spec.test { Test::Pillai => "pillai", Test::Wilks => "wilks", Test::HotellingLawley => "hotelling", Test::Roy => "roy" });
     b.tables.push(Table {
         id: "multivariate".into(),
         title: format!("Multivariate tests: {f_label}"),
         columns: vec!["Test".into(), "Value".into(), "F".into(), "df1".into(), "df2".into(), "p".into()],
         rows: rows_t,
-        footnotes: vec![format!("Partial η² from Pillai's trace (V / s, s = {}) = {}.", s, apa::num(pes, 3))],
+        footnotes: vec![format!("Partial η² (s = {s}): {} from Pillai's trace (V / s), {} from Wilks' lambda (1 − Λ^(1/s)), {} from the Hotelling-Lawley trace ((T / s) / (1 + T / s)) and {} from Roy's largest root (λ₁ / (1 + λ₁), λ₁ the largest eigenvalue).", apa::num(all_pes[0], 3), apa::num(all_pes[1], 3), apa::num(all_pes[2], 3), apa::num(all_pes[3], 3))],
     });
 
     // Box's M.

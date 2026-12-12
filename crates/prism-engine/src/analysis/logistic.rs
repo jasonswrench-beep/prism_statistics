@@ -20,7 +20,8 @@ use crate::result::{Cell, Diagnostic, DiagnosticState, ResultBundle, Table};
 use prismqda_stats::logistic::LogisticError;
 
 pub const METHOD_ID: &str = "reg.logistic";
-pub const METHOD_VERSION: u32 = 1;
+/// 2: quasi-complete separation is reported as a failure, as complete separation was.
+pub const METHOD_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Spec {
@@ -104,6 +105,30 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
             return Ok(b);
         }
     };
+    // Quasi-complete separation: the fit stops with a huge coefficient and a huger SE, which mean nothing. A dummy
+    // whose cases all have the same outcome is the usual cause; a coefficient past 10 on the log-odds scale with an SE
+    // a hundred times its size is the sign either way.
+    let separated: Vec<(usize, Option<f64>)> = (0..columns.len())
+        .filter_map(|j| {
+            let ones: Vec<f64> = columns[j].iter().zip(&y).filter(|(c, _)| **c == 1.0).map(|(_, v)| *v).collect();
+            let dummy = columns[j].iter().all(|v| *v == 0.0 || *v == 1.0) && !ones.is_empty();
+            let all_same = dummy && (ones.iter().all(|v| *v == 1.0) || ones.iter().all(|v| *v == 0.0));
+            let t = fit.terms.get(j + 1)?;
+            let runaway = t.estimate.abs() > 10.0 && t.se > 100.0 * t.estimate.abs();
+            (all_same || runaway).then(|| (j, all_same.then(|| ones[0])))
+        })
+        .collect();
+    if !separated.is_empty() {
+        let which: Vec<String> = separated
+            .iter()
+            .map(|(j, same)| match same {
+                Some(v) => format!("every case with {} has {}", names[*j], if *v == 1.0 { &ev } else { &nonev }),
+                None => format!("the coefficient of {} keeps growing", names[*j]),
+            })
+            .collect();
+        fail(&mut b, format!("The predictors separate the outcomes almost perfectly (quasi-complete separation): {}. Its coefficient has no finite estimate, so the huge value and standard error the fit stops at mean nothing. Combine categories for a substantive reason or leave the predictor out, or use Firth Logistic (Analyze › Regression), whose penalized estimates stay finite.", which.join("; ")));
+        return Ok(b);
+    }
     for (k, v) in [("events", fit.events as f64), ("nonevents", fit.non_events as f64), ("chi2", fit.lr.chi2), ("df", fit.lr.df), ("p", fit.lr.p), ("deviance", fit.deviance), ("null_deviance", fit.null_deviance), ("nagelkerke", fit.nagelkerke), ("cox_snell", fit.cox_snell), ("mcfadden", fit.mcfadden), ("aic", fit.aic), ("auc", fit.auc), ("accuracy", fit.classification.accuracy)] {
         set(&mut b, k, v);
     }

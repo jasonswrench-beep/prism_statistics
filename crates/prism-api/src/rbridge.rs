@@ -31,7 +31,9 @@ d <- read.csv("data.csv", check.names = FALSE, na.strings = "")
 prism_table <- function(x, title = "") {
   .prism_n <<- .prism_n + 1L
   x <- as.data.frame(x)
-  write.csv(cbind(` ` = rownames(x), x), sprintf("prism_table_%03d.csv", .prism_n), row.names = FALSE, na = "")
+  # Row names only when they name something (not R's own 1, 2, 3).
+  if (.row_names_info(x) > 0) x <- cbind(` ` = rownames(x), x)
+  write.csv(x, sprintf("prism_table_%03d.csv", .prism_n), row.names = FALSE, na = "")
   writeLines(as.character(title), sprintf("prism_table_%03d.txt", .prism_n))
   invisible(x)
 }
@@ -83,7 +85,8 @@ fn read_csv_table(path: &std::path::Path, title: String, id: usize) -> Option<Ta
             ds.columns
                 .iter()
                 .map(|c| match c {
-                    prism_engine::model::Column::Numeric(v) => v[r].map_or(Cell::Empty, |x| if x.fract() == 0.0 && x.abs() < 1e15 { Cell::Text { text: format!("{}", x as i64) } } else { Cell::Number { value: x, decimals: 4 } }),
+                    // Whole numbers as they are; very small ones (p values, say) in scientific notation rather than 0.0000.
+                    prism_engine::model::Column::Numeric(v) => v[r].map_or(Cell::Empty, |x| if x.fract() == 0.0 && x.abs() < 1e15 { Cell::Text { text: format!("{}", x as i64) } } else if x.abs() < 1e-4 { Cell::Text { text: format!("{x:.3e}") } } else { Cell::Number { value: x, decimals: 4 } }),
                     prism_engine::model::Column::Text(v) => v[r].clone().map_or(Cell::Empty, |t| Cell::Text { text: t }),
                 })
                 .collect()
@@ -95,7 +98,10 @@ fn read_csv_table(path: &std::path::Path, title: String, id: usize) -> Option<Ta
 /// Runs the code on the data and builds the result.
 pub fn run_r(ds: &prism_engine::Dataset, code: &str, title: &str, timeout: u64) -> Result<ResultBundle, String> {
     let rscript = find_rscript().ok_or("R wasn't found on this computer. Install R, or give the path to Rscript in the environment variable PRISM_RSCRIPT, and run again.")?;
-    let dir = std::env::temp_dir().join(format!("prism-r-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)));
+    // A folder of its own: the clock alone can give two runs started together the same name (Windows counts in 100 ns).
+    static RUNS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let run = RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("prism-r-{}-{}-{run}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)));
     std::fs::create_dir_all(&dir).map_err(|e| format!("Couldn't make a folder for R to work in: {e}"))?;
     let cleanup = scopeguard(dir.clone());
     // User-missing codes go to R as NA, as the R script export treats them.
@@ -164,7 +170,7 @@ pub fn run_r(ds: &prism_engine::Dataset, code: &str, title: &str, timeout: u64) 
         1,
         format!("R (computed outside PrismStatistics): {}", if title.trim().is_empty() { "your code" } else { title.trim() }),
         json!({ "code": code, "title": title }),
-        CaseAccounting { total: n, analyzed: n, excluded: Vec::new() },
+        CaseAccounting { by_variable: false, total: n, analyzed: n, excluded: Vec::new() },
         format!("Computed outside PrismStatistics, by {version}, from the user's own R code on a copy of the data (every case, codes as values, user-missing codes as NA; Select, Split and Weight Cases don't apply). PrismStatistics didn't compute or check these numbers."),
     );
     b.diagnostics.push(Diagnostic { id: "external".into(), title: "Computed outside PrismStatistics".into(), state: DiagnosticState::NotAssessed, message: format!("These numbers come from R ({version}) running your code, not from PrismStatistics's own checked methods, so its checks and its paragraph don't apply. Check the code and its output yourself.") });
@@ -176,7 +182,9 @@ pub fn run_r(ds: &prism_engine::Dataset, code: &str, title: &str, timeout: u64) 
     if !shown.is_empty() {
         b.tables.push(Table { id: "console".into(), title: "R output".into(), columns: vec!["Printed by R".into()], rows: shown, footnotes: if lines.len() > MAX_LINES { vec![format!("The first {MAX_LINES} of {} lines.", lines.len())] } else { Vec::new() } });
     }
-    let warnings: Vec<&str> = err.lines().filter(|l| l.to_lowercase().contains("warning")).take(20).collect();
+    // R prints "Warning message(s):" and the warnings themselves on the lines after it: keep them all (up to 20 lines),
+    // from the first line that mentions a warning.
+    let warnings: Vec<&str> = err.lines().skip_while(|l| !l.to_lowercase().contains("warning")).map(str::trim).filter(|l| !l.is_empty()).take(20).collect();
     if status.success() && !warnings.is_empty() {
         b.diagnostics.push(Diagnostic { id: "rwarnings".into(), title: "Warnings from R".into(), state: DiagnosticState::ReviewNeeded, message: warnings.join(" ") });
     }
@@ -266,6 +274,13 @@ prism_table(summary(m)$coefficients, \"Coefficients\")", "title": "A line" })).u
         // A failing script is a failed result with R's message, not a crash.
         let bad = s.handle("r_run", json!({ "code": "stop('no such thing')" })).unwrap();
         assert!(bad[0]["bundle"]["status"].to_string().contains("no such thing"));
+        // Every warning line shows, a table without row names gets no row-name column, and a tiny p isn't 0.0000.
+        let w = s.handle("r_run", json!({ "code": "f <- function() { warning('first thing'); warning('second thing') }\nf()\nx <- data.frame(a = c(1.5, 2.5), p = c(1e-10, 0.5))\nrownames(x) <- NULL\nprism_table(x, 'T')" })).unwrap();
+        let wb = w[0]["bundle"].to_string();
+        assert!(wb.contains("first thing") && wb.contains("second thing"), "{wb}");
+        let tb = w[0]["bundle"]["tables"].as_array().unwrap().iter().find(|t| t["title"] == "T").unwrap().clone();
+        assert_eq!(tb["columns"], json!(["a", "p"]), "{tb}");
+        assert!(tb.to_string().contains("1.000e-10"), "{tb}");
         // The R export carries the code as written.
         assert!(crate::rscript::script(s.project.as_ref().unwrap()).contains("prism_table(summary(m)$coefficients"));
     }

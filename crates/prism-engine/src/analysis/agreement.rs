@@ -20,7 +20,8 @@ pub const KAPPA: &str = "agree.kappa";
 pub const FLEISS: &str = "agree.fleiss";
 pub const KRIPP: &str = "agree.kripp";
 pub const ICC: &str = "agree.icc";
-pub const METHOD_VERSION: u32 = 1;
+/// 2: weighted kappa keeps the exact agreement apart from the weighted one; one-way consistency ICC is refused.
+pub const METHOD_VERSION: u32 = 2;
 
 fn level95() -> f64 {
     0.95
@@ -154,9 +155,13 @@ pub fn kappa(ds: &Dataset, spec: &KappaSpec) -> Result<ResultBundle> {
     let z = kap / se0;
     let pv = 2.0 * norm_cdf(-z.abs());
     let zc = norm_quantile(1.0 - (1.0 - spec.level) / 2.0);
-    for (key, v) in [("kappa", kap), ("ase", ase), ("se0", se0), ("z", z), ("p", pv), ("ci.lower", kap - zc * ase), ("ci.upper", kap + zc * ase), ("agreement", po), ("chance", pe)] {
+    // With weights, po is the weighted agreement (partial credit for near misses); the share of cases given the same
+    // category is kept apart, so a write-up never calls one the other.
+    let exact: f64 = (0..k).map(|i| props[i][i]).sum();
+    for (key, v) in [("kappa", kap), ("ase", ase), ("se0", se0), ("z", z), ("p", pv), ("ci.lower", kap - zc * ase), ("ci.upper", kap + zc * ase), ("agreement", po), ("chance", pe), ("exact", exact)] {
         set(&mut b, key, v);
     }
+    let weighted = spec.weights != Weights::None;
     let mut cols = vec![l[0].clone()];
     let vlab = |c: f64| ds.variable(&spec.rater1).map(|v| v.value_text(c)).unwrap_or_default();
     cols.extend(codes.iter().map(|c| format!("{}: {}", l[1], vlab(*c))));
@@ -164,9 +169,9 @@ pub fn kappa(ds: &Dataset, spec: &KappaSpec) -> Result<ResultBundle> {
     b.tables.push(Table {
         id: "kappa".into(),
         title: "Cohen's kappa".into(),
-        columns: vec!["Kappa".into(), "ASE".into(), format!("{lv} CI lower"), format!("{lv} CI upper"), "z".into(), "p".into(), "Observed agreement".into(), "Chance agreement".into(), "N".into()],
+        columns: vec!["Kappa".into(), "ASE".into(), format!("{lv} CI lower"), format!("{lv} CI upper"), "z".into(), "p".into(), if weighted { "Weighted observed agreement".into() } else { "Observed agreement".into() }, if weighted { "Weighted chance agreement".into() } else { "Chance agreement".into() }, "N".into()],
         rows: vec![vec![num(kap, 3), num(ase, 3), num(kap - zc * ase, 3), num(kap + zc * ase, 3), num(z, 3), p(pv), num(po, 3), num(pe, 3), count(n)]],
-        footnotes: vec![format!("Kappa {wname}.")],
+        footnotes: vec![if weighted { format!("Kappa {wname}. The weighted agreements give near misses partial credit; the raters gave the same category for {}% of cases.", crate::apa::num(100.0 * exact, 1)) } else { format!("Kappa {wname}.") }],
     });
     b.diagnostics.push(not_assessed("prevalence", "Prevalence and bias", "Kappa falls when one category is very common or the raters use categories at different rates, even when agreement is high. Read it with the observed agreement and the table."));
     Ok(b)
@@ -444,6 +449,9 @@ pub fn icc_values(x: &[Vec<f64>], model: IccModel, kind: IccType, unit: IccUnit,
 
 pub fn icc(ds: &Dataset, spec: &IccSpec) -> Result<ResultBundle> {
     check_distinct(ds, &spec.raters, 2)?;
+    if spec.model == IccModel::OneWay && spec.kind == IccType::Consistency {
+        return Err(Error::Invalid("A one-way model has no consistency ICC: with different raters for each subject, rater differences can't be separated out. Choose the two-way model, or absolute agreement.".into()));
+    }
     check_level(spec.level)?;
     let l = labels(ds, &spec.raters)?;
     let (rows, tally, complete) = ratings(ds, &spec.raters)?;

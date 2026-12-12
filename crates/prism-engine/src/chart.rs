@@ -33,6 +33,16 @@ fn esc(s: &str) -> String {
 }
 
 /// Round tick values covering [lo, hi]: steps of 1, 2 or 5 times a power of ten, about `n` of them.
+/// Ticks for an axis of counts, from 0: whole numbers only (1, 2 or 5 times a power of ten), never 2.5 or 7.5.
+pub fn count_ticks(hi: f64, n: usize) -> Vec<f64> {
+    let hi = if hi.is_finite() && hi > 0.0 { hi } else { 1.0 };
+    let raw = hi / n.max(2) as f64;
+    let mag = 10f64.powf(raw.log10().floor()).max(1.0);
+    let step = [1.0, 2.0, 5.0, 10.0].iter().map(|m| m * mag).find(|s| *s >= raw).unwrap_or(10.0 * mag);
+    let top = (hi / step).ceil().max(1.0) as usize;
+    (0..=top).map(|k| k as f64 * step).collect()
+}
+
 pub fn ticks(lo: f64, hi: f64, n: usize) -> Vec<f64> {
     // Every chart indexes the first and last tick, so values that aren't finite (an interval to infinity, an overflow)
     // still give an axis.
@@ -206,7 +216,8 @@ pub fn histogram_titled(bins: &[(f64, f64, usize)], normal: Option<(f64, f64, us
     let curve = |x: f64| normal.map_or(0.0, |(m, s, n)| n as f64 * width * (-(x - m).powi(2) / (2.0 * s * s)).exp() / (s * (2.0 * std::f64::consts::PI).sqrt()));
     let top = bins.iter().map(|b| b.2 as f64).fold(0.0, f64::max).max(if normal.is_some() { (0..=60).map(|i| curve(lo + (hi - lo) * i as f64 / 60.0)).fold(0.0, f64::max) } else { 0.0 });
     let xt = ticks_of(kind, lo, hi, if kind.is_some() { 5 } else { 7 });
-    let yt = ticks(0.0, top.max(1.0), 5);
+    // Counts are whole numbers; a curve of densities keeps the usual ticks.
+    let yt = if ylabel == "Frequency" { count_ticks(top.max(1.0), 5) } else { ticks(0.0, top.max(1.0), 5) };
     let mut fr = frame_dated(alt, &xt, &yt, xlabel, ylabel, (kind, None));
     fr.out.push_str(&format!("<g fill=\"{FILL}\" stroke=\"#000\" stroke-width=\"0.75\">"));
     for (a, b, c) in bins {
@@ -747,14 +758,20 @@ pub fn control_chart(points: &[(f64, f64)], center: &[f64], lcl: &[f64], ucl: &[
     let (y0, y1) = bounds(all).unwrap_or((0.0, 1.0));
     let pad = (y1 - y0).max(1e-12) * 0.05;
     let yt = ticks(y0 - pad, y1 + pad, 6);
+    // The x positions are the samples' numbers (1, 2, … or the days or batches that name them).
     let n = points.len().max(1) as f64;
-    let xt = ticks(1.0, n, 8);
+    let (x0, x1) = match (points.first(), points.last()) {
+        (Some(a), Some(b)) if b.0 > a.0 => (a.0, b.0),
+        _ => (1.0, n),
+    };
+    let half = if n > 1.0 { (x1 - x0) / (n - 1.0) / 2.0 } else { 0.5 };
+    let xt = ticks(x0, x1, 8);
     let mut fr = frame(alt, &xt, &yt, xlabel, ylabel);
     let step = |vals: &[f64]| -> String {
         let mut s = String::new();
         for (i, v) in vals.iter().enumerate() {
             let x = points.get(i).map_or(i as f64 + 1.0, |p| p.0);
-            let _ = write!(s, "{:.2},{:.2} {:.2},{:.2} ", fr.x.at(x - 0.5), fr.y.at(*v), fr.x.at(x + 0.5), fr.y.at(*v));
+            let _ = write!(s, "{:.2},{:.2} {:.2},{:.2} ", fr.x.at(x - half), fr.y.at(*v), fr.x.at(x + half), fr.y.at(*v));
         }
         s
     };

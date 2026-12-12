@@ -11,7 +11,8 @@ use crate::model::{Dataset, NumericCell};
 use crate::result::{CaseAccounting, Cell, Exclusion, Field, ResultBundle, Status, Table};
 
 pub const METHOD_ID: &str = "desc.descriptives";
-pub const METHOD_VERSION: u32 = 1;
+/// 2: several variables count the cases with a value in any of them (each uses its own valid values).
+pub const METHOD_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -72,10 +73,18 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     let mut worst_name = String::new();
     let mut names = Vec::new();
     let mut spreads: Vec<String> = Vec::new();
+    // Variables with no negative value whose mean interval still goes below zero (a count's t interval can).
+    let mut below_zero: Vec<String> = Vec::new();
+    // Cases with a valid value in at least one of the variables.
+    let mut any_valid: Vec<bool> = Vec::new();
     for name in &spec.variables {
         let var = ds.variable(name)?;
         let cells = ds.numeric_cells(name)?;
         total = cells.len();
+        any_valid.resize(total, false);
+        for (r, c) in cells.iter().enumerate() {
+            any_valid[r] |= matches!(c, NumericCell::Value(_));
+        }
         let (mut empty, mut umiss) = (0usize, 0usize);
         let x: Vec<f64> = cells
             .iter()
@@ -127,6 +136,9 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
                     row.push(place(lo));
                     row.push(place(hi));
                     if let (Some(lo), Some(hi)) = (lo, hi) {
+                        if var.date.is_none() && lo < 0.0 && d.min.is_some_and(|m| m >= 0.0) {
+                            below_zero.push(var.display_name().to_string());
+                        }
                         fields.insert(format!("{key}.ci.lower"), Field::Number(lo));
                         fields.insert(format!("{key}.ci.upper"), Field::Number(hi));
                     }
@@ -143,8 +155,21 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     fields.insert("variables".into(), Field::Text(names.join("\u{1f}")));
     fields.insert("statistics".into(), Field::Text(stats.iter().map(|s| field_name(*s)).collect::<Vec<_>>().join(",")));
     fields.insert("level".into(), Field::Number(spec.level));
-    let analyzed = total - worst_missing.0 - worst_missing.1;
-    let mut footnotes = vec!["Each variable uses its own valid values. SD and variance use n − 1. The median is Hyndman-Fan type 7.".to_string()];
+    // One variable: the cases it leaves out. Several: each uses its own valid values (its N in the table), so the case
+    // line counts the cases with a value in any of them rather than naming one variable's missing values.
+    let by_variable = spec.variables.len() > 1;
+    let analyzed = if by_variable { any_valid.iter().filter(|v| **v).count() } else { total - worst_missing.0 - worst_missing.1 };
+    let mut note = String::from(if by_variable { "Each variable uses its own valid values." } else { "" });
+    if stats.iter().any(|s| matches!(s, Statistic::Sd | Statistic::Variance | Statistic::Se | Statistic::CiMean)) {
+        note += if stats.contains(&Statistic::Variance) { " SD and variance use n − 1." } else { " The SD uses n − 1." };
+    }
+    if stats.contains(&Statistic::Median) {
+        note += " The median is Hyndman-Fan type 7.";
+    }
+    let mut footnotes: Vec<String> = if note.trim().is_empty() { Vec::new() } else { vec![note.trim().to_string()] };
+    if !below_zero.is_empty() {
+        footnotes.push(format!("The interval for the mean of {} goes below zero, though no value is negative: the t interval assumes the mean is close to normally distributed, which few or skewed values (such as counts) don't give. A bootstrap interval stays within the values that can occur.", below_zero.join(", ")));
+    }
     if !spreads.is_empty() {
         footnotes.push(format!("SD, variance, SE and range: {} (variance in their squares).", spreads.join("; ")));
     }
@@ -157,13 +182,16 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         cases: CaseAccounting {
             total,
             analyzed,
-            // Each variable uses its own valid values; the count shown is for the one with the most missing, e.g.
-            // "excluded: empty in exam (6)".
-            excluded: [(format!("empty in {worst_name}"), worst_missing.0), (format!("a missing-value code in {worst_name}"), worst_missing.1)]
-                .into_iter()
-                .filter(|(_, n)| *n > 0)
-                .map(|(r, n)| Exclusion { reason: r, count: n })
-                .collect(),
+            by_variable,
+            excluded: if by_variable {
+                [("no valid value in any of the variables".to_string(), total - analyzed)].into_iter().filter(|(_, n)| *n > 0).map(|(r, n)| Exclusion { reason: r, count: n }).collect()
+            } else {
+                [(format!("empty in {worst_name}"), worst_missing.0), (format!("a missing-value code in {worst_name}"), worst_missing.1)]
+                    .into_iter()
+                    .filter(|(_, n)| *n > 0)
+                    .map(|(r, n)| Exclusion { reason: r, count: n })
+                    .collect()
+            },
         },
         tables: vec![Table { id: "descriptives".into(), title: "Descriptive statistics".into(), columns, rows, footnotes }],
         diagnostics: Vec::new(),

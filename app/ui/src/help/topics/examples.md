@@ -9,6 +9,7 @@ Choose **File › Open Example Data…**, or **Example data** on the Home screen
 - **Study methods**: 120 students taught by lecture or active learning. Pretest, posttest and exam scores, study hours, absences, satisfaction (with −99 for no answer, set as missing) and a five-item test-anxiety scale with one reverse-worded item. Use it for t tests, ANOVA, correlation, regression, logistic regression, crosstabs and reliability.
 - **Sleep and reaction time**: 40 volunteers measured on four days of short sleep, half taking caffeine. Use it for repeated-measures ANOVA, Friedman and mixed designs.
 - **Clinic follow-up**: 80 patients on two treatments, with weeks until relapse, including censored cases. Use it for Kaplan-Meier and Cox regression.
+- **Training evaluation**: 60 employees in a customer-service training, measured at Kirkpatrick's four levels: reaction ratings, a knowledge test before and after, a supervisor's rating of skill use before and three months after (six not rated at follow-up), and errors logged per month before and after. Use it for the training evaluation (Kirkpatrick) analysis, paired t tests and repeated measures with missing follow-ups.
 
 ## Good to know
 - The data are simulated. They were invented for teaching and describe no real people.

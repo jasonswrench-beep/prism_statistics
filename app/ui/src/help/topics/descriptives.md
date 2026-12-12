@@ -15,7 +15,7 @@ Choose **Analyze › Descriptive Statistics › Descriptives** (or the Descripti
 - **Reset** clears the variables and restores the default statistics.
 
 ## What you get
-A **Descriptive statistics** table with one row per variable: N (the number of valid values) and each statistic you chose. Each variable uses its own valid values, so N can differ from row to row; user-missing codes and empty cells are left out. The standard deviation uses n − 1, and the median uses R's default quantile rule (type 7). The confidence interval of the mean is the usual t-based interval: the range of population means consistent with your data.
+A **Descriptive statistics** table with one row per variable: N (the number of valid values) and each statistic you chose. Each variable uses its own valid values, so N can differ from row to row; user-missing codes and empty cells are left out. The standard deviation uses n − 1, and the median uses R's default quantile rule (type 7). The confidence interval of the mean is the usual t-based interval: the range of population means consistent with your data. When that interval goes below zero for a variable with no negative values (a count with many zeros, say), a note under the table says so: the t interval assumes the mean is close to normally distributed, which few or skewed values don't give, and a bootstrap interval stays within the values that can occur.
 
 ## Checked against
 R's `mean()`, `sd()`, `quantile()` (type 7) and the interval from `t.test()`.

@@ -17,7 +17,7 @@ Choose **Graphs › Histogram**. Move one or more numeric variables into **Varia
 - A histogram of each variable, drawn as an APA-style figure.
 - A **Bins** table beside it with each bar's lower edge, upper edge and count, so the chart can be checked and read without sight.
 
-Bins have equal widths at round numbers, chosen by Sturges' rule. Each bin holds the values above its lower edge up to and including its upper edge. The number of bins changes how the shape looks, so don't over-read small bumps. Each variable uses its own valid values; user-missing codes and empty cells are left out and counted.
+Bins have equal widths at round numbers, chosen by Sturges' rule. Each bin holds the values above its lower edge up to and including its upper edge. Whole numbers over a range of 30 or less (a 0 to 10 rating, a count of children) get one bar for each value instead, centred on it, and the Bins table lists the values. The number of bins changes how the shape looks, so don't over-read small bumps. Each variable uses its own valid values; user-missing codes and empty cells are left out and counted.
 
 ## Checked against
 R's `hist()`.

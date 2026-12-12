@@ -47,7 +47,7 @@ export function DataSettingsDialog({ dataset, initial, focus, onClose, onDone, o
               Paste
             </button>
           )}
-          <button type="button" className="btn" onClick={() => (setFilter(''), setSplit(''), setWeight(''))}>
+          <button type="button" className="btn" onClick={() => (setFilter(''), setSplit(''), setWeight(''), setError(null))}>
             Clear all
           </button>
           <button type="button" className="btn" onClick={onClose}>
@@ -65,7 +65,7 @@ export function DataSettingsDialog({ dataset, initial, focus, onClose, onDone, o
       <label className="fieldlabel" htmlFor="dsFilter">
         Select cases <span className="fieldhint">a condition in R’s syntax, such as age &gt;= 18 &amp; site == "North"; empty for all cases</span>
       </label>
-      <input id="dsFilter" className="textinput" autoFocus={focus === 'filter'} value={filter} onChange={(e) => setFilter(e.target.value)} style={{ fontFamily: 'var(--mono, monospace)' }} />
+      <input id="dsFilter" className="textinput" autoFocus={focus === 'filter'} value={filter} onChange={(e) => (setFilter(e.target.value), setError(null))} style={{ fontFamily: 'var(--mono, monospace)' }} />
       <div className="fieldhint">Cases where the condition is false or missing are left out. User-missing codes count as missing.</div>
       <label className="fieldlabel" htmlFor="dsSplit">
         Split file <span className="fieldhint">run every analysis separately for each category</span>

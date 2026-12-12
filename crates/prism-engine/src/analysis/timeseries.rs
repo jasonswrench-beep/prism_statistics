@@ -99,7 +99,7 @@ pub fn run_acf(ds: &Dataset, spec: &AcfSpec) -> Result<ResultBundle> {
     let bound = 1.96 / (n as f64).sqrt();
     let (q, df, pv) = ljung_box(&x, max, 0);
     let note = format!("Autocorrelations with the divisor n at every lag and partial autocorrelations by Durbin-Levinson (as R's acf and pacf); approximate 95% bounds ±1.96/√n. The Ljung-Box test covers lags 1 to {max}. The cases are taken in row order as equally spaced times. Computed by PrismStatistics.");
-    let mut b = common::bundle(ACF, METHOD_VERSION, format!("Autocorrelation: {lab}"), serde_json::to_value(spec).expect("a spec always serializes"), crate::result::CaseAccounting { total, analyzed: n, excluded: if trimmed > 0 { vec![crate::result::Exclusion { reason: "empty before or after the series".into(), count: trimmed }] } else { Vec::new() } }, note);
+    let mut b = common::bundle(ACF, METHOD_VERSION, format!("Autocorrelation: {lab}"), serde_json::to_value(spec).expect("a spec always serializes"), crate::result::CaseAccounting { by_variable: false, total, analyzed: n, excluded: if trimmed > 0 { vec![crate::result::Exclusion { reason: "empty before or after the series".into(), count: trimmed }] } else { Vec::new() } }, note);
     set_text(&mut b, "y.label", lab.clone());
     set(&mut b, "n", n as f64);
     set(&mut b, "lags", max as f64);
@@ -191,7 +191,7 @@ pub fn run_smooth(ds: &Dataset, spec: &SmoothSpec) -> Result<ResultBundle> {
         return Err(Error::Invalid("A time series needs at least three values.".into()));
     }
     let lab = ds.variable(&spec.variable)?.display_name().to_string();
-    let accounting = crate::result::CaseAccounting { total, analyzed: n, excluded: if trimmed > 0 { vec![crate::result::Exclusion { reason: "empty before or after the series".into(), count: trimmed }] } else { Vec::new() } };
+    let accounting = crate::result::CaseAccounting { by_variable: false, total, analyzed: n, excluded: if trimmed > 0 { vec![crate::result::Exclusion { reason: "empty before or after the series".into(), count: trimmed }] } else { Vec::new() } };
     let (title, note, smooth, extra): (String, String, Vec<f64>, Vec<(String, f64)>) = match spec.method {
         SmoothMethod::Exponential => {
             let a = match spec.alpha {
@@ -354,7 +354,7 @@ pub fn run_arima(ds: &Dataset, spec: &ArimaSpec) -> Result<ResultBundle> {
     let k = p + q + usize::from(with_mean);
     let lv = level_text(spec.level);
     let note = format!("ARIMA({p}, {d}, {q}){} by exact maximum likelihood: the likelihood from a Kalman filter on the state-space form with the stationary initial covariance, as R's arima; standard errors from the numerical Hessian. Forecasts with {lv} intervals. Cases are taken in row order as equally spaced times. Computed by PrismStatistics.", if with_mean { " with a mean" } else { "" });
-    let mut b = common::bundle(ARIMA, METHOD_VERSION, format!("ARIMA({p},{d},{q}): {lab}"), serde_json::to_value(spec).expect("a spec always serializes"), crate::result::CaseAccounting { total, analyzed: x.len(), excluded: if trimmed > 0 { vec![crate::result::Exclusion { reason: "empty before or after the series".into(), count: trimmed }] } else { Vec::new() } }, note);
+    let mut b = common::bundle(ARIMA, METHOD_VERSION, format!("ARIMA({p},{d},{q}): {lab}"), serde_json::to_value(spec).expect("a spec always serializes"), crate::result::CaseAccounting { by_variable: false, total, analyzed: x.len(), excluded: if trimmed > 0 { vec![crate::result::Exclusion { reason: "empty before or after the series".into(), count: trimmed }] } else { Vec::new() } }, note);
     set_text(&mut b, "y.label", lab.clone());
     set(&mut b, "n", x.len() as f64);
     for (key, v) in [("p", p), ("d", d), ("q", q)] {

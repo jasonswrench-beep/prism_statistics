@@ -78,6 +78,8 @@ export function DataView({ dataset, onEdited, onGrew, onCopied, request, enterin
   // The case-number column fits the largest case number.
   const sizes = { ...measured, rn: Math.max(52, String(dataset.rows).length * 8 + 24) };
   const focusNext = useRef<{ row: number; col: number } | null>(null);
+  /** The case being typed in through the + row: Enter keeps moving right in it, as it did in the + row. */
+  const typingCase = useRef<number | null>(null);
   // Column widths from each variable's name and label and the first page of cases, fixed so the window can be summed.
   const sampled = rows.length > 0;
   const widths = useMemo(() => dataset.variables.map((v, j) => columnWidth(v, rows.map((r) => r[j]))), [dataset, sampled]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -290,10 +292,19 @@ export function DataView({ dataset, onEdited, onGrew, onCopied, request, enterin
       if (row >= rows.length) {
         // A new case: the grid reloads with it, and the focus stays in its row for the next value.
         focusNext.current = col + 1 < dataset.variables.length ? { row, col: col + 1 } : { row: row + 1, col: 0 };
+        typingCase.current = col + 1 < dataset.variables.length ? row : null;
         setRows((r) => [...r, p.rows[0]]);
         onGrew?.(`Case ${row + 1} added.`);
+      } else if (typingCase.current === row) {
+        // Still typing the new case: on to the next variable, and after the last one to the + row for another case.
+        const last = col + 1 >= dataset.variables.length;
+        focusNext.current = last ? { row: row + 1, col: 0 } : { row, col: col + 1 };
+        if (last) typingCase.current = null;
+        setRows((r) => r.map((x, i) => (i === row ? p.rows[0] : x)));
+        onEdited?.();
       } else {
         // The focus moves down a row, as in a spreadsheet.
+        typingCase.current = null;
         focusNext.current = { row: Math.min(row + 1, rows.length - (entryRow ? 0 : 1)), col };
         setRows((r) => r.map((x, i) => (i === row ? p.rows[0] : x)));
         onEdited?.();
@@ -343,6 +354,7 @@ export function DataView({ dataset, onEdited, onGrew, onCopied, request, enterin
     }
   };
   const previewReplace = async () => {
+    if (browseOnly) return;
     setError(null);
     try {
       setReplacePlan(await call<ReplacePlan>('replace_values', { text: query, with: withText, variable: within || null, whole }));
@@ -351,6 +363,7 @@ export function DataView({ dataset, onEdited, onGrew, onCopied, request, enterin
     }
   };
   const replaceOne = async () => {
+    if (browseOnly) return;
     const m = found?.matches[at];
     if (!m) return runFind();
     setError(null);
@@ -518,10 +531,10 @@ export function DataView({ dataset, onEdited, onGrew, onCopied, request, enterin
               {replacing && (
                 <>
                   <input type="text" aria-label="Replace with" placeholder="Replace with (empty: missing)" value={withText} onChange={(e) => setWithText(e.target.value)} />
-                  <button type="button" className="btn" disabled={!query.trim()} onClick={replaceOne} title="Replace the cell found, then find the next">
+                  <button type="button" className="btn" disabled={!query.trim() || browseOnly} onClick={replaceOne} title={browseOnly ? 'Turn off Browse only to change data' : 'Replace the cell found, then find the next'}>
                     Replace
                   </button>
-                  <button type="button" className="btn" disabled={!query.trim()} onClick={previewReplace} title="Every cell found, shown first">
+                  <button type="button" className="btn" disabled={!query.trim() || browseOnly} onClick={previewReplace} title={browseOnly ? 'Turn off Browse only to change data' : 'Every cell found, shown first'}>
                     Replace all…
                   </button>
                 </>

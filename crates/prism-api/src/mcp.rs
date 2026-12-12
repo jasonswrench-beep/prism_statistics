@@ -1042,7 +1042,7 @@ fn tools() -> Vec<Value> {
             "factors": { "type": "array", "default": [], "items": { "type": "object", "properties": { "name": { "type": "string" }, "reference": { "type": "string" } }, "required": ["name"] } },
             "level": level(),
         }), &["time", "status", "events", "competing"], true),
-        tool("cox_regression", "Cox regression", "Proportional hazards regression (Efron ties) with hazard ratios and the likelihood-ratio, Wald and score tests.", json!({
+        tool("cox_regression", "Cox regression", "Proportional hazards regression (Efron ties) with hazard ratios, the likelihood-ratio, Wald and score tests, and a test of proportional hazards (as cox.zph).", json!({
             "time": var("Time to the event or to censoring"),
             "status": var("The status variable"),
             "events": { "type": "array", "items": { "type": "number" }, "description": "Status codes that mean the event happened; other codes are censored." },

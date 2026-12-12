@@ -47,3 +47,26 @@ fn an_outcome_outside_the_family_is_refused() {
     let b = glm::run(&ds, &serde_json::from_value(serde_json::json!({ "dependent": "x1", "covariates": ["x2"], "family": "gamma" })).unwrap()).unwrap();
     assert!(matches!(&b.status, prism_engine::result::Status::Failed { reason } if reason.contains("above 0")));
 }
+
+#[test]
+fn inverse_gaussian_fits_an_outcome_in_large_units() {
+    // The same outcome in units 10,000 times smaller (dollars, not tens of thousands): under the log link the slopes and
+    // their standard errors are R's, and the intercept moves by ln 10,000. From R's starting means the first step leaves
+    // the family's range; the fit starts again from a gamma fit, as R's glm can be started.
+    let (mut ds, _) = read_file(&reference_dir().join("glm_data.csv")).unwrap();
+    let r: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(reference_dir().join("glm_data.csv").with_file_name("glm_reference.json")).unwrap()).unwrap();
+    let col = ds.find("yig").unwrap();
+    let big: Vec<Option<f64>> = match &ds.columns[col] {
+        prism_engine::model::Column::Numeric(v) => v.iter().map(|x| x.map(|x| x * 1e4)).collect(),
+        prism_engine::model::Column::Text(_) => panic!("yig is numeric"),
+    };
+    ds.add_variable("yig_big", prism_engine::model::Column::Numeric(big)).unwrap();
+    let b = glm::run(&ds, &serde_json::from_value(serde_json::json!({ "dependent": "yig_big", "covariates": ["x1", "x2"], "family": "inverse_gaussian", "link": "log" })).unwrap()).unwrap();
+    assert!(!matches!(b.status, prism_engine::result::Status::Failed { .. }), "{:?}", b.status);
+    let want = &r["inverse_gaussian"];
+    for (j, (bv, sv)) in want["b"].as_array().unwrap().iter().zip(want["se"].as_array().unwrap()).enumerate() {
+        let shift = if j == 0 { 1e4f64.ln() } else { 0.0 };
+        close(b.number(&format!("term.{j}.b")).unwrap(), bv.as_f64().unwrap() + shift, &format!("b{j}"));
+        close(b.number(&format!("term.{j}.se")).unwrap(), sv.as_f64().unwrap(), &format!("se{j}"));
+    }
+}

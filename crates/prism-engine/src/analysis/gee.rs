@@ -16,7 +16,7 @@ use prismqda_stats::dist::{chisq_sf, norm_quantile};
 use serde::{Deserialize, Serialize};
 
 use super::common::{self, *};
-use super::linalg::{invert, Mat};
+use super::linalg::{cholesky, invert, Mat};
 use super::regression::{self, Factor};
 use crate::apa;
 use crate::error::{Error, Result};
@@ -24,7 +24,9 @@ use crate::model::{Column, Dataset};
 use crate::result::{Diagnostic, DiagnosticState, ResultBundle, Table};
 
 pub const GEE: &str = "gee.model";
-pub const METHOD_VERSION: u32 = 1;
+/// 2: an unstructured working correlation that is not a valid correlation matrix (a correlation beyond ±1, or not
+/// positive definite) fails the model instead of giving estimates from it.
+pub const METHOD_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
@@ -412,6 +414,19 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         fail(&mut b, "The estimating equations could not be solved: the predictors may be collinear or the working correlation singular.");
         return Ok(b);
     };
+    // The moment estimates of an unstructured working correlation (as geepack's) need not form a correlation matrix;
+    // with few clusters for the occasions they often don't, and the estimates and standard errors built on it mean
+    // nothing.
+    if let Alpha::Unstr(m) = &f.alpha {
+        let w = m.len();
+        let full: Mat = (0..w).map(|j| (0..w).map(|k| if j == k { 1.0 } else if j < k { m[j][k] } else { m[k][j] }).collect()).collect();
+        let worst = (0..w).flat_map(|j| (j + 1..w).map(move |k| (j, k))).map(|(j, k)| m[j][k]).fold(0.0f64, |a, v| if v.abs() > a.abs() { v } else { a });
+        if worst.abs() >= 1.0 || cholesky(&full).is_none() {
+            b.cases.analyzed = 0;
+            fail(&mut b, format!("The unstructured working correlation is not a valid correlation matrix in these data ({}), so the estimates and standard errors from it would mean nothing. It estimates a correlation for every pair of occasions and needs many clusters per occasion; choose exchangeable or AR(1).", if worst.abs() >= 1.0 { format!("one correlation is {}", apa::num(worst, 4)) } else { "it is not positive definite".to_string() }));
+            return Ok(b);
+        }
+    }
     let q = norm_quantile(1.0 - (1.0 - spec.level) / 2.0);
     let ratio = fam != Family::Gaussian;
     let ratio_name = if fam == Family::Binomial { "Odds ratio" } else { "Rate ratio" };

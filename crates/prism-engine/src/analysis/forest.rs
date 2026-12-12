@@ -26,7 +26,8 @@ use crate::model::{Column, Dataset, Measure as Level};
 use crate::result::{Diagnostic, DiagnosticState, ResultBundle, Table};
 
 pub const FOREST: &str = "predict.forest";
-pub const METHOD_VERSION: u32 = 1;
+/// 3: importance is ranked (and charted) by permutation importance when it was computed.
+pub const METHOD_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
@@ -479,7 +480,8 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         if nodesize == 1 { "" } else { "s" },
         if spec.replace { "bootstrap samples" } else { "subsamples without replacement" },
     );
-    let mut b = common::bundle(FOREST, METHOD_VERSION, format!("Random Forest: {}", yvar.display_name()), serde_json::to_value(spec).expect("a spec always serializes"), tally.accounting(total, n), note);
+    // Test cases are analyzed too (they judge the model), not left out: training and test together.
+    let mut b = common::bundle(FOREST, METHOD_VERSION, format!("Random Forest: {}", yvar.display_name()), serde_json::to_value(spec).expect("a spec always serializes"), tally.accounting(total, n + test_used.len()), note);
     set_text(&mut b, "y.label", yvar.display_name().to_string());
     set_text(&mut b, "kind", kind.to_lowercase());
     set(&mut b, "n", n as f64);
@@ -637,7 +639,14 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
             if sd > 0.0 { mean / (sd / m.sqrt()) } else { 0.0 }
         })
         .collect();
-    order.sort_by(|&a, &c| (dec[c]).total_cmp(&dec[a]));
+    // Ranked by permutation importance when there is one: the decrease in impurity favors predictors with many
+    // possible split points (numeric ones over few-category ones), whatever their value for prediction.
+    let by_perm = scaled.iter().all(|v| v.is_finite());
+    if by_perm {
+        order.sort_by(|&a, &c| scaled[c].total_cmp(&scaled[a]));
+    } else {
+        order.sort_by(|&a, &c| (dec[c]).total_cmp(&dec[a]));
+    }
     for &v in &order {
         let key = &spec.predictors[v];
         set(&mut b, format!("purity.{key}"), dec[v] / nt);
@@ -651,11 +660,13 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         title: "Variable importance".into(),
         columns: vec!["Predictor".into(), if classes == 0 { "%IncMSE (scaled)".into() } else { "Mean decrease in accuracy (scaled)".into() }, if classes == 0 { "Increase in node purity".into() } else { "Mean decrease in Gini".into() }],
         rows,
-        footnotes: vec!["Permutation importance: the increase in out-of-bag error when a predictor's values are shuffled, averaged over trees and divided by its standard error. Node purity: the decrease in the sum of squares (or the Gini criterion) from its splits, per tree.".into()],
+        footnotes: vec![format!("Permutation importance: the increase in out-of-bag error when a predictor's values are shuffled, averaged over trees and divided by its standard error. Node purity: the decrease in the sum of squares (or the Gini criterion) from its splits, per tree; it favors predictors with many possible split points. {}", if by_perm { "Ranked by permutation importance." } else { "Ranked by node purity (permutation importance was not computed)." })],
     });
-    let bars: Vec<(String, f64)> = order.iter().map(|&v| (names[v].clone(), dec[v] / nt)).collect();
-    let alt = format!("Importance (decrease in node impurity) of {p} predictors; the largest is {}.", names[order[0]]);
-    b.charts.push(chart::Chart { id: "importance".into(), title: "Variable importance".into(), svg: chart::bars(&bars, None, "Predictor", if classes == 0 { "Increase in node purity" } else { "Mean decrease in Gini" }, &alt), alt });
+    let perm_name = if classes == 0 { "%IncMSE (scaled)" } else { "Mean decrease in accuracy (scaled)" };
+    let purity_name = if classes == 0 { "Increase in node purity" } else { "Mean decrease in Gini" };
+    let bars: Vec<(String, f64)> = order.iter().map(|&v| (names[v].clone(), if by_perm { scaled[v] } else { dec[v] / nt })).collect();
+    let alt = format!("Importance ({}) of {p} predictors; the largest is {}.", if by_perm { "permutation increase in out-of-bag error" } else { "decrease in node impurity" }, names[order[0]]);
+    b.charts.push(chart::Chart { id: "importance".into(), title: "Variable importance".into(), svg: chart::bars(&bars, None, "Predictor", if by_perm { perm_name } else { purity_name }, &alt), alt });
     if with_oob.len() < n {
         b.diagnostics.push(Diagnostic { id: "oob".into(), title: "Out-of-bag cases".into(), state: DiagnosticState::ReviewNeeded, message: format!("{} cases were never out of bag; use more trees.", n - with_oob.len()) });
     }

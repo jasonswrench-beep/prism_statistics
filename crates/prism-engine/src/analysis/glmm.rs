@@ -269,7 +269,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     }
     let reg = regression::Spec { dependent: spec.dependent.clone(), covariates: spec.covariates.clone(), factors: spec.factors.clone(), level: spec.level, blocks: Vec::new(), interactions: Vec::new(), center: false, plots: false, robust: None, bayes: Default::default(), prior_scale: Default::default() };
     let pr = regression::prepare(ds, &reg)?;
-    let (gslots, _) = categories(ds, &spec.group)?;
+    let (gslots, _) = clusters(ds, &spec.group)?;
     let off_cells = spec.offset.as_ref().map(|o| numeric(ds, o)).transpose()?;
     let mut tally = pr.tally;
     let keep: Vec<usize> = (0..pr.used.len())

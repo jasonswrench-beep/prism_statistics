@@ -12,7 +12,7 @@ Choose **Analyze › Regression › Moderation**. Put the predictor in **X (pred
 
 ## Options
 - **Mean-center X and W**: off by default. Centering changes the meaning of the lower-order terms (they become effects at the mean), not the interaction.
-- **Probe the slope of X at**: **16th, 50th and 84th percentiles of W (default)** or **Mean of W and ± 1 SD**.
+- **Probe the slope of X at**: **16th, 50th and 84th percentiles of W (default)** or **Mean of W and ± 1 SD**. A moderator with only two values (such as 0 and 1) is probed at those two values instead, and has no Johnson-Neyman values, as in PROCESS.
 - **Johnson-Neyman values**: on by default.
 - **Simple slopes plot**: on by default.
 - **Confidence interval (%)**: default 95.

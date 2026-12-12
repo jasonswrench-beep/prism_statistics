@@ -14,7 +14,9 @@ use crate::model::Dataset;
 use crate::result::{Cell, Diagnostic, DiagnosticState, ResultBundle, Table};
 
 pub const METHOD_ID: &str = "desc.crosstabs";
-pub const METHOD_VERSION: u32 = 1;
+/// 2: a missing layer value leaves a case out of the layer tests only, not the main table; the Breslow-Day df counts
+/// only the layers that inform it.
+pub const METHOD_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -93,11 +95,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         if tally.check(r, "row variable") || tally.check(c, "column variable") {
             continue;
         }
-        if let Some((_, (ls, _))) = &layer {
-            if tally.check(&ls[i], "layer variable") {
-                continue;
-            }
-        }
+        // A missing layer value leaves the case out of the layer tests only (they skip it below), not this table.
         counts[r.value().expect("checked")][c.value().expect("checked")] += 1;
         used_cases.push(i);
     }
@@ -264,7 +262,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     };
     let odds_row = |f: &prismqda_stats::contingency::Fisher| {
         vec![
-            text(format!("Odds ratio, {} vs {} (95% CI {} to {})", rlev[0].label, rlev[1].label, apa::num(f.ci.0, 2), if f.ci.1.is_finite() { apa::num(f.ci.1, 2) } else { "∞".into() })),
+            text(format!("Odds ratio, {} vs {} (95% CI {} to {})", rlev[0].label, rlev[1].label, apa::num(f.ci.0, 2), if f.ci.1.is_finite() { apa::num(f.ci.1, 2) } else { "+∞".into() })),
             num(f.odds_ratio, 3),
         ]
     };
@@ -298,6 +296,11 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
             if any {
                 tables.push((lv.label.clone(), t));
             }
+        }
+        let no_layer = used_cases.iter().filter(|&&i| ls[i].value().is_none()).count();
+        if no_layer > 0 {
+            b.method_note.push_str(&format!(" {no_layer} case{} with no valid value of {ll} {} in the table but left out of the tests across its layers.", if no_layer == 1 { "" } else { "s" }, if no_layer == 1 { "is" } else { "are" }));
+            set(&mut b, "layer.missing", no_layer as f64);
         }
         if two_by_two {
             cmh_tables(&mut b, &tables, ll);
@@ -520,6 +523,9 @@ fn cmh_tables(b: &mut ResultBundle, tables: &[(String, [[f64; 2]; 2])], ll: &str
     let (lo, hi) = ((or.ln() - z * var_log.sqrt()).exp(), (or.ln() + z * var_log.sqrt()).exp());
     // Breslow-Day: in each layer, the count in the first cell that the common odds ratio predicts given the margins.
     let mut bd = 0.0;
+    // A layer with an empty row or column margin (all its cases in one row, say) has no odds ratio to compare: it adds
+    // nothing to the statistic and no degree of freedom, as in DescTools::BreslowDayTest.
+    let mut informative = 0usize;
     for (_, t) in &usable {
         let (a, bb, c, d) = (t[0][0], t[0][1], t[1][0], t[1][1]);
         let (n1, m1, n) = (a + bb, a + c, a + bb + c + d);
@@ -535,9 +541,10 @@ fn cmh_tables(b: &mut ResultBundle, tables: &[(String, [[f64; 2]; 2])], ll: &str
         let v = 1.0 / (1.0 / e + 1.0 / (n1 - e) + 1.0 / (m1 - e) + 1.0 / (n - n1 - m1 + e));
         if v.is_finite() && v > 0.0 {
             bd += (a - e).powi(2) / v;
+            informative += 1;
         }
     }
-    let bd_df = (usable.len() - 1) as f64;
+    let bd_df = informative.saturating_sub(1) as f64;
     let bd_p = prismqda_stats::dist::chisq_sf(bd, bd_df);
     for (k, v) in [("cmh.chi2", chi2), ("cmh.p", pv), ("cmh.or", or), ("cmh.or.lower", lo), ("cmh.or.upper", hi), ("bd.chi2", bd), ("bd.df", bd_df), ("bd.p", bd_p), ("cmh.layers", usable.len() as f64)] {
         set(b, k, v);

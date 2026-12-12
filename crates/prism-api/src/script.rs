@@ -331,7 +331,7 @@ pub fn workflow_from_history(session: &Session) -> Result<String, String> {
     let history = from_history(session)?;
     let mut out = vec![
         format!("# PrismStatistics workflow: the steps of this project, for data of the same shape ({} variables checked, fingerprint {}).", which.len(), s["fingerprint"].as_str().unwrap_or("")),
-        "# Run it on another file with: prism run workflow.pscript --input data=<file>, or from the Script screen.".to_string(),
+        "# Run it on another file with: prismstatistics-app.exe run workflow.pscript --input data=<file> (the program file in the PrismStatistics install folder), or from the Script screen.".to_string(),
         line("input", &json!({ "role": "data", "schema": s })),
     ];
     let import = p.operations.iter().find(|o| o.command == "import");
@@ -396,6 +396,9 @@ pub fn from_history(session: &Session) -> Result<String, String> {
             other => out.push(format!("# ({other} is not repeated by scripts)")),
         }
     }
+    // The header counts the commands the script runs, as the Script screen's counter does.
+    let commands = out.iter().skip(1).filter(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#')).count();
+    out[0] = format!("# PrismStatistics script ({commands} command{} from the project's history)", if commands == 1 { "" } else { "s" });
     Ok(out.join("\n") + "\n")
 }
 
@@ -465,23 +468,33 @@ pub fn batch(args: &[String]) -> Result<(), BatchError> {
     for o in s.handle("results", json!({}))?.as_array().into_iter().flatten().filter(|o| made.contains(&o["id"].as_u64().unwrap_or(0))) {
         println!("## {}", o["bundle"]["title"].as_str().unwrap_or(""));
         match o["paragraph"].as_str() {
-            Some(p) => println!("{p}\n"),
+            Some(p) => println!("{}\n", prism_engine::export::plain_subscripts(p)),
             None => println!("(no paragraph: {})\n", o["bundle"]["status"]["reason"].as_str().unwrap_or("see the tables")),
         }
     }
     eprintln!("Ran {} command{}, {} result{}.", r["ran"], if r["ran"] == 1 { "" } else { "s" }, made.len(), if made.len() == 1 { "" } else { "s" });
-    if let Some(o) = &out {
-        let format = std::path::Path::new(o).extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).filter(|e| ["docx", "html", "pdf"].contains(&e.as_str())).ok_or("--out must end in .docx, .html or .pdf")?;
-        let w = s.handle("export", json!({ "format": format, "path": o }))?;
-        eprintln!("Wrote {}.", w["path"].as_str().unwrap_or(o));
-    }
-    if let Some(pp) = &project {
-        let w = s.handle("save_project", json!({ "path": pp }))?;
-        eprintln!("Saved {}.", w["path"].as_str().unwrap_or(pp));
-    }
-    match r["error"].as_object() {
-        Some(e) => Err(BatchError { code: if r["status"] == "validation_failure" { 2 } else { 3 }, message: format!("{script_path}, line {}: {}", e["line"], e["message"].as_str().unwrap_or("")) }),
-        None => Ok(()),
+    let failed = r["error"].as_object().map(|e| BatchError { code: if r["status"] == "validation_failure" { 2 } else { 3 }, message: format!("{script_path}, line {}: {}", e["line"], e["message"].as_str().unwrap_or("")) });
+    // The report and project are still written after a failure part way, with what ran; but when that writing fails
+    // too (a workflow of the wrong shape never opens its data), the script's own error is the one to report.
+    let written = (|| -> Result<(), BatchError> {
+        if let Some(o) = &out {
+            let format = std::path::Path::new(o).extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).filter(|e| ["docx", "html", "pdf"].contains(&e.as_str())).ok_or("--out must end in .docx, .html or .pdf")?;
+            let w = s.handle("export", json!({ "format": format, "path": o }))?;
+            eprintln!("Wrote {}.", w["path"].as_str().unwrap_or(o));
+        }
+        if let Some(pp) = &project {
+            let w = s.handle("save_project", json!({ "path": pp }))?;
+            eprintln!("Saved {}.", w["path"].as_str().unwrap_or(pp));
+        }
+        Ok(())
+    })();
+    match (failed, written) {
+        (Some(e), Err(w)) => {
+            eprintln!("Nothing was written: {}", w.message);
+            Err(e)
+        }
+        (Some(e), Ok(())) => Err(e),
+        (None, w) => w,
     }
 }
 

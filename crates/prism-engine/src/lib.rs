@@ -30,6 +30,7 @@ pub mod project;
 pub mod random;
 /// p-value adjustment as R's p.adjust, from the shared core (testing families use it).
 pub use prismqda_stats::adjust;
+pub use prismqda_stats::dist;
 pub mod reshape;
 pub mod result;
 pub mod statfile;

@@ -116,3 +116,12 @@ fn money_is_grouped_by_thousands() {
     assert_eq!(kirkpatrick::money("$", -300.0), "\u{2212}$300");
     assert_eq!(kirkpatrick::money("€", 999.6), "€1,000");
 }
+
+#[test]
+fn every_p_value_in_the_paragraph_keeps_its_symbol() {
+    let b = kirkpatrick::run(&four(), &spec(roi(Credit::Share { share: 0.5 }))).unwrap();
+    let text = prism_engine::templates::paragraph(&b).unwrap();
+    let shown: String = prism_engine::export::runs(&text).iter().map(|r| if r.italic { format!("_{}_", r.text) } else { r.text.clone() }).collect();
+    assert!(shown.contains("_t_(") && shown.contains("_p_ "), "{shown}");
+    assert!(!shown.contains(", = ") && !shown.contains(", < "), "{shown}");
+}

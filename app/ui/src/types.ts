@@ -138,7 +138,7 @@ export interface ResultBundle {
   title: string;
   settings: unknown;
   status: { state: 'ok' } | { state: 'failed'; reason: string };
-  cases: { total: number; analyzed: number; excluded: { reason: string; count: number }[] };
+  cases: { total: number; analyzed: number; excluded: { reason: string; count: number }[]; by_variable?: boolean };
   tables: ResultTable[];
   diagnostics: Diagnostic[];
   method_note: string;

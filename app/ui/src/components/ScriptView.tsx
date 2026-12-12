@@ -130,7 +130,10 @@ export function ScriptView({ text, setText, onRan, say }: { text: string; setTex
   const [planReason, setPlanReason] = useState<string | null>(null);
   const recordPlan = async (reason?: string) => {
     try {
-      const now = new Date().toISOString().slice(0, 16).replace('T', ' ');
+      // Local time, as the user's clock shows it.
+    const d = new Date();
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const now = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
       await call('plan_set', { text, at: now, reason: reason ?? null });
       setPlanReason(null);
       say('Recorded as the analysis plan. Results from now on are labeled planned, amended or exploratory.');
@@ -230,7 +233,7 @@ export function ScriptView({ text, setText, onRan, say }: { text: string; setTex
         <span className="muted">{commands} command{commands === 1 ? '' : 's'}</span>
       </div>
       <p className="fieldhint" style={{ margin: '0 0 8px' }}>
-        Use <b>Paste</b> in any analysis dialog to add its command here without running it. One command per line; lines starting with # are notes. A saved script also runs without the window: <code>prismstatistics-app.exe run analysis.pscript --data mydata.sav --out report.docx</code> (the program file in the PrismStatistics install folder; Help › Scripts has the full command).
+        Use <b>Paste</b> in any analysis dialog to add its command here without running it. One command per line; lines starting with # are notes. A saved script also runs without the window: <code>prismstatistics-app.exe run analysis.pscript --data mydata.sav --out report.docx</code> (the program file in the PrismStatistics install folder; the Guide’s “Scripts and reproducibility” chapter has the full command).
       </p>
       {error && (
         <p role="alert" className="errbox">

@@ -24,7 +24,9 @@ use crate::result::{ResultBundle, Table};
 
 pub const MEDIATION: &str = "process.mediation";
 pub const MODERATION: &str = "process.moderation";
-pub const METHOD_VERSION: u32 = 1;
+pub const METHOD_VERSION: u32 = 2;
+/// Moderation's own version: 2 probes a two-valued moderator at its two values, without Johnson-Neyman.
+pub const MODERATION_VERSION: u32 = 2;
 
 /// An ordinary least-squares fit: coefficients (intercept first) and their covariance matrix.
 pub struct Ols {
@@ -237,7 +239,7 @@ pub fn mediation(ds: &Dataset, spec: &MediationSpec) -> Result<ResultBundle> {
     b.tables.push(Table {
         id: "indirect".into(),
         title: "Indirect effects".into(),
-        columns: vec!["Effect".into(), "Effect".into(), "Bootstrap SE".into(), format!("{lv} CI lower"), format!("{lv} CI upper")],
+        columns: vec!["Path".into(), "Effect".into(), "Bootstrap SE".into(), format!("{lv} CI lower"), format!("{lv} CI upper")],
         rows: rows_i,
         footnotes: vec![format!("Percentile bootstrap intervals from {} resamples (seed {}); an interval that excludes zero indicates an indirect effect.", spec.resamples, spec.seed)],
     });
@@ -301,14 +303,20 @@ pub fn moderation(ds: &Dataset, spec: &ModerationSpec) -> Result<ResultBundle> {
     let xw: Vec<f64> = x.iter().zip(&w).map(|(a, c)| a * c).collect();
     let (xl, wl, yl) = (label(ds, &spec.x)?, label(ds, &spec.w)?, label(ds, &spec.y)?);
     let lv = level_text(spec.level);
+    // A moderator with two values (0/1, say) is probed at those values, as PROCESS does: its percentiles repeat them,
+    // and the Johnson-Neyman values between them mean nothing.
+    let mut wvals: Vec<f64> = cols[1].clone();
+    wvals.sort_by(f64::total_cmp);
+    wvals.dedup();
+    let two = (wvals.len() == 2).then(|| (wvals[0], wvals[1]));
     let note = format!(
         "Moderation analysis (Hayes's PROCESS model 1): {yl} regressed on {xl}, {wl} and their product{}{} by ordinary least squares. The slope of {xl} is probed at {} of {wl}{}. Cases were used when every variable had a valid value. Computed by PrismStatistics.",
         if spec.center { ", with both mean-centered first" } else { "" },
         if spec.covariates.is_empty() { String::new() } else { format!(", adjusting for {}", spec.covariates.len()) },
-        if spec.probe == Probe::Percentiles { "the 16th, 50th and 84th percentiles" } else { "the mean and one SD below and above" },
-        if spec.johnson_neyman { ", with Johnson-Neyman values where it turns significant" } else { "" }
+        if two.is_some() { "the two values" } else if spec.probe == Probe::Percentiles { "the 16th, 50th and 84th percentiles" } else { "the mean and one SD below and above" },
+        if two.is_some() { "; with two values there are no Johnson-Neyman values to find" } else if spec.johnson_neyman { ", with Johnson-Neyman values where it turns significant" } else { "" }
     );
-    let mut b = common::bundle(MODERATION, METHOD_VERSION, format!("Moderation: {xl} × {wl} → {yl}"), serde_json::to_value(spec).expect("a spec always serializes"), tally.accounting(total, n), note);
+    let mut b = common::bundle(MODERATION, MODERATION_VERSION, format!("Moderation: {xl} × {wl} → {yl}"), serde_json::to_value(spec).expect("a spec always serializes"), tally.accounting(total, n), note);
     let all: Vec<String> = names.iter().map(|n| label(ds, n)).collect::<Result<_>>()?;
     if let Some(l) = constant(&cols, &all) {
         fail(&mut b, constant_reason(l));
@@ -364,9 +372,14 @@ pub fn moderation(ds: &Dataset, spec: &ModerationSpec) -> Result<ResultBundle> {
     let mut sorted = wraw.clone();
     sorted.sort_by(f64::total_cmp);
     let sd = (wraw.iter().map(|v| (v - mw).powi(2)).sum::<f64>() / (n - 1) as f64).sqrt();
-    let points: Vec<(String, f64)> = match spec.probe {
-        Probe::Percentiles => vec![("16th percentile".into(), quantile(&sorted, 0.16)), ("50th percentile".into(), quantile(&sorted, 0.5)), ("84th percentile".into(), quantile(&sorted, 0.84))],
-        Probe::MeanSd => vec![("Mean − 1 SD".into(), mw - sd), ("Mean".into(), mw), ("Mean + 1 SD".into(), mw + sd)],
+    let w_var = ds.variable(&spec.w)?;
+    let points: Vec<(String, f64)> = match (two, spec.probe) {
+        (Some((a, c)), _) => {
+            set(&mut b, "w.two", 1.0);
+            [a, c].iter().map(|v| (w_var.value_label(*v).map_or_else(|| crate::model::format_code(*v), str::to_string), *v)).collect()
+        }
+        (None, Probe::Percentiles) => vec![("16th percentile".into(), quantile(&sorted, 0.16)), ("50th percentile".into(), quantile(&sorted, 0.5)), ("84th percentile".into(), quantile(&sorted, 0.84))],
+        (None, Probe::MeanSd) => vec![("Mean − 1 SD".into(), mw - sd), ("Mean".into(), mw), ("Mean + 1 SD".into(), mw + sd)],
     };
     let q = t_quantile(1.0 - (1.0 - spec.level) / 2.0, o.df);
     let mut rows_s = Vec::new();
@@ -389,7 +402,7 @@ pub fn moderation(ds: &Dataset, spec: &ModerationSpec) -> Result<ResultBundle> {
         footnotes: vec![format!("Values of {wl} are on its own scale.")],
     });
     // Johnson-Neyman: (b1 + b3 w)² = q² (v11 + 2 w v13 + w² v33).
-    if spec.johnson_neyman {
+    if spec.johnson_neyman && two.is_none() {
         let (b1, b3) = (o.b[1], o.b[3]);
         let (v11, v13, v33) = (o.vcov[1][1], o.vcov[1][3], o.vcov[3][3]);
         let qa = b3 * b3 - q * q * v33;

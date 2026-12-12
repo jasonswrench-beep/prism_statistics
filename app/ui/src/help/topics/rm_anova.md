@@ -13,7 +13,7 @@ Choose **Analyze › Compare Means › Repeated-Measures ANOVA**. Put the measur
 ## Options
 - **Within-subjects factor name**: default "time"; used in the output labels.
 - **Correction reported**: **Greenhouse-Geisser (default)**, **Huynh-Feldt**, or **None (sphericity assumed)**.
-- **Paired comparisons of the measures**: **None (default)**, **Bonferroni** or **Holm**.
+- **Paired comparisons of the measures**: **None (default)**, **Bonferroni** or **Holm**. With a between-subjects factor, the measures are compared within each of its groups (simple effects), and the p values are adjusted across all of those comparisons.
 - **Profile plot**: off by default.
 - **Confidence interval (%)**: default 95.
 

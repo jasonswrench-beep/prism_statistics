@@ -11,7 +11,7 @@ export type Args = Record<string, unknown>;
 
 /** The version of the questions and endings below. Goes up whenever a question, an answer or an ending changes, and is
  * kept in the process record with the answers given (GUIDE-01). */
-export const RULES_VERSION = '1';
+export const RULES_VERSION = '2';
 
 export interface Answer {
   label: string;
@@ -296,7 +296,7 @@ export const ENDINGS: Ending[] = [
     check: 'Roughly symmetric scores in each group, or about 30 cases per group. With strong skew or outliers, use the Mann-Whitney U test or Yuen’s test.',
     slots: [S.outcome, S.group],
     args: twoGroupArgs,
-    also: ['mann_whitney', 'yuen', 'perm_two_groups'],
+    also: ['mann_whitney', 'yuen'],
   },
   {
     id: 'mann_whitney',
@@ -305,7 +305,7 @@ export const ENDINGS: Ending[] = [
     why: 'It compares two groups of different people by ranks, so skew, outliers and ordinal ratings don’t distort it.',
     slots: [S.outcome, S.group],
     args: twoGroupArgs,
-    also: ['ttest', 'yuen', 'ks2'],
+    also: ['ttest', 'yuen', 'ks2', 'perm_two_groups'],
   },
   {
     id: 'yuen',
@@ -320,7 +320,7 @@ export const ENDINGS: Ending[] = [
     id: 'perm_two_groups',
     dialog: 'perm_two_groups',
     title: 'Permutation Test: Two Groups',
-    why: 'It compares two groups by reshuffling the group labels, so it needs no assumption about the shape of the scores. Useful for small samples.',
+    why: 'It tests the difference in means by reshuffling the group labels, so it needs no normal distribution, which helps with small samples. Outliers sway it as much as the t test: with outliers, use Yuen’s test or the Mann-Whitney U test.',
     slots: [S.outcome, S.group],
     args: (v) => ({ variables: v.get('outcome'), group: one(v, 'group') }),
     also: ['ttest', 'mann_whitney'],
@@ -342,7 +342,7 @@ export const ENDINGS: Ending[] = [
     check: 'Roughly symmetric differences, or about 30 pairs. With skewed differences or outliers, use the Wilcoxon signed-rank test.',
     slots: [S.first, S.second],
     args: (v) => ({ pairs: pair(v) }),
-    also: ['wilcoxon', 'yuen_paired', 'perm_paired'],
+    also: ['wilcoxon', 'yuen_paired'],
   },
   {
     id: 'wilcoxon',
@@ -351,7 +351,7 @@ export const ENDINGS: Ending[] = [
     why: 'It compares two measurements of the same people by the ranks of their differences, so skew and outliers don’t distort it.',
     slots: [S.first, S.second],
     args: (v) => ({ pairs: pair(v) }),
-    also: ['ttest_paired', 'sign_test'],
+    also: ['ttest_paired', 'sign_test', 'perm_paired'],
   },
   {
     id: 'sign_test',
@@ -375,7 +375,7 @@ export const ENDINGS: Ending[] = [
     id: 'perm_paired',
     dialog: 'perm_paired',
     title: 'Permutation Test: Paired Measures',
-    why: 'It tests the mean difference by randomly flipping the sign of each difference, with no assumption about their shape.',
+    why: 'It tests the mean difference by randomly flipping the sign of each difference, so it needs no normal distribution. Outliers sway it as much as the paired t test: with outliers, use the Wilcoxon or paired Yuen test.',
     slots: [S.first, S.second],
     args: (v) => ({ variables: [...v.get('first').slice(0, 1), ...v.get('second').slice(0, 1)] }),
     also: ['ttest_paired', 'wilcoxon'],
@@ -388,7 +388,7 @@ export const ENDINGS: Ending[] = [
     check: 'Roughly symmetric scores in each group and similar spreads (the output tests equal variances and gives Welch’s F if they differ).',
     slots: [S.outcome, S.group],
     args: kGroupArgs,
-    also: ['kruskal', 'trimmed_anova', 'perm_anova'],
+    also: ['kruskal', 'trimmed_anova'],
   },
   {
     id: 'kruskal',
@@ -397,7 +397,7 @@ export const ENDINGS: Ending[] = [
     why: 'It compares three or more groups of different people by ranks, with Dunn’s comparisons between pairs of groups.',
     slots: [S.outcome, S.group],
     args: kGroupArgs,
-    also: ['anova_oneway', 'median_test'],
+    also: ['anova_oneway', 'median_test', 'perm_anova'],
   },
   {
     id: 'trimmed_anova',
@@ -412,7 +412,7 @@ export const ENDINGS: Ending[] = [
     id: 'perm_anova',
     dialog: 'perm_anova',
     title: 'Permutation Test: One-Way ANOVA',
-    why: 'It tests the F statistic by reshuffling the group labels, with no assumption about the shape of the scores.',
+    why: 'It tests the F statistic by reshuffling the group labels, so it needs no normal distribution. Outliers sway it as much as the ANOVA: with outliers, use the Kruskal-Wallis test or trimmed means.',
     slots: [S.outcome, S.group],
     args: (v) => ({ variables: v.get('outcome'), group: one(v, 'group') }),
     also: ['anova_oneway'],

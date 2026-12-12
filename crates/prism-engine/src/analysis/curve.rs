@@ -14,7 +14,7 @@ use crate::model::Dataset;
 use crate::result::{Cell, ResultBundle, Table};
 
 pub const METHOD_ID: &str = "regression.curve";
-pub const METHOD_VERSION: u32 = 1;
+pub const METHOD_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Spec {
@@ -63,8 +63,9 @@ fn key(kind: CurveKind) -> String {
 
 /// The fitted equation in its own form, with the constants: "y = 2.10 + 0.53 ln(x)".
 fn equation(kind: CurveKind, c: &[f64]) -> String {
-    let n = |v: f64| crate::apa::num(v, 3);
-    let signed = |v: f64| if v < 0.0 { format!("− {}", crate::apa::num(-v, 3)) } else { format!("+ {}", n(v)) };
+    // Three decimals, or powers of ten for a small coefficient that would print as 0.000 (a cubic term often is).
+    let n = |v: f64| if v != 0.0 && v.abs() < 0.0005 { format!("{}{}", if v < 0.0 { "−" } else { "" }, crate::apa::sci_log10(v.abs().log10())) } else { crate::apa::num(v, 3) };
+    let signed = |v: f64| if v < 0.0 { format!("− {}", n(-v)) } else { format!("+ {}", n(v)) };
     match kind {
         CurveKind::Linear => format!("y = {} {} x", n(c[0]), signed(c[1])),
         CurveKind::Logarithmic => format!("y = {} {} ln(x)", n(c[0]), signed(c[1])),
@@ -75,6 +76,12 @@ fn equation(kind: CurveKind, c: &[f64]) -> String {
         CurveKind::Exponential => format!("y = {} e^({} x)", n(c[0]), n(c[1])),
         CurveKind::SCurve => format!("y = e^({} {} / x)", n(c[0]), signed(c[1])),
     }
+}
+
+/// Decimals for a coefficient in a table: four, or more for a small one so it keeps three significant digits
+/// (0.0000235, not 0.0000).
+fn decimals(v: f64) -> u8 {
+    if v == 0.0 || !v.is_finite() { 4 } else { (2 - v.abs().log10().floor() as i32).clamp(4, 10) as u8 }
 }
 
 /// The names of the regression's terms after the constant, on the fitted (transformed) scale.
@@ -197,7 +204,7 @@ fn run_one(ds: &Dataset, spec: &Spec, outcome: &str) -> Result<ResultBundle> {
             p(reg.f.p),
         ];
         for j in 0..4 {
-            row.push(f.constants.get(j).map_or(Cell::Empty, |c| num(*c, 4)));
+            row.push(f.constants.get(j).map_or(Cell::Empty, |c| num(*c, decimals(*c))));
         }
         summary.push(row);
         let names = std::iter::once("(Constant)").chain(term_names(*kind).iter().copied());
@@ -207,12 +214,12 @@ fn run_one(ds: &Dataset, spec: &Spec, outcome: &str) -> Result<ResultBundle> {
             coefs.push(vec![
                 if j == 0 { text(name(*kind)) } else { Cell::Empty },
                 text(if j == 0 { "(Constant)".to_string() } else if kind.log_outcome() { format!("{tn} (on ln y)") } else { tn.to_string() }),
-                num(t.estimate, 4),
-                num(t.se, 4),
+                num(t.estimate, decimals(t.estimate)),
+                num(t.se, decimals(t.estimate)),
                 num(t.t, 3),
                 p(t.p),
-                num(t.ci.0, 4),
-                num(t.ci.1, 4),
+                num(t.ci.0, decimals(t.estimate)),
+                num(t.ci.1, decimals(t.estimate)),
             ]);
         }
     }

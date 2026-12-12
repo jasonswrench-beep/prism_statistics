@@ -122,6 +122,14 @@ fn factorial_effects() {
     let rep = data("replicated.csv");
     let b = doe::effects(&rep, &serde_json::from_value(serde_json::json!({ "response": "y", "factors": ["A", "B", "C"] })).unwrap()).unwrap();
     assert!(compare(&b, "rep", &|_, v| v) >= 28);
+    // With an error term the write-up reports the t tests, not Lenth's margin.
+    let text = paragraph(&b).unwrap();
+    assert!(text.contains("residual degrees of freedom") && !text.contains("Lenth"), "{text}");
+    // Main effects of the unreplicated design: 11 residual df, the t tests again.
+    let b = doe::effects(&fil, &serde_json::from_value(serde_json::json!({ "response": "rate", "factors": ["A", "B", "C", "D"], "order": 1 })).unwrap()).unwrap();
+    assert_eq!(b.number("df"), Some(11.0));
+    let text = paragraph(&b).unwrap();
+    assert!(text.contains("*t*(11)") && text.contains("Significant effects were"), "{text}");
 }
 
 #[test]
@@ -132,6 +140,11 @@ fn response_surface() {
     assert!(compare(&b, "rsm", &|_, v| v) > 30);
     let text = paragraph(&b).unwrap();
     assert!(text.contains("stationary point"), "{text}");
+    assert!(text.starts_with("A second-order response surface"), "{text}");
+    // Main effects only: the write-up names the model that was fitted.
+    let b = doe::response_surface(&cr, &serde_json::from_value(serde_json::json!({ "response": "Yield", "factors": ["x1", "x2"], "order": 1 })).unwrap()).unwrap();
+    let text = paragraph(&b).unwrap();
+    assert!(text.starts_with("A first-order response surface"), "{text}");
 }
 
 #[test]

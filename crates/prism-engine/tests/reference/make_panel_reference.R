@@ -69,5 +69,19 @@ dump("erandomt", plm(ef, EmplUK, index = c("firm", "year"), model = "random", ef
 dump("efd", plm(ef, EmplUK, index = c("firm", "year"), model = "fd"))
 dump("ebetween", plm(ef, EmplUK, index = c("firm", "year"), model = "between"))
 tests("e", ef, EmplUK, c("firm", "year"))
+# The specification tests for time and two-way effects (fixed effects of that kind against pooled and random).
+tests_for <- function(p, f, data, index, effect) {
+  w <- plm(f, data, index = index, model = "within", effect = effect); r <- plm(f, data, index = index, model = "random", effect = effect); po <- plm(f, data, index = index, model = "pooling")
+  ft <- pFtest(w, po); put(paste0(p, ".ftest.f"), ft$statistic); put(paste0(p, ".ftest.df1"), ft$parameter[1]); put(paste0(p, ".ftest.df2"), ft$parameter[2]); put(paste0(p, ".ftest.p"), ft$p.value)
+  h <- phtest(w, r); put(paste0(p, ".hausman.chisq"), h$statistic); put(paste0(p, ".hausman.df"), h$parameter); put(paste0(p, ".hausman.p"), h$p.value)
+  if (effect != "twoways") { bp <- plmtest(po, effect = effect, type = "bp"); put(paste0(p, ".bp.chisq"), bp$statistic); put(paste0(p, ".bp.p"), bp$p.value) }
+}
+tests_for("g2", gf, Grunfeld, gi, "twoways")
+tests_for("gt", gf, Grunfeld, gi, "time")
+# Random effects with a predictor that does not vary within firms (the first five firms against the rest).
+Grunfeld$big <- as.numeric(as.integer(Grunfeld$firm) <= 5)
+gcf <- inv ~ value + capital + big
+dump("grandomc", plm(gcf, Grunfeld, index = gi, model = "random"))
+tests("gc", gcf, Grunfeld, gi)
 lines <- sprintf('  "%s": %s', names(v), sprintf("%.17g", unlist(v)))
 writeLines(c("{", paste0('  "_made_with": "', R.version.string, ", plm ", packageVersion("plm"), '",'), paste(lines, collapse = ",\n"), "}"), "panel_reference.json")

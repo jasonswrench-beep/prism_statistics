@@ -177,7 +177,7 @@ fn ttest(args: &[String]) -> Result<(), String> {
     for r in &results {
         println!("{}", serde_json::to_string_pretty(r).map_err(|e| e.to_string())?);
         if let Some(p) = templates::paragraph(r) {
-            println!("\n{p}\n");
+            println!("\n{}\n", prism_engine::export::plain_subscripts(&p));
         }
     }
     Ok(())

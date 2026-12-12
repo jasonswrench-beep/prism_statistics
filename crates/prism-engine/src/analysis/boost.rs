@@ -25,7 +25,8 @@ use crate::model::{Column, Dataset, Measure as Level};
 use crate::result::{Diagnostic, DiagnosticState, ResultBundle, Table};
 
 pub const BOOST: &str = "predict.boost";
-pub const METHOD_VERSION: u32 = 1;
+/// 3: test cases are set aside before cases without a fold are dropped, so a test case needs no fold.
+pub const METHOD_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
@@ -554,11 +555,6 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         if tally.check(&ys[r], &spec.dependent) {
             continue;
         }
-        if let Some(f) = &folds_given {
-            if tally.check(&f[r], spec.fold_variable.as_deref().unwrap_or("fold")) {
-                continue;
-            }
-        }
         used.push(r);
     }
     // The test cases leave `used` here, so everything below is the training cases' alone.
@@ -571,6 +567,11 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         }
         None => Vec::new(),
     };
+    // Only the training cases need a fold: a test case without one is still scored (cases are set aside first).
+    if let Some(f) = &folds_given {
+        let fold_name = spec.fold_variable.as_deref().unwrap_or("fold");
+        used.retain(|&r| !tally.check(&f[r], fold_name));
+    }
     let mut present_classes: Vec<usize> = Vec::new();
     // Two-category outcome: the classes present, coded 0 and 1.
     let mut ylev = ylevels.clone();
@@ -604,7 +605,8 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         spec.min_obs,
         if spec.cv_folds > 1 || spec.fold_variable.is_some() { "; the number of trees chosen by cross-validation" } else { "" }
     );
-    let mut b = common::bundle(BOOST, METHOD_VERSION, format!("Gradient Boosting: {}", yvar.display_name()), serde_json::to_value(spec).expect("a spec always serializes"), tally.accounting(total, n), note);
+    // Test cases are analyzed too (they judge the model), not left out: training and test together.
+    let mut b = common::bundle(BOOST, METHOD_VERSION, format!("Gradient Boosting: {}", yvar.display_name()), serde_json::to_value(spec).expect("a spec always serializes"), tally.accounting(total, n + test_used.len()), note);
     set_text(&mut b, "y.label", yvar.display_name().to_string());
     set_text(&mut b, "distribution", if bern { "bernoulli" } else { "gaussian" });
     set(&mut b, "n", n as f64);

@@ -12,7 +12,8 @@ use crate::model::Dataset;
 use crate::result::{Cell, ResultBundle, Table};
 
 pub const METHOD_ID: &str = "bootstrap";
-pub const METHOD_VERSION: u32 = 1;
+/// 2: the resamples check draws them again with the next seed and reports how far the interval ends move.
+pub const METHOD_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -102,6 +103,10 @@ fn pearson(x: &[f64], y: &[f64]) -> Option<f64> {
 }
 
 pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
+    run_with(ds, spec, true)
+}
+
+fn run_with(ds: &Dataset, spec: &Spec, check: bool) -> Result<ResultBundle> {
     if spec.variables.is_empty() {
         return Err(Error::Invalid("Choose at least one variable.".into()));
     }
@@ -291,10 +296,67 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         fail(&mut b, "No bootstrap interval could be computed: the statistic is undefined for these cases or for most resamples (each needs at least three cases).");
         return Ok(b);
     }
-    b.diagnostics.push(not_assessed(
-        "resamples",
-        "Number of resamples",
-        &format!("{} resamples were drawn. For intervals stable to two decimals, 2,000 or more is usual; run again with another seed to see how much they move.", spec.resamples),
-    ));
+    if check {
+        let again = run_with(ds, &Spec { seed: spec.seed.wrapping_add(1), ..spec.clone() }, false)?;
+        b.diagnostics.push(stability(&b, &again, spec));
+    }
     Ok(b)
+}
+
+/// The resamples check: the same bootstrap with the next seed, and how far each interval end moves, in standard errors.
+/// A BCa end that moves much more than the percentile ends rests on a few extreme resamples (R's boot warns "extreme order
+/// statistics used as endpoints"), so it shouldn't be reported as it stands.
+fn stability(b: &ResultBundle, again: &ResultBundle, spec: &Spec) -> crate::result::Diagnostic {
+    use crate::result::{Diagnostic, DiagnosticState};
+    let rows = b.number("rows").unwrap_or(0.0) as usize;
+    // The largest move of the percentile ends and of the BCa ends, each as a share of the row's SE, with its row.
+    let (mut pct, mut bca) = ((0.0f64, 0usize), (0.0f64, 0usize));
+    for i in 1..=rows {
+        let k = format!("row.{i}");
+        let Some(se) = b.number(&format!("{k}.se")).filter(|s| *s > 0.0) else { continue };
+        let moved = |end: &str| match (b.number(&format!("{k}.{end}")), again.number(&format!("{k}.{end}"))) {
+            (Some(x), Some(y)) => (x - y).abs() / se,
+            _ => 0.0,
+        };
+        let p = moved("pct.lower").max(moved("pct.upper"));
+        let q = moved("bca.lower").max(moved("bca.upper"));
+        if p > pct.0 {
+            pct = (p, i);
+        }
+        if q > bca.0 {
+            bca = (q, i);
+        }
+    }
+    let label = |i: usize| b.text(&format!("row.{i}.label")).unwrap_or("").to_string();
+    let next = spec.seed.wrapping_add(1);
+    // Two runs of 2,000 resamples differ by up to about 0.15 standard errors at an interval end by chance alone; a
+    // quarter of a standard error is more than that, and enough to change a reported interval.
+    if bca.0 > 0.25 && bca.0 > 2.0 * pct.0 {
+        Diagnostic {
+            id: "resamples".into(),
+            title: "Number of resamples".into(),
+            state: DiagnosticState::ReviewNeeded,
+            message: format!(
+                "Drawn again with seed {next}, the BCa interval of {} moved by {:.2} standard errors, against {:.2} for the percentile interval: its ends rest on a few extreme resamples. Report the percentile interval, or draw many more resamples and check again.",
+                label(bca.1),
+                bca.0,
+                pct.0
+            ),
+        }
+    } else if pct.0.max(bca.0) > 0.25 {
+        let w = if bca.0 >= pct.0 { bca } else { pct };
+        Diagnostic {
+            id: "resamples".into(),
+            title: "Number of resamples".into(),
+            state: DiagnosticState::ReviewNeeded,
+            message: format!("Drawn again with seed {next}, an interval end of {} moved by {:.2} standard errors with {} resamples. Draw more resamples before reporting the intervals.", label(w.1), w.0, spec.resamples),
+        }
+    } else {
+        Diagnostic {
+            id: "resamples".into(),
+            title: "Number of resamples".into(),
+            state: DiagnosticState::NoConcernDetected,
+            message: format!("Drawn again with seed {next}, no interval end moved by more than {:.2} standard errors, so {} resamples are enough for these intervals.", pct.0.max(bca.0), spec.resamples),
+        }
+    }
 }

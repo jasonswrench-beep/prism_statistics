@@ -26,7 +26,8 @@ use crate::model::{Column, Dataset};
 use crate::result::{Diagnostic, DiagnosticState, ResultBundle, Table};
 
 pub const SPC: &str = "spc.chart";
-pub const METHOD_VERSION: u32 = 1;
+/// 2: samples may be named by a label variable, and numbered samples are plotted at their numbers.
+pub const METHOD_VERSION: u32 = 2;
 
 /// qcc's d₂ (expected range of n standard normals), n = 1..25.
 const D2: [f64; 25] = [f64::NAN, 1.128, 1.693, 2.059, 2.326, 2.534, 2.704, 2.847, 2.970, 3.078, 3.173, 3.258, 3.336, 3.407, 3.472, 3.532, 3.588, 3.640, 3.689, 3.735, 3.778, 3.819, 3.858, 3.895, 3.931];
@@ -89,6 +90,11 @@ pub struct Spec {
     /// Each sample's size (p, np, u).
     #[serde(default)]
     pub size: Option<String>,
+    /// What names each sample when a row is a sample (individuals, attribute charts, CUSUM and EWMA of individual
+    /// values): a day or batch number, say. Without it samples are numbered by their row in the data in use, which
+    /// after Select Cases is not the row in the file.
+    #[serde(default)]
+    pub label: Option<String>,
     #[serde(default = "three")]
     pub nsigmas: f64,
     #[serde(default = "seven")]
@@ -177,6 +183,13 @@ fn labels_of(ds: &Dataset, name: &str) -> Result<Vec<Option<String>>> {
         Column::Text(t) => t.clone(),
         Column::Numeric(c) => c.iter().map(|v| v.map(|x| var.value_text(x))).collect(),
     })
+}
+
+/// The name of each row as a sample: the label variable's value when there is one (the row number where it is
+/// empty), else the row number.
+fn row_labels(ds: &Dataset, spec: &Spec) -> Result<Vec<String>> {
+    let labs = spec.label.as_deref().map(|l| labels_of(ds, l)).transpose()?;
+    Ok((0..ds.n_rows()).map(|r| labs.as_ref().and_then(|l| l[r].clone()).unwrap_or_else(|| (r + 1).to_string())).collect())
 }
 
 /// Subgroups (label, measurements): from a measurement and a subgroup variable (sorted, as qcc.groups), or one row per
@@ -303,13 +316,14 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
                 return Err(Error::Invalid("Choose the measurement variable.".into()));
             };
             let x = numeric(ds, name)?;
+            let rowlab = row_labels(ds, spec)?;
             let mut labels = Vec::new();
             for r in 0..total {
                 if tally.check(&x[r], name) {
                     continue;
                 }
                 values.push(x[r].value().expect("checked"));
-                labels.push((r + 1).to_string());
+                labels.push(rowlab[r].clone());
             }
             used = values.len();
             if values.len() < 3 {
@@ -334,12 +348,13 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
             // Subgroups, or individual values (one measurement variable and no subgroup variable).
             let groups: Vec<(String, Vec<f64>)> = if spec.measures.len() == 1 && spec.subgroup.is_none() {
                 let x = numeric(ds, &spec.measures[0])?;
+                let rowlab = row_labels(ds, spec)?;
                 let mut g = Vec::new();
                 for r in 0..total {
                     if tally.check(&x[r], &spec.measures[0]) {
                         continue;
                     }
-                    g.push(((r + 1).to_string(), vec![x[r].value().expect("checked")]));
+                    g.push((rowlab[r].clone(), vec![x[r].value().expect("checked")]));
                 }
                 used = g.len();
                 g
@@ -434,6 +449,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
                 return Err(Error::Invalid("Choose the variable holding each sample's size.".into()));
             }
             let x = numeric(ds, cn)?;
+            let rowlab = row_labels(ds, spec)?;
             let sz = spec.size.as_ref().map(|s| numeric(ds, s)).transpose()?;
             let (mut d, mut nn, mut labels) = (Vec::new(), Vec::new(), Vec::new());
             for r in 0..total {
@@ -451,7 +467,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
                 };
                 d.push(x[r].value().expect("checked"));
                 nn.push(s);
-                labels.push((r + 1).to_string());
+                labels.push(rowlab[r].clone());
             }
             used = d.len();
             let m = d.len();
@@ -556,13 +572,16 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
             let lower = charts.iter().find(|x| x.key == "cusum_neg").expect("both CUSUM sums");
             let flag = |ch: &Chart| (0..ch.stats.len()).map(|i| ch.beyond.contains(&i)).collect::<Vec<bool>>();
             let n_flag = c.beyond.len() + lower.beyond.len();
-            let alt = format!("CUSUM chart of {} samples: upper and lower cumulative sums against the decision interval ±{}; {}.", c.stats.len(), apa::num(c.ucl[0], 1), if n_flag == 0 { "no signals".to_string() } else { format!("{n_flag} points beyond it") });
+            let alt = format!("CUSUM chart of {} samples: upper and lower cumulative sums against the decision interval ±{}; {}.", c.stats.len(), apa::num(c.ucl[0], 1), if n_flag == 0 { "no signals".to_string() } else { format!("{n_flag} point{} beyond it", if n_flag == 1 { "" } else { "s" }) });
             b.charts.push(chart::Chart { id: "cusum_chart".into(), title: "CUSUM chart".into(), svg: chart::cusum_chart(&c.stats, &lower.stats, c.ucl[0], &flag(c), &flag(lower), "Sample", "Cumulative sum", &alt), alt });
             continue;
         }
-        let pts: Vec<(f64, f64)> = c.stats.iter().enumerate().map(|(i, v)| ((i + 1) as f64, *v)).collect();
+        // Samples named by increasing numbers (days, batches) are plotted at those numbers, so the axis and the table
+        // agree; otherwise by position.
+        let named: Option<Vec<f64>> = c.labels.iter().map(|l| l.trim().parse::<f64>().ok()).collect::<Option<Vec<f64>>>().filter(|v| v.windows(2).all(|w| w[1] > w[0]));
+        let pts: Vec<(f64, f64)> = c.stats.iter().enumerate().map(|(i, v)| (named.as_ref().map_or((i + 1) as f64, |x| x[i]), *v)).collect();
         let flags: Vec<bool> = (0..c.stats.len()).map(|i| c.beyond.contains(&i) || c.runs.contains(&i)).collect();
-        let alt = format!("{} chart of {} samples with center {} and limits {} to {}; {} flagged.", c.name, c.stats.len(), apa::num(c.center[0], 3), apa::num(c.lcl[0], 3), apa::num(c.ucl[0], 3), if flagged_total == 0 { "no points".to_string() } else { format!("{} points", beyond.len() + runs.len()) });
+        let alt = format!("{} chart of {} samples with center {} and limits {} to {}; {} flagged.", c.name, c.stats.len(), apa::num(c.center[0], 3), apa::num(c.lcl[0], 3), apa::num(c.ucl[0], 3), if flagged_total == 0 { "no points".to_string() } else { format!("{} point{}", beyond.len() + runs.len(), if beyond.len() + runs.len() == 1 { "" } else { "s" }) });
         b.charts.push(chart::Chart { id: format!("{key}_chart"), title: format!("{} chart", c.name), svg: chart::control_chart(&pts, &c.center, &c.lcl, &c.ucl, &flags, "Sample", c.name, &alt), alt });
     }
     b.tables.insert(0, Table {
@@ -645,7 +664,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     b.diagnostics.push(if flagged_total == 0 {
         Diagnostic { id: "control".into(), title: "Statistical control".into(), state: DiagnosticState::NoConcernDetected, message: "No point is beyond the limits or in a long run: the process looks in control.".into() }
     } else {
-        Diagnostic { id: "control".into(), title: "Statistical control".into(), state: DiagnosticState::ReviewNeeded, message: format!("{flagged_total} points are flagged: look for special causes before trusting the limits (and before assessing capability).") }
+        Diagnostic { id: "control".into(), title: "Statistical control".into(), state: DiagnosticState::ReviewNeeded, message: format!("{flagged_total} {} flagged: look for special causes before trusting the limits (and before assessing capability).", if flagged_total == 1 { "point is" } else { "points are" }) }
     });
     if charts[0].stats.len() < 20 {
         b.diagnostics.push(Diagnostic { id: "samples".into(), title: "Number of samples".into(), state: DiagnosticState::ReviewNeeded, message: "Control limits are usually based on 20 to 25 samples or more.".into() });
