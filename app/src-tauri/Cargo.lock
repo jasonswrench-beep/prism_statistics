@@ -4137,7 +4137,7 @@ dependencies = [
 
 [[package]]
 name = "prism-ai"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "llama-cpp-2",
  "llama-cpp-sys-2",
@@ -4150,9 +4150,10 @@ dependencies = [
 
 [[package]]
 name = "prism-api"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "base64 0.22.1",
+ "chrono",
  "prism-ai",
  "prism-engine",
  "prism-pdf",
@@ -4165,7 +4166,7 @@ dependencies = [
 
 [[package]]
 name = "prism-engine"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "ambers",
  "arrow-array",
@@ -4186,7 +4187,7 @@ dependencies = [
 
 [[package]]
 name = "prism-pdf"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "prism-engine",
  "resvg",
@@ -4200,8 +4201,8 @@ dependencies = [
 
 [[package]]
 name = "prismqda-stats"
-version = "1.0.0"
-source = "git+https://github.com/jasonswrench-beep/openstage-core?tag=prismqda-stats-v1.0.0#13b210c820a8ded29818023f593003d869f6cb3a"
+version = "1.1.0"
+source = "git+https://github.com/jasonswrench-beep/openstage-core?tag=prismqda-stats-v1.1.0#4ac9709d9e15a7a40a4229c21fa4eead52c603e6"
 dependencies = [
  "serde",
  "serde_json",
@@ -4209,7 +4210,7 @@ dependencies = [
 
 [[package]]
 name = "prismstatistics-app"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "base64 0.23.1",
  "minisign-verify",

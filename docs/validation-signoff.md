@@ -51,3 +51,9 @@ The product owner signs a suite after reviewing its comparison in `docs/validati
 | `mi_reference` | | | |
 | `propensity_reference` | | | |
 | `survey_fpc_reference` | | | |
+| `irt_more_reference` | | | |
+| `manova_reference` | | | |
+| `robust_regression_reference` | | | |
+| `roi_reference` | | | |
+| `survey_more_reference` | | | |
+| `zeros_reference` | | | |
