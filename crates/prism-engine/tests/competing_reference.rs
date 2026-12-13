@@ -1,8 +1,10 @@
 //! Competing risks against R's survival package (reference/make_competing_reference.R): the Aalen-Johansen cumulative
 //! incidence by group (survfit with a multi-state status) and Fine-Gray regression (finegray, then coxph with the robust
-//! variance clustered by case).
+//! variance clustered by case). Gray's test against reference/make_gray_reference.R: Gray (1988) written in R from the
+//! paper, the log-rank test (survdiff) it must equal with no ties and no competing events, and cmprsk::cuminc, whose
+//! variance at tied times differs from the paper's.
 
-use prism_engine::analysis::competing::{cumulative_incidence, run};
+use prism_engine::analysis::competing::{cumulative_incidence, gray_test, run};
 use prism_engine::import::read_file;
 use prism_engine::model::Column;
 
@@ -58,4 +60,47 @@ fn cumulative_incidence_and_fine_gray_match_survival() {
             close(v(f), w, 1e-9, &format!("{k}.{f}"));
         }
     }
+}
+
+#[test]
+fn grays_test_follows_the_paper_and_is_the_log_rank_test_without_ties_or_competing_events() {
+    let r: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&std::fs::read_to_string(dir().join("gray_reference.json")).unwrap()).unwrap();
+    let want = |k: &str| r[k].as_f64().unwrap_or_else(|| panic!("no {k}"));
+    let groups_of = |file: &str, by: &str| -> Vec<Vec<(f64, u8)>> {
+        let (ds, _) = read_file(&dir().join(file)).unwrap();
+        let col = |n: &str| match &ds.columns[ds.find(n).unwrap()] {
+            Column::Numeric(v) => v.iter().map(|x| x.unwrap()).collect::<Vec<f64>>(),
+            _ => panic!(),
+        };
+        let (t, s) = (col("time"), col("status"));
+        let g: Vec<usize> = if by == "grp" { col("grp").iter().map(|&x| x as usize - 1).collect() } else { col("x1").iter().map(|&x| if x <= -0.43 { 0 } else if x <= 0.43 { 1 } else { 2 }).collect() };
+        let k = g.iter().max().unwrap() + 1;
+        (0..k).map(|j| (0..t.len()).filter(|&i| g[i] == j).map(|i| (t[i], s[i] as u8)).collect()).collect()
+    };
+    for by in ["grp", "third"] {
+        let groups = groups_of("competing_data.csv", by);
+        for cause in [1u8, 2] {
+            let (stat, df, z) = gray_test(&groups, cause).unwrap();
+            assert_eq!(df, groups.len() - 1);
+            // The paper's test, as written independently in R.
+            close(stat, want(&format!("gray.paper.{by}.{cause}.stat")), 1e-9, &format!("{by} cause {cause} statistic"));
+            close(z[0], want(&format!("gray.paper.{by}.{cause}.z1")), 1e-9, &format!("{by} cause {cause} score"));
+            // cmprsk: the same score, a variance estimated differently at tied times; within 12% on these data.
+            let c = want(&format!("gray.cmprsk.{by}.{cause}.stat"));
+            assert!((stat - c).abs() <= 0.12 * c, "{by} cause {cause}: {stat} vs cmprsk {c}");
+        }
+        // No ties and no competing events: the log-rank test (survival::survdiff).
+        let untied: Vec<Vec<(f64, u8)>> = groups_of("gray_untied.csv", by);
+        let (stat, _, _) = gray_test(&untied, 1).unwrap();
+        close(stat, want(&format!("gray.logrank.{by}.stat")), 1e-9, &format!("{by} log-rank"));
+    }
+    // Through the analysis: the table and the fields.
+    let (ds, _) = read_file(&dir().join("competing_data.csv")).unwrap();
+    let b = run(&ds, &serde_json::from_value(serde_json::json!({ "time": "time", "status": "status", "events": [1], "competing": [2], "group": "grp" })).unwrap()).unwrap();
+    close(b.number("gray.event.chisq").unwrap(), want("gray.paper.grp.1.stat"), 1e-9, "event chi-square");
+    close(b.number("gray.event.p").unwrap(), want("gray.paper.grp.1.p"), 1e-7, "event p");
+    close(b.number("gray.competing.chisq").unwrap(), want("gray.paper.grp.2.stat"), 1e-9, "competing chi-square");
+    let t = b.tables.iter().find(|t| t.id == "gray").unwrap();
+    assert_eq!(t.rows.len(), 2);
+    assert!(t.footnotes[0].contains("cmprsk") && b.method_note.contains("Gray's (1988)"), "{}", b.method_note);
 }

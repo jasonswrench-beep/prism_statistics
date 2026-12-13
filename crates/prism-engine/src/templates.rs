@@ -1214,6 +1214,19 @@ fn competing_paragraph(r: &ResultBundle) -> Option<String> {
         items.push(format!("{label} (subdistribution HR = {}, {}, *p* {})", num(hr, 2), ci(level, lo, hi, 2), p_clause(pv)));
         j += 1;
     }
+    if let (Some(x2), Some(df), Some(pv)) = (r.number("gray.event.chisq"), r.number("gray.event.df"), r.number("gray.event.p")) {
+        text += &format!(
+            " Gray's (1988) test {} that the event's cumulative incidence differed between the groups, χ²({}, *N* = {n}) = {}, *p* {}",
+            if pv < 0.05 { "indicated" } else { "did not indicate" },
+            df as usize,
+            num(x2, 2),
+            p_clause(pv)
+        );
+        if let (Some(c2), Some(cp)) = (r.number("gray.competing.chisq"), r.number("gray.competing.p")) {
+            text += &format!("; for the competing events, χ²({}, *N* = {n}) = {}, *p* {}", df as usize, num(c2, 2), p_clause(cp));
+        }
+        text += ".";
+    }
     if !items.is_empty() {
         text += &format!(" In a Fine-Gray regression of the event's subdistribution hazard, the predictors were {}.", series(&items));
     }

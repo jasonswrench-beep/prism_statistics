@@ -909,9 +909,12 @@ fn analysis(cmd: &str, a: &Value) -> Option<Vec<String>> {
         "competing_risks" => {
             let codes = |k: &str| a[k].as_array().map(|v| v.iter().filter_map(Value::as_f64).map(r_num).collect::<Vec<_>>().join(", ")).unwrap_or_default();
             let (t, s) = (f(a["time"].as_str()?), f(a["status"].as_str()?));
-            o.push(format!("x$cr_status <- factor(ifelse({s} %in% c({}), \"event\", ifelse({s} %in% c({}), \"competing\", \"censored\")), levels = c(\"censored\", \"event\", \"competing\"))  # install.packages(\"survival\") once", codes("events"), codes("competing")));
+            o.push(format!("x$cr_status <- with(x, factor(ifelse({s} %in% c({}), \"event\", ifelse({s} %in% c({}), \"competing\", \"censored\")), levels = c(\"censored\", \"event\", \"competing\")))  # install.packages(\"survival\") once", codes("events"), codes("competing")));
             let rhs = a["group"].as_str().map_or("1".to_string(), |g| format!("factor({})", f(g)));
             o.push(format!("ci <- survival::survfit(survival::Surv({t}, cr_status) ~ {rhs}, data = x); print(summary(ci)); plot(ci, col = 1:4)  # cumulative incidence (Aalen-Johansen)"));
+            if let Some(g) = a["group"].as_str() {
+                o.push(format!("print(with(x, cmprsk::cuminc({t}, as.integer(cr_status) - 1, {}))$Tests)  # Gray's test; install.packages(\"cmprsk\") once. cmprsk estimates the variance at tied times differently from the paper PrismStatistics follows, so its chi-square can differ somewhat", f(g)));
+            }
             let mut terms: Vec<String> = strs(&a["covariates"]).iter().map(|c| f(c)).collect();
             for fa in a["factors"].as_array().into_iter().flatten() {
                 if let Some(n) = fa["name"].as_str() {
@@ -2412,6 +2415,21 @@ mod tests {
         if let Ok(dir) = std::env::var("PRISM_R_OUT") {
             std::fs::write(std::path::Path::new(&dir).join("joint.R"), &r).unwrap();
             std::fs::write(std::path::Path::new(&dir).join("joint_cases.csv"), &csv).unwrap();
+        }
+    }
+
+    #[test]
+    fn competing_risks_with_groups_give_grays_test_in_r() {
+        let csv = std::fs::read_to_string(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../prism-engine/tests/reference/competing_data.csv")).unwrap();
+        let mut s = Session::new();
+        s.handle("open_text", json!({ "name": "competing_data.csv", "text": csv })).unwrap();
+        s.handle("competing_risks", json!({ "time": "time", "status": "status", "events": [1.0], "competing": [2.0], "group": "grp" })).unwrap();
+        s.handle("competing_risks", json!({ "time": "time", "status": "status", "events": [1.0], "competing": [2.0], "covariates": ["x1"], "factors": [{ "name": "grp" }] })).unwrap();
+        let r = super::script(s.project.as_ref().unwrap());
+        assert!(r.contains("print(with(x, cmprsk::cuminc(`time`, as.integer(cr_status) - 1, `grp`))$Tests)") || r.contains("print(with(x, cmprsk::cuminc(time, as.integer(cr_status) - 1, grp))$Tests)"), "{r}");
+        if let Ok(dir) = std::env::var("PRISM_R_OUT") {
+            std::fs::write(std::path::Path::new(&dir).join("competing.R"), &r).unwrap();
+            std::fs::write(std::path::Path::new(&dir).join("competing_data.csv"), &csv).unwrap();
         }
     }
 

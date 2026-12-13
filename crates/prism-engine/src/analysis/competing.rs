@@ -10,7 +10,11 @@
 //!   handling of ties, and the robust (sandwich) variance clustered by case, as coxph(..., cluster = id) on those data.
 //!   exp(b) is the subdistribution hazard ratio.
 //!
-//! Not built: Gray's test (cmprsk) and intervals for the cumulative incidence.
+//! * **Gray's test** (with groups) of equal cumulative incidence across the groups, for the event and for the competing
+//!   events, as Gray (1988) gives it: the score (2.6) with ρ = 0 (weights R_k) and the variance (2.10), with F_1^0 by
+//!   (2.11) and each S_r^0 estimated under the null as 1 − F_1^0 − F_2r (left limits). With no competing event and no tied
+//!   times it is the log-rank test. R's cmprsk::cuminc has the same score but estimates the variance at tied times in a
+//!   discrete-time way the paper doesn't give, so its statistic can differ somewhat; the output says so.
 
 use prismqda_stats::dist::{norm_quantile, norm_two_sided};
 use serde::{Deserialize, Serialize};
@@ -25,7 +29,7 @@ use crate::model::Dataset;
 use crate::result::{Cell, Diagnostic, DiagnosticState, ResultBundle, Table};
 
 pub const METHOD_ID: &str = "surv.competing";
-pub const METHOD_VERSION: u32 = 3;
+pub const METHOD_VERSION: u32 = 4;
 
 fn d_level() -> f64 {
     0.95
@@ -56,6 +60,124 @@ pub struct Spec {
 
 /// 0 censored, 1 the event, 2 a competing event.
 type Obs = (f64, u8);
+
+/// Gray's (1988) K-sample test of equal cumulative incidence of `cause` (1 or 2) across the groups, ρ = 0: the
+/// chi-square statistic, its degrees of freedom (groups − 1) and the scores z_k. `None` with fewer than two groups, no
+/// event of that cause, or a variance that can't be inverted.
+pub fn gray_test(groups: &[Vec<Obs>], cause: u8) -> Option<(f64, usize, Vec<f64>)> {
+    let k_n = groups.len();
+    if k_n < 2 {
+        return None;
+    }
+    let n = groups.iter().map(Vec::len).sum::<usize>() as f64;
+    let mut ts: Vec<f64> = groups.iter().flatten().filter(|o| o.1 != 0).map(|o| o.0).collect();
+    ts.sort_by(f64::total_cmp);
+    ts.dedup();
+    let m = ts.len();
+    // By group, at each event time: at risk, S(t−), F1(t−), F2(t−), events of the cause, other events.
+    let zeros = || vec![vec![0.0; k_n]; m];
+    let (mut y, mut s_m, mut f1, mut f2, mut d1, mut d2) = (zeros(), zeros(), zeros(), zeros(), zeros(), zeros());
+    for (k, g) in groups.iter().enumerate() {
+        let mut sorted: Vec<Obs> = g.clone();
+        sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let (mut s, mut a1, mut a2, mut at) = (1.0, 0.0, 0.0, 0usize);
+        for (i, &t) in ts.iter().enumerate() {
+            while at < sorted.len() && sorted[at].0 < t {
+                at += 1;
+            }
+            let risk = (sorted.len() - at) as f64;
+            let here = sorted[at..].iter().take_while(|o| o.0 == t);
+            let (e1, e2) = here.fold((0.0, 0.0), |(e1, e2), o| if o.1 == cause { (e1 + 1.0, e2) } else if o.1 != 0 { (e1, e2 + 1.0) } else { (e1, e2) });
+            y[i][k] = risk;
+            s_m[i][k] = s;
+            f1[i][k] = a1;
+            f2[i][k] = a2;
+            d1[i][k] = e1;
+            d2[i][k] = e2;
+            if risk > 0.0 {
+                a1 += s * e1 / risk;
+                a2 += s * e2 / risk;
+                s *= 1.0 - (e1 + e2) / risk;
+            }
+        }
+    }
+    if d1.iter().flatten().sum::<f64>() == 0.0 {
+        return None;
+    }
+    // (2.3) for the other cause, and the weights R_k.
+    let df2: Vec<Vec<f64>> = (0..m).map(|i| (0..k_n).map(|k| if y[i][k] > 0.0 { s_m[i][k] * d2[i][k] / y[i][k] } else { 0.0 }).collect()).collect();
+    let rw: Vec<Vec<f64>> = (0..m).map(|i| (0..k_n).map(|k| if y[i][k] > 0.0 { y[i][k] * (1.0 - f1[i][k]) / s_m[i][k] } else { 0.0 }).collect()).collect();
+    // (2.11), with S_r^0 = 1 − F_1^0 − F_2r, built forward in time.
+    let mut h = zeros();
+    let (mut df10, mut g10) = (vec![0.0; m], vec![0.0; m]);
+    let mut f = 0.0;
+    for i in 0..m {
+        g10[i] = 1.0 - f;
+        for r in 0..k_n {
+            let s0 = 1.0 - f - f2[i][r];
+            h[i][r] = if y[i][r] > 0.0 && s0 > 0.0 { y[i][r] / s0 / n } else { 0.0 };
+        }
+        let hs: f64 = h[i].iter().sum();
+        df10[i] = if hs > 0.0 { d1[i].iter().sum::<f64>() / (n * hs) } else { 0.0 };
+        f += df10[i];
+    }
+    let hd: Vec<f64> = h.iter().map(|r| r.iter().sum()).collect();
+    let dgam: Vec<f64> = (0..m).map(|i| if g10[i] > 0.0 { df10[i] / g10[i] } else { 0.0 }).collect();
+    // (2.6): z_k = Σ dN_1k − R_k / R. dN_1.
+    let z: Vec<f64> = (0..k_n)
+        .map(|k| {
+            (0..m)
+                .map(|i| {
+                    let rs: f64 = rw[i].iter().sum();
+                    d1[i][k] - if rs > 0.0 { rw[i][k] / rs * d1[i].iter().sum::<f64>() } else { 0.0 }
+                })
+                .sum()
+        })
+        .collect();
+    // (2.10).
+    let tau: Vec<usize> = (0..k_n).map(|k| (0..m).rev().find(|&i| y[i][k] > 0.0).unwrap_or(0)).collect();
+    let mut a = vec![vec![vec![0.0; m]; k_n]; k_n];
+    let mut b2 = a.clone();
+    for k in 0..k_n {
+        for r in 0..k_n {
+            let dk: Vec<f64> = (0..m)
+                .map(|i| if hd[i] > 0.0 && g10[i] > 0.0 { (rw[i][k] / n) * (f64::from(u8::from(k == r)) - h[i][r] / hd[i]) / g10[i] } else { 0.0 })
+                .collect();
+            let mut cc = vec![0.0; m];
+            let mut acc = 0.0;
+            for i in 0..m {
+                acc += dk[i] * dgam[i];
+                cc[i] = acc;
+            }
+            let ctau = cc[tau[k]];
+            for i in 0..m {
+                let s0 = g10[i] - f2[i][r];
+                let ratio = if s0 > 0.0 { g10[i] / s0 } else { 0.0 };
+                a[k][r][i] = dk[i] + (1.0 - ratio) * (ctau - cc[i]);
+                b2[k][r][i] = -ratio * (ctau - cc[i]);
+            }
+        }
+    }
+    let mut v = vec![vec![0.0; k_n]; k_n];
+    for k in 0..k_n {
+        for kk in 0..k_n {
+            let mut sum = 0.0;
+            for r in 0..k_n {
+                for i in 0..m {
+                    if h[i][r] > 0.0 {
+                        sum += (a[k][r][i] * a[kk][r][i] * df10[i] + b2[k][r][i] * b2[kk][r][i] * df2[i][r]) / h[i][r];
+                    }
+                }
+            }
+            v[k][kk] = n * sum;
+        }
+    }
+    let q = k_n - 1;
+    let sub: Mat = (0..q).map(|i| v[i][..q].to_vec()).collect();
+    let inv = invert(&sub)?;
+    let stat: f64 = (0..q).map(|i| (0..q).map(|j| z[i] * inv[i][j] * z[j]).sum::<f64>()).sum();
+    stat.is_finite().then_some((stat, q, z))
+}
 
 /// Aalen-Johansen cumulative incidence at each distinct event time: (time, at risk, events, competing, F1, F2).
 pub fn cumulative_incidence(d: &[Obs]) -> Vec<(f64, usize, usize, usize, f64, f64)> {
@@ -304,7 +426,8 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     let n = obs.len();
     let lv = level_text(spec.level);
     let note = format!(
-        "Competing risks: cumulative incidence by the Aalen-Johansen estimator (as R's survfit with a multi-state status){}. Status codes other than the event's and the competing events' are censoring. Cases were used when time, status{} had valid values. Computed by PrismStatistics.",
+        "Competing risks: cumulative incidence by the Aalen-Johansen estimator (as R's survfit with a multi-state status){}{}. Status codes other than the event's and the competing events' are censoring. Cases were used when time, status{} had valid values. Computed by PrismStatistics.",
+        if spec.group.is_some() { "; Gray's (1988) test of equal cumulative incidence across the groups, with the paper's variance (R's cmprsk estimates it differently at tied times, so its result can differ somewhat)" } else { "" },
         if has_x { format!("; Fine-Gray regression of the subdistribution hazard, with the censoring weights of R's survival::finegray, Efron's method for ties and the robust variance clustered by case, with {lv} intervals") } else { String::new() },
         if has_x { ", every predictor" } else { "" }
     );
@@ -382,6 +505,29 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     let tmax = obs.iter().map(|o| o.0).fold(0.0, f64::max);
     let alt = format!("Cumulative incidence of the event over {t_label}{}, ending at {}.", spec.group.as_ref().map_or(String::new(), |_| " by group".into()), parts.iter().zip(&curves).map(|(p, c)| format!("{} {}", p.0, apa::num(c.1.last().map_or(0.0, |x| x.1), 2))).collect::<Vec<_>>().join(", "));
     b.charts.push(Chart { id: "cif".into(), title: "Cumulative incidence of the event".into(), alt: alt.clone(), svg: chart::curves_in(&[(0.0, 0.0), (tmax, 1.0)], &curves, &t_label, "Cumulative incidence", &alt) });
+    // Gray's test across the groups (PS-164), for the event and for the competing events.
+    if parts.len() >= 2 {
+        let by: Vec<Vec<Obs>> = parts.iter().map(|p| p.2.clone()).collect();
+        let mut rows = Vec::new();
+        for (cause, label, key) in [(1u8, "Event", "event"), (2u8, "Competing events", "competing")] {
+            if let Some((stat, df, _)) = gray_test(&by, cause) {
+                let pv = prismqda_stats::dist::chisq_sf(stat, df as f64);
+                for (f, v) in [("chisq", stat), ("df", df as f64), ("p", pv)] {
+                    set(&mut b, format!("gray.{key}.{f}"), v);
+                }
+                rows.push(vec![text(label), num(stat, 3), count(df), common::p(pv)]);
+            }
+        }
+        if !rows.is_empty() {
+            b.tables.push(Table {
+                id: "gray".into(),
+                title: "Gray's test".into(),
+                columns: vec!["Cumulative incidence of".into(), "χ²".into(), "df".into(), "p".into()],
+                rows,
+                footnotes: vec!["Gray's (1988) test that the cumulative incidence is the same in every group (ρ = 0), with the variance as the paper gives it. R's cmprsk::cuminc has the same score but estimates the variance at tied times in its own discrete-time way, so its χ² can differ somewhat; with no tied times and no competing events both are the log-rank test.".into()],
+            });
+        }
+    }
     if has_x {
         let x: Vec<Vec<f64>> = cols.iter().map(|c| keep.iter().map(|&(k, _)| c[k]).collect()).collect();
         let Some(fg) = fine_gray(&obs, &x) else {
