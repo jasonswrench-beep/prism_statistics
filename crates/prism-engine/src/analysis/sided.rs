@@ -250,6 +250,186 @@ fn correction(centred: f64, alt: Alternative) -> f64 {
     }
 }
 
+/// How a rank test finds its p value (PS-140): `Auto` is exact below 50 values per group (or pairs) when there are no
+/// ties, as R did before 4.6; `Exact` is exact below 50 with ties included, from the permutation distribution of the
+/// midranks, as R 4.6 does; `Normal` is the normal approximation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum PMethod {
+    #[default]
+    Auto,
+    Exact,
+    Normal,
+}
+
+/// A rank test's settings beyond the alternative.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RankOptions {
+    pub method: PMethod,
+    /// The continuity correction of the normal approximation.
+    pub continuity: bool,
+    /// Pratt's treatment of zero differences: ranked with the others, then set aside.
+    pub pratt: bool,
+}
+
+impl Default for RankOptions {
+    fn default() -> Self {
+        RankOptions { method: PMethod::Auto, continuity: true, pratt: false }
+    }
+}
+
+impl RankOptions {
+    pub fn is_default(&self) -> bool {
+        *self == RankOptions::default()
+    }
+
+    /// The sentence on how the p value was found, for a method note.
+    pub fn words(&self, below: &str) -> String {
+        let normal = if self.continuity { "the normal approximation with continuity and tie corrections" } else { "the normal approximation with the tie correction and no continuity correction" };
+        match self.method {
+            PMethod::Auto => format!("The p value is exact when {below} and there are no ties; otherwise it uses {normal}."),
+            PMethod::Exact => format!("The p value is exact when {below}, from the permutation distribution of the ranks with any ties kept; otherwise it uses {normal}."),
+            PMethod::Normal => format!("The p value uses {normal}."),
+        }
+    }
+}
+
+/// Whole doubled ranks (midranks are whole or half), for counting sums exactly.
+fn doubled(ranks: &[f64]) -> Vec<usize> {
+    ranks.iter().map(|r| (2.0 * r).round() as usize).collect()
+}
+
+/// How many ways `k` of the doubled ranks sum to each total.
+fn subset_sums(r2: &[usize], k: usize) -> Vec<f64> {
+    let top: usize = r2.iter().sum();
+    let mut dp = vec![vec![0.0f64; top + 1]; k + 1];
+    dp[0][0] = 1.0;
+    for (i, &r) in r2.iter().enumerate() {
+        for j in (1..=k.min(i + 1)).rev() {
+            let (lo, hi) = dp.split_at_mut(j);
+            for s in (r..=top).rev() {
+                hi[0][s] += lo[j - 1][s - r];
+            }
+        }
+    }
+    dp.swap_remove(k)
+}
+
+/// How many of the 2^n sign patterns give each total of the doubled ranks marked positive.
+fn sign_sums(r2: &[usize]) -> Vec<f64> {
+    let top: usize = r2.iter().sum();
+    let mut dp = vec![0.0f64; top + 1];
+    dp[0] = 1.0;
+    for &r in r2 {
+        for s in (r..=top).rev() {
+            dp[s] += dp[s - r];
+        }
+    }
+    dp
+}
+
+/// The exact p value from counts over doubled totals, at the doubled statistic `at`; `center` is the doubled mean.
+fn tail_p(counts: &[f64], at: usize, center: f64, alt: Alternative, two_by_smaller: bool) -> f64 {
+    let total: f64 = counts.iter().sum();
+    let lower = counts[..=at.min(counts.len() - 1)].iter().sum::<f64>() / total;
+    let upper = counts[at.min(counts.len())..].iter().sum::<f64>() / total;
+    match alt {
+        Alternative::Greater => upper,
+        Alternative::Less => lower,
+        // R: the Mann-Whitney doubles the smaller tail; the signed-rank test doubles the tail on the statistic's side.
+        Alternative::TwoSided if two_by_smaller => (2.0 * lower.min(upper)).min(1.0),
+        Alternative::TwoSided => (2.0 * if at as f64 > center { upper } else { lower }).min(1.0),
+    }
+}
+
+/// The Mann-Whitney test with its settings (PS-140): (p, z, exact). z is None for the exact test.
+pub fn mann_whitney_with(x: &[f64], y: &[f64], alt: Alternative, o: RankOptions) -> Option<(f64, Option<f64>, bool)> {
+    let (n1, n2) = (x.len(), y.len());
+    if n1 == 0 || n2 == 0 {
+        return None;
+    }
+    let all: Vec<f64> = x.iter().chain(y).copied().collect();
+    let ties = tie_sizes(&all);
+    let small = n1 < 50 && n2 < 50;
+    let exact = match o.method {
+        PMethod::Auto => small && ties.is_empty(),
+        PMethod::Exact => small,
+        PMethod::Normal => false,
+    };
+    if exact && !ties.is_empty() {
+        let r2 = doubled(&rank_average(&all));
+        let at: usize = r2[..n1].iter().sum();
+        let counts = subset_sums(&r2, n1);
+        return Some((tail_p(&counts, at, 0.0, alt, true), None, true));
+    }
+    if exact {
+        return mann_whitney_p(x, y, alt).map(|(p, z)| (p, z, true));
+    }
+    let ranks = rank_average(&all);
+    let (n1f, n2f) = (n1 as f64, n2 as f64);
+    let u = ranks[..n1].iter().sum::<f64>() - n1f * (n1f + 1.0) / 2.0;
+    let big_n = n1f + n2f;
+    let tie_term: f64 = ties.iter().map(|&t| (t as f64).powi(3) - t as f64).sum();
+    let sigma = (n1f * n2f / 12.0 * ((big_n + 1.0) - tie_term / (big_n * (big_n - 1.0)))).sqrt();
+    if sigma == 0.0 {
+        return None;
+    }
+    let centred = u - n1f * n2f / 2.0;
+    let z = (centred - if o.continuity { correction(centred, alt) } else { 0.0 }) / sigma;
+    Some((z_p(z, (2.0 * norm_cdf(z).min(norm_cdf(-z))).min(1.0), alt), Some(z), false))
+}
+
+/// The Wilcoxon signed-rank test with its settings (PS-140): (p, z, exact, V). With Pratt's method the zero
+/// differences take part in the ranking and are then set aside; otherwise they are dropped first.
+pub fn wilcoxon_with(diffs: &[f64], alt: Alternative, o: RankOptions) -> Option<(f64, Option<f64>, bool, f64)> {
+    let zeros = diffs.iter().filter(|&&d| d == 0.0).count();
+    let ranks: Vec<f64> = if o.pratt && zeros > 0 {
+        let r = rank_average(&diffs.iter().map(|d| d.abs()).collect::<Vec<_>>());
+        diffs.iter().zip(r).filter(|(d, _)| **d != 0.0).map(|(_, r)| r).collect()
+    } else {
+        rank_average(&diffs.iter().filter(|d| **d != 0.0).map(|d| d.abs()).collect::<Vec<_>>())
+    };
+    let nonzero: Vec<f64> = diffs.iter().copied().filter(|&d| d != 0.0).collect();
+    let n = nonzero.len();
+    if n == 0 {
+        return None;
+    }
+    let v: f64 = nonzero.iter().zip(&ranks).filter(|(d, _)| **d > 0.0).map(|(_, r)| r).sum();
+    let tied = tie_sizes(&ranks);
+    let small = if o.pratt { diffs.len() < 50 } else { n < 50 };
+    let simple = tied.is_empty() && (zeros == 0 || !o.pratt);
+    let exact = match o.method {
+        PMethod::Auto => small && tied.is_empty() && zeros == 0,
+        PMethod::Exact => small,
+        PMethod::Normal => false,
+    };
+    if exact {
+        if simple && !o.pratt {
+            let kept: Vec<f64> = nonzero.clone();
+            return wilcoxon_p(&kept, alt).map(|(p, z)| (p, z, true, v));
+        }
+        let r2 = doubled(&ranks);
+        let at = (2.0 * v).round() as usize;
+        let center = r2.iter().sum::<usize>() as f64 / 2.0;
+        return Some((tail_p(&sign_sums(&r2), at, center, alt, false), None, true, v));
+    }
+    // The permutation mean and variance of V: half the rank total, and a quarter of the squared ranks' total, which is
+    // n(n + 1)(2n + 1)/24 less the tie term when no zeros were ranked.
+    let (mean, var) = if o.pratt && zeros > 0 {
+        (ranks.iter().sum::<f64>() / 2.0, ranks.iter().map(|r| r * r).sum::<f64>() / 4.0)
+    } else {
+        let nf = n as f64;
+        let tie_term: f64 = tie_sizes(&nonzero.iter().map(|d| d.abs()).collect::<Vec<_>>()).iter().map(|&t| (t as f64).powi(3) - t as f64).sum();
+        (nf * (nf + 1.0) / 4.0, nf * (nf + 1.0) * (2.0 * nf + 1.0) / 24.0 - tie_term / 48.0)
+    };
+    if var <= 0.0 {
+        return None;
+    }
+    let centred = v - mean;
+    let z = (centred - if o.continuity { correction(centred, alt) } else { 0.0 }) / var.sqrt();
+    Some((z_p(z, (2.0 * norm_cdf(z).min(norm_cdf(-z))).min(1.0), alt), Some(z), false, v))
+}
+
 /// The Mann-Whitney test of x against y for `alt` ("greater": x tends to be larger): (p, z), with z None for the exact
 /// test. The same choice of exact or normal test as `prismqda_stats::nonparametric::mann_whitney`.
 pub fn mann_whitney_p(x: &[f64], y: &[f64], alt: Alternative) -> Option<(f64, Option<f64>)> {
@@ -336,4 +516,37 @@ pub fn wilcoxon_p(diffs: &[f64], alt: Alternative) -> Option<(f64, Option<f64>)>
     let centred = v - total / 2.0;
     let z = (centred - correction(centred, alt)) / sigma;
     Some((z_p(z, (2.0 * norm_cdf(z).min(norm_cdf(-z))).min(1.0), alt), Some(z)))
+}
+
+#[cfg(test)]
+mod rank_option_tests {
+    use super::*;
+
+    // R 4.6.1: wilcox.test(x, y, exact = TRUE), (..., exact = FALSE, correct = FALSE) and (d, exact = TRUE), which ranks
+    // the zeros (Pratt); coin::wilcoxsign_test(zero.method = "Pratt", distribution = "asymptotic") for Pratt's normal p.
+    #[test]
+    fn exact_with_ties_continuity_and_pratt_match_r() {
+        let x = [1.0, 2.0, 2.0, 3.0, 5.0, 5.0, 7.0];
+        let y = [2.0, 3.0, 4.0, 4.0, 6.0, 8.0, 8.0, 9.0];
+        let o = |method, continuity, pratt| RankOptions { method, continuity, pratt };
+        let close = |a: f64, b: f64| assert!((a - b).abs() < 1e-12, "{a} vs R {b}");
+        let (p, z, exact) = mann_whitney_with(&x, &y, Alternative::TwoSided, o(PMethod::Exact, true, false)).unwrap();
+        assert!(exact && z.is_none());
+        close(p, 0.161926961926962);
+        close(mann_whitney_with(&x, &y, Alternative::Less, o(PMethod::Exact, true, false)).unwrap().0, 0.080963480963481);
+        close(mann_whitney_with(&x, &y, Alternative::Greater, o(PMethod::Exact, true, false)).unwrap().0, 0.926184926184926);
+        close(mann_whitney_with(&x, &y, Alternative::TwoSided, o(PMethod::Auto, false, false)).unwrap().0, 0.14510568048515);
+        close(mann_whitney_with(&x, &y, Alternative::TwoSided, o(PMethod::Auto, true, false)).unwrap().0, 0.161885801206774);
+        let d = [0.0, 1.0, -2.0, 2.0, 3.0, 0.0, 4.0, -1.0, 5.0, 3.0];
+        close(wilcoxon_with(&d, Alternative::TwoSided, o(PMethod::Exact, true, false)).unwrap().0, 0.078125);
+        let (p, _, exact, v) = wilcoxon_with(&d, Alternative::TwoSided, o(PMethod::Exact, true, true)).unwrap();
+        assert!(exact);
+        close(p, 0.1015625);
+        close(v, 43.0);
+        close(wilcoxon_with(&d, Alternative::Less, o(PMethod::Exact, true, true)).unwrap().0, 0.96875);
+        close(wilcoxon_with(&d, Alternative::TwoSided, o(PMethod::Auto, false, false)).unwrap().0, 0.067685673432768);
+        let (p, z, _, _) = wilcoxon_with(&d, Alternative::TwoSided, o(PMethod::Normal, false, true)).unwrap();
+        close(p, 0.0805305687329976);
+        close(z.unwrap(), 1.74761585094765);
+    }
 }

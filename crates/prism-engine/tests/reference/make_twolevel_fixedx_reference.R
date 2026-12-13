@@ -16,5 +16,20 @@ for (fx in c(TRUE, FALSE)) {
     v[[paste0(k, ".est")]] <- pe$est[r]; v[[paste0(k, ".se")]] <- pe$se[r]
   }
 }
+# PS-150: a contextual effect (the between slope less the within one) as a defined parameter, and the same slope at
+# both levels through a shared label (an equality constraint across levels: one degree of freedom).
+f <- sem("level: 1\n  y2 ~ bw*y1\nlevel: 2\n  y2 ~ bb*y1 + w1\n  ctx := bb - bw", data = d, cluster = "cluster")
+pe <- parameterEstimates(f)
+r <- which(pe$op == ":=")
+v[["ctx.est"]] <- pe$est[r]; v[["ctx.se"]] <- pe$se[r]
+f <- sem("level: 1\n  y2 ~ b*y1\nlevel: 2\n  y2 ~ b*y1 + w1", data = d, cluster = "cluster")
+fm <- fitMeasures(f, c("chisq", "df", "npar"))
+v[["eq.fit.chisq"]] <- unname(fm[["chisq"]]); v[["eq.fit.df"]] <- unname(fm[["df"]])
+pe <- parameterEstimates(f)
+r <- which(pe$op == "~" & pe$rhs == "y1")[1]
+v[["eq.b.est"]] <- pe$est[r]; v[["eq.b.se"]] <- pe$se[r]
+f <- sem("level: 1\n  y2 ~ b1*y1\nlevel: 2\n  y2 ~ b2*y1 + w1\n  b1 == b2", data = d, cluster = "cluster")
+v[["eqc.fit.chisq"]] <- unname(fitMeasures(f, "chisq"))
+
 lines <- sprintf('  "%s": %s', names(v), sprintf("%.17g", unlist(v)))
 writeLines(c("{", paste0('  "_made_with": "', R.version.string, ", lavaan ", packageVersion("lavaan"), '",'), paste(lines, collapse = ",\n"), "}"), "twolevel_fixedx_reference.json")

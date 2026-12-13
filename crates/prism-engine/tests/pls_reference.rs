@@ -90,6 +90,16 @@ fn factorial_scheme_and_groups() {
         n += 1;
     }
     assert_eq!(n, 24);
+    // MICOM (PS-173): c and the mean and log-variance differences match cSEM's testMICOM.
+    let mut m = 0;
+    for (key, want) in r().iter().filter(|(k, _)| k.starts_with("micom.")) {
+        let got = g.number(key).unwrap_or_else(|| panic!("no {key}"));
+        assert!((got - want.as_f64().unwrap()).abs() < 1e-8, "{key}: {got} vs {want}");
+        m += 1;
+    }
+    assert_eq!(m, 21);
+    let pc = g.number("micom.c.p.Image").unwrap();
+    assert!(pc > 0.0 && pc <= 1.0 && g.tables.iter().any(|t| t.id == "micom"));
     let p = g.number("mga.p.Satisfaction.Loyalty").unwrap();
     assert!(p > 0.0 && p <= 1.0);
 }
@@ -107,6 +117,14 @@ fn bootstrap() {
     assert!(lo < est && est < hi);
     let again = run(serde_json::json!({ "model": MODEL, "bootstrap": 300, "seed": 3, "folds": 0 }));
     assert_eq!(again.number("path.Image.Expectation.se"), Some(se));
+    // Indirect effects and HTMT get percentile intervals too (PS-173).
+    let ind = b.number("indirect.Image.Satisfaction").unwrap();
+    let (lo, hi) = (b.number("indirect.Image.Satisfaction.lower").unwrap(), b.number("indirect.Image.Satisfaction.upper").unwrap());
+    assert!(lo < ind && ind < hi, "{lo} {ind} {hi}");
+    let h = b.number("htmt.Image.Expectation").unwrap();
+    let (lo, hi) = (b.number("htmt.Image.Expectation.lower").unwrap(), b.number("htmt.Image.Expectation.upper").unwrap());
+    assert!(lo < h && h < hi, "{lo} {h} {hi}");
+    assert!(b.tables.iter().any(|t| t.id == "htmt_ci") && b.tables.iter().any(|t| t.id == "indirect"));
 }
 
 #[test]

@@ -22,6 +22,19 @@ pub const METHOD_VERSION: u32 = 1;
 pub struct Spec {
     pub set1: Vec<String>,
     pub set2: Vec<String>,
+    /// What each set measures, such as "Study habits" (PS-80); tables and the paragraph use the names in place of
+    /// "first set" and "second set".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name1: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name2: Option<String>,
+    /// The redundancy table: how much of each set's variance its own variate and the other set's variate explain.
+    #[serde(default = "yes")]
+    pub redundancy: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 type Matrix = Vec<Vec<f64>>;
@@ -198,9 +211,18 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     let cols: Vec<Vec<f64>> = cells.iter().map(|c| used.iter().map(|&r| c[r].value().expect("checked")).collect()).collect();
     let (p, q, n) = (spec.set1.len(), spec.set2.len(), used.len());
     let (l1, l2) = (&labels[..p], &labels[p..]);
+    let clean = |n: &Option<String>| n.as_ref().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let (n1, n2) = (clean(&spec.name1), clean(&spec.name2));
+    if n1.is_some() && n1 == n2 {
+        return Err(Error::Invalid("Give the two sets different names.".into()));
+    }
+    // "the first set" or the set's name, for the tables.
+    let (set_a, set_b) = (n1.clone().unwrap_or_else(|| "first set".into()), n2.clone().unwrap_or_else(|| "second set".into()));
     let note = format!(
-        "Canonical correlation between the first set ({}) and the second set ({}), from the correlation matrix, so the weights are standardized canonical coefficients. Each dimension-reduction test asks whether that function and all later ones are zero, with Wilks' lambda and Rao's F approximation. Structure coefficients are each variable's correlation with its own set's canonical variate; a function's sign is arbitrary, and is chosen so the first set's structure coefficients sum to a positive number. Cases were used when every variable had a valid value (listwise). Computed by PrismStatistics.",
+        "Canonical correlation between {} ({}) and {} ({}), from the correlation matrix, so the weights are standardized canonical coefficients. Each dimension-reduction test asks whether that function and all later ones are zero, with Wilks' lambda and Rao's F approximation. Structure coefficients are each variable's correlation with its own set's canonical variate; a function's sign is arbitrary, and is chosen so the first set's structure coefficients sum to a positive number. Cases were used when every variable had a valid value (listwise). Computed by PrismStatistics.",
+        n1.as_deref().unwrap_or("the first set"),
         apa::series(l1),
+        n2.as_deref().unwrap_or("the second set"),
         apa::series(l2)
     );
     let mut b = common::bundle(METHOD_ID, METHOD_VERSION, format!("Canonical Correlation: {} with {}", l1.join(", "), l2.join(", ")), serde_json::to_value(spec).expect("a spec always serializes"), tally.accounting(total, n), note);
@@ -209,6 +231,12 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     set(&mut b, "q", q as f64);
     set_text(&mut b, "set1", l1.join("\u{1f}"));
     set_text(&mut b, "set2", l2.join("\u{1f}"));
+    if let Some(n) = &n1 {
+        set_text(&mut b, "name1", n.clone());
+    }
+    if let Some(n) = &n2 {
+        set_text(&mut b, "name2", n.clone());
+    }
     if n < p + q + 2 {
         fail(&mut b, format!("There are {n} cases with every value for {} variables; canonical correlation needs more cases than variables (and many more to be stable).", p + q));
         return Ok(b);
@@ -250,11 +278,33 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     });
     let head = |name: &str| { let mut c = vec![name.to_string()]; c.extend((1..=s).map(|i| format!("Function {i}"))); c };
     let coef_rows = |labels: &[String], get: &dyn Fn(&Function) -> &Vec<f64>| labels.iter().enumerate().map(|(i, l)| { let mut row = vec![text(l)]; row.extend(funcs.iter().map(|f| num(get(f)[i], 3))); row }).collect::<Vec<_>>();
-    b.tables.push(Table { id: "coef1".into(), title: "Standardized canonical coefficients: first set".into(), columns: head("Variable"), rows: coef_rows(l1, &|f| &f.a), footnotes: Vec::new() });
-    b.tables.push(Table { id: "coef2".into(), title: "Standardized canonical coefficients: second set".into(), columns: head("Variable"), rows: coef_rows(l2, &|f| &f.b), footnotes: Vec::new() });
+    b.tables.push(Table { id: "coef1".into(), title: format!("Standardized canonical coefficients: {set_a}"), columns: head("Variable"), rows: coef_rows(l1, &|f| &f.a), footnotes: Vec::new() });
+    b.tables.push(Table { id: "coef2".into(), title: format!("Standardized canonical coefficients: {set_b}"), columns: head("Variable"), rows: coef_rows(l2, &|f| &f.b), footnotes: Vec::new() });
     let mut srows = coef_rows(l1, &|f| &f.sa);
     srows.extend(coef_rows(l2, &|f| &f.sb));
-    b.tables.push(Table { id: "structure".into(), title: "Structure coefficients".into(), columns: head("Variable"), rows: srows, footnotes: vec![format!("The first {p} rows are correlations with the first set's variate, the rest with the second set's.")] });
+    b.tables.push(Table { id: "structure".into(), title: "Structure coefficients".into(), columns: head("Variable"), rows: srows, footnotes: vec![format!("The first {p} rows are correlations with the {set_a}'s variate, the rest with the {set_b}'s.")] });
+    // Redundancy (Stewart and Love): the share of a set's variance its own variate explains (the mean squared structure
+    // coefficient), and that share times r², the share the other set's variate explains.
+    if spec.redundancy {
+        let mut rrows = Vec::new();
+        for (fi, f) in funcs.iter().enumerate() {
+            let own_a = f.sa.iter().map(|v| v * v).sum::<f64>() / p as f64;
+            let own_b = f.sb.iter().map(|v| v * v).sum::<f64>() / q as f64;
+            let r2 = f.r * f.r;
+            for (kk, v) in [("own1", own_a), ("red1", own_a * r2), ("own2", own_b), ("red2", own_b * r2)] {
+                set(&mut b, format!("fn.{}.{kk}", fi + 1), v);
+            }
+            rrows.push(vec![text(format!("Function {}", fi + 1)), num(own_a, 3), num(own_a * r2, 3), num(own_b, 3), num(own_b * r2, 3)]);
+        }
+        let cap = |s: &str| { let mut c = s.chars(); c.next().map_or(String::new(), |f| f.to_uppercase().collect::<String>() + c.as_str()) };
+        b.tables.push(Table {
+            id: "redundancy".into(),
+            title: "Variance explained and redundancy".into(),
+            columns: vec!["".into(), format!("{}: by its own variate", cap(&set_a)), format!("{}: by the other variate", cap(&set_a)), format!("{}: by its own variate", cap(&set_b)), format!("{}: by the other variate", cap(&set_b))],
+            rows: rrows,
+            footnotes: vec!["Proportions of each set's standardized variance. \"By the other variate\" is the redundancy index (Stewart and Love): its own share times the canonical r². Redundancy is not symmetric, and a large canonical r can come with little redundancy.".into()],
+        });
+    }
     for (fi, f) in funcs.iter().enumerate() {
         for (i, v) in f.a.iter().enumerate() {
             set(&mut b, format!("fn.{}.a.{}", fi + 1, i + 1), *v);

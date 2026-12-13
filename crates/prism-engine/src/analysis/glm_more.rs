@@ -19,7 +19,7 @@ use super::regression::{self, Factor};
 use crate::apa;
 use crate::error::{Error, Result};
 use crate::model::Dataset;
-use crate::result::{Cell, Diagnostic, DiagnosticState, ResultBundle, Table};
+use crate::result::{Cell, Diagnostic, DiagnosticState, ResultBundle, Status, Table};
 
 pub const ORDINAL: &str = "reg.ordinal";
 pub const MULTINOMIAL: &str = "reg.multinomial";
@@ -46,8 +46,23 @@ pub struct Spec {
     /// Count: an exposure variable (time at risk, population), entered as log(exposure).
     #[serde(default)]
     pub exposure: Option<String>,
+    /// Count: a second part for the zeros (PS-99): none, zero-inflation, or a hurdle.
+    #[serde(default)]
+    pub zeros: Zeros,
     #[serde(default = "default_level")]
     pub level: f64,
+}
+
+/// How a count model treats zeros (PS-99): as the count distribution gives them, with extra (structural) zeros from a
+/// logistic part (zero-inflated, as R's pscl::zeroinfl), or with a logistic hurdle that every nonzero count crosses and a
+/// zero-truncated count part beyond it (as pscl::hurdle).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Zeros {
+    #[default]
+    None,
+    Inflated,
+    Hurdle,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -110,7 +125,7 @@ struct Setup {
 
 fn setup(ds: &Dataset, spec: &Spec, categorical: bool) -> Result<Setup> {
     check_level(spec.level)?;
-    let reg = regression::Spec { dependent: spec.dependent.clone(), covariates: spec.covariates.clone(), factors: spec.factors.clone(), level: spec.level, blocks: Vec::new(), interactions: Vec::new(), center: false, plots: false, robust: Default::default(), bayes: Default::default(), prior_scale: Default::default() };
+    let reg = regression::Spec { dependent: spec.dependent.clone(), covariates: spec.covariates.clone(), factors: spec.factors.clone(), level: spec.level, blocks: Vec::new(), interactions: Vec::new(), center: false, plots: false, robust: Default::default(), bayes: Default::default(), prior_scale: Default::default(), leave_out: Vec::new() };
     if categorical {
         let (ys, levels) = categories(ds, &spec.dependent)?;
         let cells: Vec<Slot<f64>> = ys.iter().map(|s| match s { Slot::Valid(i) => Slot::Valid(*i as f64), Slot::Empty => Slot::Empty, Slot::UserMissing => Slot::UserMissing }).collect();
@@ -201,7 +216,56 @@ fn ordinal_ll(par: &[f64], y: &[usize], x: &[Vec<f64>], k: usize) -> Option<(f64
     Some((ll, g, h))
 }
 
+/// Values a model gives each case it used, to save as new variables (PS-99): (name stem, label) for each value, and each
+/// case's row with its values in that order.
+#[derive(Debug, Default)]
+pub struct CaseValues {
+    pub values: Vec<(String, String)>,
+    pub rows: Vec<(usize, Vec<f64>)>,
+}
+
+/// The values to save from an ordinal, multinomial or count regression: each category's predicted probability and the
+/// most likely category, or the predicted count and the residual.
+pub fn case_values(ds: &Dataset, spec: &Spec, command: &str) -> Result<CaseValues> {
+    let mut keep = Some(CaseValues::default());
+    let b = match command {
+        "ordinal_regression" => ordinal_with(ds, spec, &mut keep)?,
+        "multinomial_regression" => multinomial_with(ds, spec, &mut keep)?,
+        _ => count_with(ds, spec, &mut keep)?,
+    };
+    match keep {
+        Some(cv) if !cv.rows.is_empty() => Ok(cv),
+        _ => Err(Error::Invalid(match b.status {
+            Status::Failed { reason } => reason,
+            _ => "The model could not be fitted, so there is nothing to save.".into(),
+        })),
+    }
+}
+
+/// The predicted probabilities and most likely category of each case, from a function of its design row.
+fn keep_probabilities(keep: &mut Option<CaseValues>, used: &[usize], columns: &[Vec<f64>], cats: &[Level], probs: &dyn Fn(&[f64]) -> Vec<f64>) {
+    let Some(cv) = keep.as_mut() else { return };
+    let coded = cats.iter().all(|c| c.code.is_some());
+    cv.values = cats.iter().enumerate().map(|(j, c)| (format!("PRP{}_", j + 1), format!("Predicted probability of {}", c.label))).collect();
+    if coded {
+        cv.values.push(("PCAT_".into(), "Most likely category".into()));
+    }
+    for (i, &row) in used.iter().enumerate() {
+        let x: Vec<f64> = columns.iter().map(|c| c[i]).collect();
+        let mut v = probs(&x);
+        if coded {
+            let best = (0..v.len()).max_by(|&a, &c| v[a].total_cmp(&v[c])).unwrap_or(0);
+            v.push(cats[best].code.expect("coded"));
+        }
+        cv.rows.push((row, v));
+    }
+}
+
 pub fn ordinal(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
+    ordinal_with(ds, spec, &mut None)
+}
+
+fn ordinal_with(ds: &Dataset, spec: &Spec, keep: &mut Option<CaseValues>) -> Result<ResultBundle> {
     let Setup { pr, levels } = setup(ds, spec, true)?;
     let n = pr.y.len();
     let present: Vec<usize> = (0..levels.len()).filter(|&l| pr.y.iter().any(|v| *v as usize == l)).collect();
@@ -255,6 +319,16 @@ pub fn ordinal(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         rows_t.push(vec![text(name), num(par[j], 4), num(vcov[j][j].sqrt(), 4)]);
     }
     b.tables.push(Table { id: "thresholds".into(), title: "Thresholds".into(), columns: vec!["Between".into(), "θ".into(), "SE".into()], rows: rows_t, footnotes: Vec::new() });
+    // Predicted probabilities at typical profiles (PS-99): P(Y ≤ j) = logistic(θⱼ − xβ).
+    let ord_probs = |x: &[f64]| -> Vec<f64> {
+        let xb: f64 = x.iter().zip(&par[k - 1..]).map(|(a, c)| a * c).sum();
+        let cum: Vec<f64> = (0..k - 1).map(|j| 1.0 / (1.0 + (-(par[j] - xb)).exp())).chain(std::iter::once(1.0)).collect();
+        (0..k).map(|j| cum[j] - if j == 0 { 0.0 } else { cum[j - 1] }).collect()
+    };
+    let cats: Vec<String> = present.iter().map(|&l| levels[l].label.clone()).collect();
+    probability_table(&mut b, &profiles(&pr.columns, &pr.owner, &pr.names, pr.pred_labels.len(), spec.covariates.len()), &cats, &ord_probs);
+    let cat_levels: Vec<Level> = present.iter().map(|&l| levels[l].clone()).collect();
+    keep_probabilities(keep, &pr.used, &pr.columns, &cat_levels, &ord_probs);
     model_fit(&mut b, ll, null_ll, pr.columns.len() as f64, n);
     // Brant's test of proportional odds (PS-198, PS-99).
     match brant(&y, &pr.columns, k) {
@@ -286,6 +360,57 @@ pub fn ordinal(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         None => b.diagnostics.push(not_assessed("parallel", "Proportional odds", "Brant's test could not be computed: a binary model at one of the cuts could not be fitted (often when a category is rare or a predictor separates the categories). Compare with a multinomial model to check.")),
     }
     Ok(b)
+}
+
+/// Profiles for predicted probabilities (PS-99): every numeric predictor at its mean and every categorical one at its
+/// reference; then each numeric predictor one SD below and above its mean, and each other category of each categorical
+/// predictor, the rest held as in the first. Each is (label, design row without the intercept).
+fn profiles(columns: &[Vec<f64>], owner: &[usize], names: &[String], npred: usize, ncov: usize) -> Vec<(String, Vec<f64>)> {
+    let m = columns.len();
+    let mean = |c: &[f64]| c.iter().sum::<f64>() / c.len() as f64;
+    let base: Vec<f64> = (0..m).map(|j| if owner[j] < ncov { mean(&columns[j]) } else { 0.0 }).collect();
+    let mut out = vec![(if ncov < npred { "Numeric predictors at their means, categorical at the reference" } else { "Predictors at their means" }.to_string(), base.clone())];
+    for j in 0..m {
+        let name = names[j].split(" (vs ").next().unwrap_or(&names[j]).to_string();
+        if owner[j] < ncov {
+            let c = &columns[j];
+            let mu = mean(c);
+            let sd = (c.iter().map(|v| (v - mu).powi(2)).sum::<f64>() / (c.len() as f64 - 1.0)).sqrt();
+            for (w, v) in [("1 SD below the mean", mu - sd), ("1 SD above the mean", mu + sd)] {
+                let mut row = base.clone();
+                row[j] = v;
+                out.push((format!("{name} = {} ({w})", apa::num(v, 2)), row));
+            }
+        } else {
+            let mut row = base.clone();
+            row[j] = 1.0;
+            out.push((name, row));
+        }
+    }
+    out
+}
+
+/// The table of each outcome category's predicted probability at each profile.
+fn probability_table(b: &mut ResultBundle, profiles: &[(String, Vec<f64>)], cats: &[String], probs: &dyn Fn(&[f64]) -> Vec<f64>) {
+    let mut rows = Vec::new();
+    for (r, (label, x)) in profiles.iter().enumerate() {
+        let pr = probs(x);
+        let mut row = vec![text(label)];
+        for (j, v) in pr.iter().enumerate() {
+            set(b, format!("prob.{}.{}", r + 1, j + 1), *v);
+            row.push(num(*v, 3));
+        }
+        rows.push(row);
+    }
+    let mut columns = vec!["Profile".to_string()];
+    columns.extend(cats.iter().cloned());
+    b.tables.push(Table {
+        id: "probabilities".into(),
+        title: "Predicted probabilities".into(),
+        columns,
+        rows,
+        footnotes: vec!["Each row is a typical case: numeric predictors at their means and categorical ones at the reference, with one predictor changed. Each row sums to 1.".into()],
+    });
 }
 
 /// Brant's test (1990) of proportional odds, as R's brant package: a binary logistic regression of y > j at each cut j,
@@ -419,6 +544,10 @@ fn multinom_ll(par: &[f64], y: &[usize], x: &[Vec<f64>], k: usize) -> Option<(f6
 }
 
 pub fn multinomial(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
+    multinomial_with(ds, spec, &mut None)
+}
+
+fn multinomial_with(ds: &Dataset, spec: &Spec, keep: &mut Option<CaseValues>) -> Result<ResultBundle> {
     let Setup { pr, levels } = setup(ds, spec, true)?;
     let n = pr.y.len();
     let mut present: Vec<usize> = (0..levels.len()).filter(|&l| pr.y.iter().any(|v| *v as usize == l)).collect();
@@ -498,6 +627,17 @@ pub fn multinomial(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         }
     }
     b.tables.push(Table { id: "lr".into(), title: "Likelihood-ratio tests".into(), columns: vec!["Predictor".into(), "Chi-square".into(), "df".into(), "p".into()], rows: rows_lr, footnotes: vec!["Each compares the full model with one that leaves out that predictor.".into()] });
+    // Predicted probabilities at typical profiles (PS-99), the reference category's from the softmax's 0.
+    let mn_probs = |x: &[f64]| -> Vec<f64> {
+        let etas: Vec<f64> = std::iter::once(0.0).chain((0..k - 1).map(|c| par[c * q] + x.iter().enumerate().map(|(j, v)| par[c * q + j + 1] * v).sum::<f64>())).collect();
+        let mx = etas.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let tot: f64 = etas.iter().map(|e| (e - mx).exp()).sum();
+        etas.iter().map(|e| (e - mx).exp() / tot).collect()
+    };
+    let cats: Vec<String> = present.iter().map(|&l| levels[l].label.clone()).collect();
+    probability_table(&mut b, &profiles(&pr.columns, &pr.owner, &pr.names, pr.pred_labels.len(), spec.covariates.len()), &cats, &mn_probs);
+    let cat_levels: Vec<Level> = present.iter().map(|&l| levels[l].clone()).collect();
+    keep_probabilities(keep, &pr.used, &pr.columns, &cat_levels, &mn_probs);
     model_fit(&mut b, ll, null_ll, ((k - 1) * (q - 1)) as f64, n);
     // Checks (PS-99, PS-198): cases in each outcome category against the predictors, and estimates so large that a
     // predictor separates the categories.
@@ -633,7 +773,175 @@ fn theta_ml(y: &[f64], mu: &[f64]) -> f64 {
     t
 }
 
+/// log(logistic(g)), without overflow.
+fn log_logistic(g: f64) -> f64 {
+    if g >= 0.0 { -(-g).exp().ln_1p() } else { g - g.exp().ln_1p() }
+}
+
+/// A zero-inflated or hurdle count model (PS-99), as R's pscl::zeroinfl and pscl::hurdle with the same predictors in both
+/// parts: maximum likelihood by Newton's method on numerical derivatives, from the plain model's estimates.
+#[allow(clippy::too_many_arguments)]
+fn two_part(b: &mut ResultBundle, spec: &Spec, y: &[f64], columns: &[Vec<f64>], names: &[String], y_label: &str, offset: &[f64], nb: bool, exposure: Option<&str>) -> Option<Vec<f64>> {
+    let hurdle = spec.zeros == Zeros::Hurdle;
+    let n = y.len();
+    let p = columns.len() + 1;
+    let x: Vec<Vec<f64>> = (0..n).map(|i| std::iter::once(1.0).chain(columns.iter().map(|c| c[i])).collect()).collect();
+    let dot = |a: &[f64], c: &[f64]| a.iter().zip(c).map(|(u, v)| u * v).sum::<f64>();
+    // The count distribution's log probability of y, and of 0.
+    let ln_f = |yi: f64, mu: f64, theta: f64| -> f64 {
+        if theta.is_finite() {
+            lgamma(yi + theta) - lgamma(theta) - lgamma(yi + 1.0) + theta * (theta / (theta + mu)).ln() + yi * (mu / (theta + mu)).ln()
+        } else {
+            yi * mu.ln() - mu - lgamma(yi + 1.0)
+        }
+    };
+    let ln_f0 = |mu: f64, theta: f64| -> f64 { if theta.is_finite() { theta * (theta / (theta + mu)).ln() } else { -mu } };
+    // Each case's log-likelihood; parameters β (count), γ (zero part), then log θ.
+    let case_ll = |par: &[f64], i: usize| -> f64 {
+        let theta = if par.len() > 2 * p { par[2 * p].exp() } else { f64::INFINITY };
+        let mu = (dot(&par[..p], &x[i]) + offset[i]).exp();
+        let g = dot(&par[p..2 * p], &x[i]);
+        let (lp, lq) = (log_logistic(g), log_logistic(-g));
+        if hurdle {
+            if y[i] == 0.0 { lq } else { lp + ln_f(y[i], mu, theta) - (-ln_f0(mu, theta).exp()).ln_1p() }
+        } else if y[i] == 0.0 {
+            let (a, c) = (lp, lq + ln_f0(mu, theta));
+            a.max(c) + (-(a - c).abs()).exp().ln_1p()
+        } else {
+            lq + ln_f(y[i], mu, theta)
+        }
+    };
+    let nll = |par: &[f64]| -> f64 { -2.0 * (0..n).map(|i| case_ll(par, i)).sum::<f64>() };
+    let dist = if nb { "negative binomial" } else { "Poisson" };
+    let kind = if hurdle { "Hurdle" } else { "Zero-Inflated" };
+    b.title = format!("{kind} {} Regression: {}", if nb { "Negative Binomial" } else { "Poisson" }, y_label);
+    b.method_note = format!(
+        "{} {dist} regression with a log link{}: {} The same predictors enter both parts. Fitted by maximum likelihood (Newton's method on numerical derivatives), as R's pscl::{}. Wald z tests and {} intervals. Cases were used when every variable had a valid value. Computed by PrismStatistics.",
+        if hurdle { "Hurdle" } else { "Zero-inflated" },
+        exposure.map_or(String::new(), |e| format!(" and log({e}) as an offset")),
+        if hurdle { "a logistic model of whether a count is above zero, and a zero-truncated count model for the counts above zero." } else { "a logistic model of whether a zero is an extra (structural) zero, mixed with a count model whose own zeros are possible too." },
+        if hurdle { "hurdle" } else { "zeroinfl" },
+        level_text(spec.level)
+    );
+    set_text(b, "zeros", if hurdle { "hurdle" } else { "inflated" });
+    // Start: the plain model's β, a zero part with only its intercept, and θ = 1.
+    let Some((beta0, _, mu0)) = irls(y, &columns, offset, f64::INFINITY, None) else {
+        fail(b, "The model could not be fitted: the predictors may be collinear, or the counts are all zero.");
+        return None;
+    };
+    let zeros = y.iter().filter(|v| **v == 0.0).count() as f64;
+    let mut x0 = beta0.clone();
+    let share = if hurdle { (n as f64 - zeros) / n as f64 } else { ((zeros - mu0.iter().map(|m| (-m).exp()).sum::<f64>()) / n as f64).clamp(0.05, 0.95) };
+    x0.push((share / (1.0 - share)).ln());
+    x0.extend(vec![0.0; p - 1]);
+    if zeros == 0.0 || zeros == n as f64 {
+        fail(b, format!("{} has {} zeros, so there is no zero part to model.", y_label, if zeros == 0.0 { "no" } else { "only" }));
+        return None;
+    }
+    // The Poisson version first; a negative binomial one then starts from it at several values of θ and keeps the best.
+    let Some((pois, pois_dev)) = super::glmm::minimize(&nll, x0, f64::NEG_INFINITY) else {
+        fail(b, "The model could not be fitted.");
+        return None;
+    };
+    let (par, dev) = if nb {
+        let fits: Vec<(Vec<f64>, f64)> = [-1.0f64, 0.0, 1.0, 3.0]
+            .iter()
+            .filter_map(|lt| {
+                let mut start = pois.clone();
+                start.push(*lt);
+                super::glmm::minimize(&nll, start, f64::NEG_INFINITY)
+            })
+            .filter(|(_, d)| d.is_finite())
+            .collect();
+        match fits.into_iter().min_by(|a, c| a.1.total_cmp(&c.1)) {
+            Some(best) => best,
+            None => {
+                fail(b, "The model could not be fitted.");
+                return None;
+            }
+        }
+    } else {
+        (pois, pois_dev)
+    };
+    let h = super::glmm::hessian(&nll, &par);
+    let Some(cov) = invert(&h).map(|m| m.iter().map(|r| r.iter().map(|v| 2.0 * v).collect::<Vec<f64>>()).collect::<Mat>()).filter(|c| (0..par.len()).all(|i| c[i][i] > 0.0)) else {
+        fail(b, "The information matrix couldn't be inverted: a predictor may separate the zeros perfectly, or the predictors are collinear.");
+        return None;
+    };
+    let ll = -dev / 2.0;
+    let npar = par.len();
+    let lv = level_text(spec.level);
+    let name_of = |j: usize| if j == 0 { "(Intercept)".to_string() } else { names[j - 1].clone() };
+    let mut rows = Vec::new();
+    for j in 0..p {
+        set_text(b, format!("count.term.{j}.label"), name_of(j));
+        coef_cells(b, &format!("count.term.{j}"), &name_of(j), par[j], cov[j][j].sqrt(), spec.level, true, &mut rows, None);
+    }
+    b.tables.push(Table {
+        id: "count".into(),
+        title: if hurdle { "Count model (counts above zero)".into() } else { "Count model".into() },
+        columns: vec!["Predictor".into(), "b".into(), "SE".into(), "z".into(), "p".into(), "Rate ratio".into(), format!("{lv} CI lower"), format!("{lv} CI upper")],
+        rows,
+        footnotes: vec![if hurdle { "Effects on the expected count among counts above zero (before truncation).".into() } else { "Effects on the expected count of the count part, for cases that are not structural zeros.".into() }],
+    });
+    let mut rows_z = Vec::new();
+    for j in 0..p {
+        set_text(b, format!("zero.term.{j}.label"), name_of(j));
+        coef_cells(b, &format!("zero.term.{j}"), &name_of(j), par[p + j], cov[p + j][p + j].sqrt(), spec.level, true, &mut rows_z, None);
+    }
+    b.tables.push(Table {
+        id: "zero".into(),
+        title: if hurdle { "Hurdle model (a count above zero)".into() } else { "Zero-inflation model (an extra zero)".into() },
+        columns: vec!["Predictor".into(), "b".into(), "SE".into(), "z".into(), "p".into(), "Odds ratio".into(), format!("{lv} CI lower"), format!("{lv} CI upper")],
+        rows: rows_z,
+        footnotes: vec![if hurdle { "Logistic: an odds ratio above 1 means a count above zero is more likely.".into() } else { "Logistic: an odds ratio above 1 means an extra (structural) zero is more likely.".into() }],
+    });
+    // The zeros the model expects, against those seen; and the plain model's AIC, for comparison.
+    let expected_zeros: f64 = (0..n)
+        .map(|i| {
+            let theta = if nb { par[2 * p].exp() } else { f64::INFINITY };
+            let mu = (dot(&par[..p], &x[i]) + offset[i]).exp();
+            let pz = 1.0 / (1.0 + (-dot(&par[p..2 * p], &x[i])).exp());
+            if hurdle { 1.0 - pz } else { pz + (1.0 - pz) * ln_f0(mu, theta).exp() }
+        })
+        .sum();
+    let aic = dev + 2.0 * npar as f64;
+    for (k, v) in [("loglik", ll), ("aic", aic), ("n", n as f64), ("zeros.observed", zeros), ("zeros.expected", expected_zeros)] {
+        set(b, k, v);
+    }
+    let mut rows_f = vec![vec![text("Log-likelihood"), num(ll, 3)], vec![text("AIC"), num(aic, 3)], vec![text("Parameters"), common::count(npar)]];
+    if nb {
+        let theta = par[2 * p].exp();
+        set(b, "theta", theta);
+        rows_f.push(vec![text("θ (dispersion)"), num(theta, 4)]);
+    }
+    rows_f.push(vec![text("Zeros observed"), common::count(zeros as usize)]);
+    rows_f.push(vec![text("Zeros expected by the model"), num(expected_zeros, 1)]);
+    let plain_theta = if nb { theta_ml(y, &mu0) } else { f64::INFINITY };
+    if let Some((_, _, mu1)) = irls(y, &columns, offset, plain_theta, Some(beta0)) {
+        let plain_aic = -2.0 * count_ll(y, &mu1, plain_theta) + 2.0 * (p + usize::from(nb)) as f64;
+        set(b, "plain.aic", plain_aic);
+        rows_f.push(vec![text(format!("AIC without the zero part ({dist})")), num(plain_aic, 3)]);
+    }
+    b.tables.push(Table { id: "fit".into(), title: "Model fit".into(), columns: vec!["Statistic".into(), "Value".into()], rows: rows_f, footnotes: vec!["A lower AIC fits better for its number of parameters.".into()] });
+    // Each case's expected count: (1 − π)μ with zero-inflation; p μ / (1 − f(0)) past a hurdle.
+    let theta = if nb { par[2 * p].exp() } else { f64::INFINITY };
+    Some(
+        (0..n)
+            .map(|i| {
+                let mu = (dot(&par[..p], &x[i]) + offset[i]).exp();
+                let pz = 1.0 / (1.0 + (-dot(&par[p..2 * p], &x[i])).exp());
+                if hurdle { pz * mu / (1.0 - ln_f0(mu, theta).exp()) } else { (1.0 - pz) * mu }
+            })
+            .collect(),
+    )
+}
+
 pub fn count(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
+    count_with(ds, spec, &mut None)
+}
+
+fn count_with(ds: &Dataset, spec: &Spec, keep: &mut Option<CaseValues>) -> Result<ResultBundle> {
     let Setup { mut pr, .. } = setup(ds, spec, false)?;
     // The exposure, on the same cases (cases without it are dropped too).
     let mut offset = vec![0.0; pr.y.len()];
@@ -668,6 +976,15 @@ pub fn count(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         fail(&mut b, format!("{} must be counts: whole numbers of zero or more.", pr.y_label));
         return Ok(b);
     }
+    if spec.zeros != Zeros::None {
+        if let Some(fitted) = two_part(&mut b, spec, &pr.y, &pr.columns, &pr.names, &pr.y_label, &offset, nb, exposure_label.as_deref()) {
+            if let Some(cv) = keep.as_mut() {
+                cv.values = vec![("PRE_".into(), "Predicted count (the mean of both parts)".into()), ("RES_".into(), "Residual (count minus predicted)".into())];
+                cv.rows = pr.used.iter().enumerate().map(|(i, &row)| (row, vec![fitted[i], pr.y[i] - fitted[i]])).collect();
+            }
+        }
+        return Ok(b);
+    }
     let fit = |cols: &[Vec<f64>]| -> Option<(Vec<f64>, Mat, Vec<f64>, f64)> {
         let (mut beta, mut v, mut mu) = irls(&pr.y, cols, &offset, f64::INFINITY, None)?;
         if !nb {
@@ -693,6 +1010,10 @@ pub fn count(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         return Ok(b);
     };
     let ll = count_ll(&pr.y, &mu, theta);
+    if let Some(cv) = keep.as_mut() {
+        cv.values = vec![("PRE_".into(), "Predicted count".into()), ("RES_".into(), "Residual (count minus predicted)".into())];
+        cv.rows = pr.used.iter().enumerate().map(|(i, &row)| (row, vec![mu[i], pr.y[i] - mu[i]])).collect();
+    }
     let mut rows = Vec::new();
     for j in 0..beta.len() {
         let name = if j == 0 { "(Intercept)".to_string() } else { pr.names[j - 1].clone() };

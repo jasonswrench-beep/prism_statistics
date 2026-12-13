@@ -335,7 +335,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         for (k, v) in [("ss", ss), ("df", df_e), ("F", fv), ("p", pv), ("pes", pes)] {
             set(&mut b, format!("{key}.{k}"), v);
         }
-        rows.push(vec![text(&eff.name), num(ss, 3), num(df_e, 0), num(ss / df_e, 3), num(fv, 3), p(pv), num(pes, 3)]);
+        rows.push(vec![text(&eff.name), num(ss, 3), num(df_e, 0), num(ss / df_e, 3), num(fv, 3), p(pv), bare(pes, 3)]);
     }
     set(&mut b, "effects", effs.len() as f64);
     rows.push(vec![text("Error"), num(full.rss, 3), num(dfe, 0), num(mse, 3), Cell::Empty, Cell::Empty, Cell::Empty]);

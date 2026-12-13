@@ -75,7 +75,33 @@ pub(crate) fn plan_status(p: &Project, r: &StoredResult) -> Option<&'static str>
     };
     let mine_vars = vars(&mine);
     let changed = before.iter().any(|plan| lines(plan).iter().any(|l| l.command == op.command && vars(&core(&l.args)) == mine_vars));
-    Some(if changed { "changed" } else { "exploratory" })
+    if changed {
+        return Some("changed");
+    }
+    // Not a plan line, but the student's Prediction, written before the result, names this analysis (PS-208): a
+    // sensitivity or follow-up analysis promised in words rather than as a line of the plan.
+    let predicted = p.operations.iter().filter(|o| o.seq < op.seq && o.command == "note" && o.args["kind"] == "prediction").any(|o| names_analysis(o.args["text"].as_str().unwrap_or(""), &r.bundle.title, &op.args));
+    Some(if predicted { "predicted" } else { "exploratory" })
+}
+
+/// Whether a piece of writing names an analysis: a distinctive word of the result's title (such as "Kruskal" in
+/// "Kruskal-Wallis Test: …") or of its method setting ("spearman", "welch"), ignoring words every analysis shares.
+fn names_analysis(text: &str, title: &str, args: &Value) -> bool {
+    const COMMON: &[&str] = &["test", "tests", "analysis", "analyses", "correlation", "correlations", "regression", "samples", "sample", "independent", "paired", "means", "mean", "one-way", "two-way", "variance", "model", "models", "factor", "factorial", "with", "between", "linear", "bivariate", "groups", "group", "measures", "repeated", "anova", "table", "tables", "descriptives", "statistics"];
+    let norm = |t: &str| t.to_lowercase().replace(['‐', '‑', '–', '—'], "-");
+    let text = norm(text);
+    let words_in = |t: &str| norm(t).split(|c: char| !(c.is_alphanumeric() || c == '-')).flat_map(|w| w.split('-').map(str::to_string).collect::<Vec<_>>()).filter(|w| w.chars().count() >= 4 && !COMMON.contains(&w.as_str())).collect::<Vec<String>>();
+    let head = title.split(':').next().unwrap_or(title);
+    let mut words = words_in(head);
+    for key in ["method", "methods", "coefficients", "test", "estimator", "type"] {
+        match &args[key] {
+            Value::String(m) => words.extend(words_in(m)),
+            Value::Array(a) => a.iter().filter_map(Value::as_str).for_each(|m| words.extend(words_in(m))),
+            _ => {}
+        }
+    }
+    let said: Vec<String> = words_in(&text);
+    words.iter().any(|w| said.contains(w))
 }
 
 /// Every string in a value (the variable names among them).
@@ -97,6 +123,7 @@ pub(crate) fn plan_words(s: &str) -> &'static str {
         "amended" => "Added in an amended plan",
         "changed" => "Changed from the plan: other settings or cases than planned",
         "exploratory" => "Exploratory: not in the plan",
+        "predicted" => "Named in the Prediction but not in the plan",
         "sensitivity" => "Sensitivity analysis",
         _ => "Run before the plan was recorded",
     }
@@ -345,6 +372,26 @@ fn remedies(p: &Project, r: &StoredResult) -> Vec<Remedy> {
     // Influential cases in a regression: bootstrapping the cases shows how far the coefficients move when particular
     // cases are left out or repeated (PS-199).
     if op.command == "regression" {
+        // Refit without the cases whose Cook's distance passed 1, which the result names by case number. Not with a
+        // split file, where each part numbers its own cases.
+        let split = a["data"]["split"].as_str().is_some_and(|v| !v.is_empty());
+        let cases: Vec<usize> = (1..).map_while(|j| r.bundle.number(&format!("influential.{j}"))).map(|v| v as usize).collect();
+        if let Some(t) = flagged("influence").filter(|_| !split && !cases.is_empty() && a["leave_out"].is_null()) {
+            let mut w = a.clone();
+            w["leave_out"] = json!(cases);
+            let which = cases.iter().map(|c| c.to_string()).collect::<Vec<_>>().join(", ");
+            out.push(Remedy { key: "leave_out", label: "Regression without the influential cases", reason: format!("{t}; refitting without case{} {which} shows how much the results rest on {}", if cases.len() == 1 { "" } else { "s" }, if cases.len() == 1 { "it" } else { "them" }), command: "regression", args: w });
+        }
+        // Huber M-estimation keeps every case but weights down the ones with large residuals (PS-199).
+        if let Some(t) = flagged("influence").filter(|_| a["interactions"].as_array().is_none_or(|v| v.is_empty())) {
+            let mut w = a.clone();
+            if let Some(m) = w.as_object_mut() {
+                for k in ["robust", "bayes", "prior_scale", "plots", "leave_out", "center", "interactions"] {
+                    m.remove(k);
+                }
+            }
+            out.push(Remedy { key: "robust_regression", label: "Robust (Huber M) regression", reason: format!("{t}; Huber M-estimation weights down cases with large residuals instead of dropping them"), command: "robust_regression", args: w });
+        }
         let plain = a["factors"].as_array().is_none_or(|v| v.is_empty()) && a["interactions"].as_array().is_none_or(|v| v.is_empty()) && a["blocks"].as_array().is_none_or(|v| v.is_empty());
         if let Some(t) = flagged("influence").filter(|_| plain && a["covariates"].as_array().is_some_and(|v| !v.is_empty()) && !out.iter().any(|r| r.key == "bootstrap")) {
             out.push(Remedy { key: "bootstrap", label: "Bootstrap of the regression coefficients", reason: format!("{t}; resampling the cases shows how much the coefficients depend on a few of them (check the flagged cases for errors too)"), command: "bootstrap", args: with_data(json!({ "statistic": "regression", "dependent": a["dependent"], "variables": a["covariates"] })) });
@@ -549,6 +596,30 @@ mod tests {
     }
 
     #[test]
+    fn a_regression_refits_without_its_influential_cases() {
+        // PS-199: case 11 (x = 20, y = 2) has a Cook's distance of 11.7 in R; the remedy refits without it and says
+        // so, and a robust (Huber M) regression is offered beside it.
+        let mut s = Session::new();
+        s.handle("open_text", json!({ "name": "h.csv", "text": "x,y\n1,2\n2,3\n3,3\n4,5\n5,6\n6,6\n7,8\n8,8\n9,10\n10,11\n20,2\n" })).unwrap();
+        let id = s.handle("regression", json!({ "dependent": "y", "covariates": ["x"] })).unwrap()[0]["id"].as_u64().unwrap();
+        let rem = s.handle("remedies", json!({ "id": id })).unwrap();
+        let keys: Vec<&str> = rem.as_array().unwrap().iter().filter_map(|r| r["key"].as_str()).collect();
+        assert!(keys.contains(&"leave_out") && keys.contains(&"robust_regression"), "{rem}");
+        let robust = s.handle("sensitivity", json!({ "id": id, "remedy": "robust_regression" })).unwrap()["ids"][0].as_u64().unwrap();
+        assert!(s.project().unwrap().results.iter().any(|x| u64::from(x.id) == robust && x.bundle.method_id == "regression.robust"));
+        let made = s.handle("sensitivity", json!({ "id": id, "remedy": "leave_out" })).unwrap()["ids"][0].as_u64().unwrap();
+        let p = s.project().unwrap();
+        let res = p.results.iter().find(|x| u64::from(x.id) == made).unwrap();
+        assert!(res.bundle.method_note.contains("case 11 (influential in the first fit) was left out"), "{}", res.bundle.method_note);
+        assert_eq!(res.bundle.number("n"), Some(10.0));
+        // Not offered again for the refit.
+        let again = s.handle("remedies", json!({ "id": made })).unwrap();
+        assert!(!again.as_array().unwrap().iter().any(|r| r["key"] == "leave_out"), "{again}");
+        let script = crate::rscript::script(s.project().unwrap());
+        assert!(script.contains("x <- x[-c(11), ]") && script.contains("MASS::rlm("), "{script}");
+    }
+
+    #[test]
     fn a_remedy_runs_beside_the_original() {
         let mut s = session();
         // Group 2 holds an outlier (30), so the shape check needs review.
@@ -577,5 +648,13 @@ mod tests {
         let res = p.results.iter().find(|x| u64::from(x.id) == made).unwrap();
         assert_eq!(plan_status(p, res), Some("sensitivity"));
         assert!(!notes_for(p, res).iter().any(|n| n.contains("Exploratory") || n == "Sensitivity analysis."), "{:?}", notes_for(p, res));
+        // A test the Prediction names but the plan does not is labeled so; one neither names stays exploratory (PS-208).
+        s.handle("record_add", json!({ "kind": "prediction", "text": "If the scores are skewed I will check the result with a Kruskal–Wallis test." })).unwrap();
+        let kw2 = s.handle("kruskal", json!({ "dependent": ["y"], "factor": "g" })).unwrap()[0]["id"].as_u64().unwrap();
+        let p = s.project().unwrap();
+        let res = p.results.iter().find(|x| u64::from(x.id) == kw2).unwrap();
+        assert_eq!(plan_status(p, res), Some("predicted"), "{}", res.bundle.title);
+        assert!(names_analysis("I will also report Spearman's rho.", "Correlations: y and g", &json!({ "coefficients": ["spearman"] })));
+        assert!(!names_analysis("I expect a strong correlation in the regression.", "Correlations: y and g", &json!({ "coefficients": ["pearson"] })));
     }
 }

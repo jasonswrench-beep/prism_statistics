@@ -92,7 +92,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     let mut counts = vec![vec![0usize; clev.len()]; rlev.len()];
     let mut used_cases: Vec<usize> = Vec::new();
     for (i, (r, c)) in rs.iter().zip(&cs).enumerate() {
-        if tally.check(r, "row variable") || tally.check(c, "column variable") {
+        if tally.check(r, &spec.row) || tally.check(c, &spec.column) {
             continue;
         }
         // A missing layer value leaves the case out of the layer tests only (they skip it below), not this table.

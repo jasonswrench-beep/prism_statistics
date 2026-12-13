@@ -86,6 +86,13 @@ pub fn cell_text(c: &Cell) -> String {
             }
         }
         Cell::Count { value } => apa::thousands(*value),
+        Cell::Bare { value, decimals } => {
+            if value.is_finite() {
+                apa::no_leading_zero(*value, *decimals as usize)
+            } else {
+                "—".into()
+            }
+        }
         Cell::P { value } => {
             if value.is_finite() {
                 apa::p_cell(*value)
@@ -558,6 +565,9 @@ mod tests {
         assert!(heading_runs("p (two-sided)")[0].italic);
         assert!(!heading_runs("Mean")[0].italic);
         assert_eq!(cell_text(&Cell::P { value: 0.0001 }), "< .001");
+        // A proportion is written without the leading zero (PS-77).
+        assert_eq!(cell_text(&Cell::Bare { value: 0.0104, decimals: 3 }), ".010");
+        assert_eq!(cell_text(&Cell::Bare { value: f64::NAN, decimals: 3 }), "—");
         assert_eq!(cell_text(&Cell::Number { value: -1.5, decimals: 2 }), "\u{2212}1.50");
         assert_eq!(cell_text(&Cell::Number { value: -118109.6293, decimals: 2 }), "\u{2212}118,109.63");
         assert_eq!(cell_text(&Cell::Count { value: 1182 }), "1,182");

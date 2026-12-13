@@ -78,10 +78,20 @@ fn summaries_of_numeric_variables_match_r() {
     assert!(matches(&b, "scale") > 100);
     // Each row category (and the total) lists every statistic of each variable.
     assert_eq!(b.tables[0].rows.len(), 3 * 2 * 7);
+    // A column variable with a missing value (grade): the total is the sum of its columns, so row percentages agree
+    // with it (PS-38).
+    let all = ["count", "row_percent", "column_percent", "table_percent"];
+    let g = table(&hs, serde_json::json!({ "rows": ["sex"], "columns": ["grade"], "counts": all }));
+    assert!(matches(&g, "gmiss") > 15);
+    let g = table(&hs, serde_json::json!({ "rows": ["sex"], "columns": ["grade"], "scale": ["x1"], "stats": stats }));
+    assert!(matches(&g, "gscale") > 40);
     let air = data("airquality.csv");
     let b = table(&air, serde_json::json!({ "rows": ["Month"], "scale": ["Ozone", "SolarR"], "stats": stats }));
     assert!(matches(&b, "air") > 60);
-    assert_eq!(b.tables[0].columns.last().unwrap(), "All cases");
+    // Without column variables the statistics run across: Month, then Ozone's seven and SolarR's seven (PS-38).
+    assert_eq!(b.tables[0].columns.len(), 1 + 2 * 7);
+    assert_eq!(b.tables[0].columns[1], "Ozone: N");
+    assert_eq!(b.tables[0].rows.len(), 5 + 1);
     // Cases missing both variables are counted out once.
     let both = 2; // rows 5 and 27 of airquality have neither
     assert_eq!(b.cases.analyzed, 153 - both);

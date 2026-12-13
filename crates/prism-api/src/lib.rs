@@ -35,7 +35,7 @@ mod undo;
 use std::path::{Path, PathBuf};
 
 use base64::Engine as _;
-use prism_engine::analysis::{agreement, anova_factorial, anova_oneway, bootstrap, canonical, factor, glm_more, manova, missing, mixed, permutation, pls, process, sem, survey, lca, lpa, forest, boost, irt, meta, gee, panel, dpanel, predict, tree, spc, doe, survival, timeseries, rm_anova, trimmed, classic_np, correlation, crosstabs, curve, descriptives, explore, frequencies, graphs, logistic, partial_correlation, power, rank_tests, regression, related, reliability, item_analysis, kirkpatrick, ttest_independent, ttest_one_sample, ttest_paired};
+use prism_engine::analysis::{agreement, anova_factorial, anova_oneway, discriminant, bootstrap, canonical, factor, glm_more, manova, missing, mixed, permutation, pls, process, sem, survey, lca, lpa, forest, boost, irt, meta, gee, panel, dpanel, predict, tree, spc, doe, survival, timeseries, rm_anova, trimmed, classic_np, correlation, crosstabs, curve, descriptives, explore, frequencies, graphs, logistic, partial_correlation, power, rank_tests, regression, related, reliability, item_analysis, kirkpatrick, ttest_independent, ttest_one_sample, ttest_paired};
 use prism_engine::model::{NumericCell, ValueLabel};
 use prism_engine::project::{self, Operation, Project, Report, ReportBlock, Source, StoredResult};
 use prism_engine::result::Field;
@@ -44,7 +44,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 /// The commands that run an analysis; each is recorded and can be run again.
-const ANALYSES: [&str; 89] = [
+const ANALYSES: [&str; 91] = [
     "ttest_independent",
     "frequencies",
     "descriptives",
@@ -86,6 +86,7 @@ const ANALYSES: [&str; 89] = [
     "bootstrap",
     "rm_anova",
     "manova",
+    "discriminant",
     "factor",
     "mediation",
     "moderation",
@@ -95,6 +96,7 @@ const ANALYSES: [&str; 89] = [
     "glm",
     "yuen",
     "yuen_paired",
+    "robust_regression",
     "trimmed_anova",
     "mixed_model",
     "glmm",
@@ -1458,8 +1460,40 @@ impl Session {
                 let p = self.project()?;
                 let r = p.results.iter().find(|r| r.id == a.id).ok_or("That result is no longer in the output.")?;
                 let op = p.operations.iter().find(|o| o.seq == r.operation).ok_or("The settings for this result are missing.")?;
+                // Ordinal, multinomial and count regressions save their predicted probabilities or counts (PS-99).
+                if matches!(op.command.as_str(), "ordinal_regression" | "multinomial_regression" | "count_regression" | "irt") {
+                    let command = op.command.clone();
+                    let op_args = op.args.clone();
+                    // An item response model saves each case's trait score and its SE (PS-112).
+                    let cv = if command == "irt" {
+                        let spec: prism_engine::analysis::irt::Spec = parse(op_args.clone())?;
+                        prism_engine::analysis::irt::case_values(&p.dataset, &spec).map_err(|e| e.to_string())?
+                    } else {
+                        let spec: prism_engine::analysis::glm_more::Spec = parse(op_args.clone())?;
+                        prism_engine::analysis::glm_more::case_values(&p.dataset, &spec, &command).map_err(|e| e.to_string())?
+                    };
+                    let n = p.dataset.n_rows();
+                    let ds = &mut self.project_mut()?.dataset;
+                    let mut k = 1;
+                    while cv.values.iter().any(|(stem, _)| ds.find(&format!("{stem}{k}")).is_some()) {
+                        k += 1;
+                    }
+                    let mut made = Vec::new();
+                    for (j, (stem, label)) in cv.values.iter().enumerate() {
+                        let mut col = vec![None; n];
+                        for (row, v) in &cv.rows {
+                            col[*row] = Some(v[j]);
+                        }
+                        let name = format!("{stem}{k}");
+                        ds.add_variable(&name, Column::Numeric(col)).map_err(|e| e.to_string())?;
+                        ds.variable_mut(&name).map_err(|e| e.to_string())?.label = format!("{label} from result {}", a.id);
+                        made.push(name);
+                    }
+                    self.record("save_regression", json!({ "id": a.id, "regression": op_args, "command": command, "names": made }))?;
+                    return Ok(json!({ "names": made, "dataset": self.summary()? }));
+                }
                 if op.command != "regression" {
-                    return Err("Only a linear regression result has values to save.".into());
+                    return Err("Only a regression result has values to save.".into());
                 }
                 let op_args = op.args.clone();
                 let spec: regression::Spec = parse(op_args.clone())?;
@@ -2740,7 +2774,7 @@ fn table_csv(t: &prism_engine::result::Table) -> String {
             row.iter()
                 .map(|c| match c {
                     Cell::Text { text } => field(text),
-                    Cell::Number { value, .. } | Cell::P { value } if value.is_finite() => format!("{value}"),
+                    Cell::Number { value, .. } | Cell::Bare { value, .. } | Cell::P { value } if value.is_finite() => format!("{value}"),
                     Cell::Count { value } => value.to_string(),
                     _ => String::new(),
                 })
@@ -2869,6 +2903,7 @@ fn run_on(ds: &Dataset, command: &str, args: &Value) -> Result<Vec<(ResultBundle
         "wilcoxon" => rank_tests::wilcoxon(ds, &spec(args)?).map_err(e)?,
         "kruskal" => rank_tests::kruskal(ds, &spec(args)?).map_err(e)?,
         "regression" => vec![regression::run(ds, &spec(args)?).map_err(e)?],
+        "robust_regression" => vec![prism_engine::analysis::robust_regression::run(ds, &spec(args)?).map_err(e)?],
         "mcnemar" => related::mcnemar(ds, &spec(args)?).map_err(e)?,
         "friedman" => vec![related::friedman(ds, &spec(args)?).map_err(e)?],
         "partial_correlation" => vec![partial_correlation::run(ds, &spec(args)?).map_err(e)?],
@@ -2898,6 +2933,7 @@ fn run_on(ds: &Dataset, command: &str, args: &Value) -> Result<Vec<(ResultBundle
         "bootstrap" => vec![bootstrap::run(ds, &spec(args)?).map_err(e)?],
         "rm_anova" => vec![rm_anova::run(ds, &spec(args)?).map_err(e)?],
         "manova" => vec![manova::run(ds, &spec(args)?).map_err(e)?],
+        "discriminant" => vec![discriminant::run(ds, &spec(args)?).map_err(e)?],
         "factor" => vec![factor::run(ds, &spec(args)?).map_err(e)?],
         "mediation" => vec![process::mediation(ds, &spec(args)?).map_err(e)?],
         "moderation" => vec![process::moderation(ds, &spec(args)?).map_err(e)?],
@@ -3009,7 +3045,7 @@ fn same_numbers(a: &ResultBundle, b: &ResultBundle) -> bool {
     if !b.fields.values().any(|f| matches!(f, Field::Number(_))) {
         use prism_engine::result::Cell;
         let alike = |x: &Cell, y: &Cell| match (x, y) {
-            (Cell::Number { value: u, .. } | Cell::P { value: u }, Cell::Number { value: v, .. } | Cell::P { value: v }) => same(*u, *v),
+            (Cell::Number { value: u, .. } | Cell::Bare { value: u, .. } | Cell::P { value: u }, Cell::Number { value: v, .. } | Cell::Bare { value: v, .. } | Cell::P { value: v }) => same(*u, *v),
             (Cell::Count { value: u }, Cell::Count { value: v }) => u == v,
             (Cell::Text { text: u }, Cell::Text { text: v }) => u == v,
             (Cell::Empty, Cell::Empty) => true,
@@ -3436,6 +3472,7 @@ mod tests {
             ("permutation", json!({ "test": "anova", "variables": ["y"], "group": "g", "resamples": 500 })),
             ("missing_patterns", json!({ "variables": ["g", "y"] })),
             ("yuen", json!({ "test_variables": ["y"], "grouping_variable": "g", "groups": [1.0, 2.0] })),
+            ("robust_regression", json!({ "dependent": "y", "covariates": ["g2"] })),
             ("trimmed_anova", json!({ "dependent": ["y"], "factor": "g" })),
             ("count_regression", json!({ "dependent": "g", "covariates": ["y"] })),
             ("glm", json!({ "dependent": "y", "covariates": ["g2"], "family": "gamma", "link": "log" })),
@@ -3449,6 +3486,7 @@ mod tests {
             ("moderation", json!({ "x": "g", "w": "g2", "y": "y" })),
             ("factor", json!({ "variables": ["y", "g", "g2"], "extraction": "pca", "factors": 1 })),
             ("manova", json!({ "dependent": ["y", "g2"], "factor": "g" })),
+            ("discriminant", json!({ "group": "g", "variables": ["y", "g2"] })),
             ("rm_anova", json!({ "measures": ["g", "g2", "y"], "post_hoc": "holm" })),
             ("bootstrap", json!({ "statistic": "median", "variables": ["y"], "resamples": 200 })),
             ("curve", json!({ "dependent": ["y"], "independent": "g", "models": ["linear", "quadratic"] })),
@@ -3694,6 +3732,43 @@ mod tests {
         let reopened: Vec<String> = again.handle("dataset", json!({})).unwrap()["variables"].as_array().unwrap().iter().map(|v| v["name"].as_str().unwrap().to_string()).collect();
         let _ = std::fs::remove_file(&path);
         assert!(reopened.contains(&"PRE_1".to_string()) && reopened.contains(&"LEV_2".to_string()), "{reopened:?}");
+    }
+
+    #[test]
+    fn count_and_category_models_save_their_predictions() {
+        // PS-99: a count model saves its predicted counts and residuals; an ordinal model each category's predicted
+        // probability and the most likely category.
+        let mut s = Session::new();
+        let text = "y,x,c\n0,1,1\n1,2,2\n0,3,1\n2,4,2\n3,5,3\n1,6,1\n4,7,3\n0,2,2\n2,5,2\n5,8,3\n1,3,3\n2,6,2\n";
+        s.handle("open_text", json!({ "name": "c.csv", "text": text })).unwrap();
+        let id = s.handle("count_regression", json!({ "dependent": "y", "covariates": ["x"] })).unwrap()[0]["id"].clone();
+        let r = s.handle("save_regression", json!({ "id": id })).unwrap();
+        assert_eq!(r["names"], json!(["PRE_1", "RES_1"]));
+        let id = s.handle("ordinal_regression", json!({ "dependent": "c", "covariates": ["x"] })).unwrap()[0]["id"].clone();
+        let r = s.handle("save_regression", json!({ "id": id })).unwrap();
+        assert_eq!(r["names"], json!(["PRP1_1", "PRP2_1", "PRP3_1", "PCAT_1"]));
+        let names: Vec<String> = s.handle("dataset", json!({})).unwrap()["variables"].as_array().unwrap().iter().map(|v| v["name"].as_str().unwrap().to_string()).collect();
+        let rows = s.handle("rows", json!({ "start": 0, "count": 10 })).unwrap();
+        for row in rows["rows"].as_array().unwrap() {
+            let sum: f64 = ["PRP1_1", "PRP2_1", "PRP3_1"].iter().map(|n| row[names.iter().position(|m| m == n).unwrap()].as_f64().unwrap()).sum();
+            assert!((sum - 1.0).abs() < 1e-9, "{sum}");
+        }
+    }
+
+    #[test]
+    fn item_response_models_save_trait_scores() {
+        // PS-112: each case's EAP trait score and its standard error.
+        let mut s = Session::new();
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../prism-engine/tests/reference/lsat7.csv");
+        s.handle("open_file", json!({ "path": path })).unwrap();
+        let id = s.handle("irt", json!({ "items": ["i1", "i2", "i3", "i4", "i5"] })).unwrap()[0]["id"].clone();
+        let r = s.handle("save_regression", json!({ "id": id })).unwrap();
+        assert_eq!(r["names"], json!(["THETA_1", "THSE_1"]));
+        let names: Vec<String> = s.handle("dataset", json!({})).unwrap()["variables"].as_array().unwrap().iter().map(|v| v["name"].as_str().unwrap().to_string()).collect();
+        let rows = s.handle("rows", json!({ "start": 0, "count": 1 })).unwrap();
+        // The first case answered every item wrong: mirt's EAP is −1.8698 (SE 0.6927).
+        let theta = rows["rows"][0][names.iter().position(|n| n == "THETA_1").unwrap()].as_f64().unwrap();
+        assert!((theta + 1.869783).abs() < 1e-4, "{theta}");
     }
 
     #[test]

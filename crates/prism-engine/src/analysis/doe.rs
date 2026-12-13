@@ -32,7 +32,7 @@ use super::common::{self, *};
 use crate::apa;
 use crate::error::{Error, Result};
 use crate::model::Dataset;
-use crate::result::{ResultBundle, Table};
+use crate::result::{Cell, ResultBundle, Table};
 
 pub const DESIGN: &str = "doe.design";
 /// 2: factorial effects with residual degrees of freedom are judged by their t tests, Lenth's method being for
@@ -1245,8 +1245,17 @@ pub fn effects(ds: &Dataset, spec: &EffectsSpec) -> Result<ResultBundle> {
     let pts: Vec<(f64, f64)> = sorted.iter().enumerate().map(|(i, (v, _))| (norm_quantile(0.5 + 0.5 * (i as f64 + 0.5) / m as f64), *v)).collect();
     let big: Vec<String> = sorted.iter().filter(|(v, _)| *v > me).map(|(_, n)| n.clone()).collect();
     let alt = format!("Half-normal plot of {m} absolute effects; {}.", if big.is_empty() { "none stands out beyond Lenth's margin of error".to_string() } else { format!("beyond the margin of error: {}", big.join(", ")) });
-    let line = if me.is_finite() { vec![("ME".to_string(), vec![(0.0, me), (pts.last().map_or(2.0, |p| p.0), me)])] } else { Vec::new() };
-    b.charts.push(crate::chart::Chart { id: "halfnormal".into(), title: "Half-normal plot of effects".into(), svg: crate::chart::scatter_curves(&pts, &line, "Half-normal quantile", "|Effect|", &alt), alt });
+    // Lenth's ME and SME as lines, and the effects beyond the ME named beside their points (PS-178).
+    let right = pts.last().map_or(2.0, |p| p.0);
+    let mut line = Vec::new();
+    for (name, v) in [("ME", me), ("SME", sme)] {
+        if v.is_finite() {
+            line.push((name.to_string(), vec![(0.0, v), (right, v)]));
+        }
+    }
+    let named: Vec<((f64, f64), String)> = sorted.iter().zip(&pts).filter(|((v, _), _)| *v > me).map(|((_, n), p)| (*p, n.clone())).collect();
+    let svg = crate::chart::label_points(&crate::chart::scatter_curves(&pts, &line, "Half-normal quantile", "|Effect|", &alt), &named);
+    b.charts.push(crate::chart::Chart { id: "halfnormal".into(), title: "Half-normal plot of effects".into(), svg, alt });
     for (i, nme) in big.iter().enumerate() {
         set_text(&mut b, format!("active.{}", i + 1), nme.clone());
     }
@@ -1268,6 +1277,16 @@ pub struct RsmSpec {
     pub block: Option<String>,
     #[serde(default = "level")]
     pub level: f64,
+    /// Each factor's natural units, in order: the setting at coded 0 and the change for one coded unit (natural =
+    /// center + coded × step, as rsm's coding formulas). Gives the stationary point in natural units too (PS-178).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub natural: Vec<Option<Natural>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Natural {
+    pub center: f64,
+    pub step: f64,
 }
 
 fn two() -> usize {
@@ -1280,6 +1299,9 @@ pub fn response_surface(ds: &Dataset, spec: &RsmSpec) -> Result<ResultBundle> {
     let k = spec.factors.len();
     if !(1..=8).contains(&k) {
         return Err(Error::Invalid("Choose 1 to 8 factors.".into()));
+    }
+    if spec.natural.len() > k || spec.natural.iter().flatten().any(|n| !n.center.is_finite() || !n.step.is_finite() || n.step == 0.0) {
+        return Err(Error::Invalid("Give each factor's natural units as a center and a nonzero step, one per factor in order.".into()));
     }
     let y = numeric(ds, &spec.response)?;
     let xs: Vec<Vec<Slot<f64>>> = spec.factors.iter().map(|f| numeric(ds, f)).collect::<Result<_>>()?;
@@ -1469,12 +1491,35 @@ pub fn response_surface(ds: &Dataset, spec: &RsmSpec) -> Result<ResultBundle> {
             set(&mut b, "stationary.y", ys);
             let kind = if vals.iter().all(|v| *v < 0.0) { "a maximum" } else if vals.iter().all(|v| *v > 0.0) { "a minimum" } else { "a saddle point" };
             set_text(&mut b, "stationary.kind", kind);
+            let nat = |j: usize| spec.natural.get(j).copied().flatten();
+            let any_nat = (0..k).any(|j| nat(j).is_some());
             let mut rows = Vec::new();
             for j in 0..k {
-                rows.push(vec![text(labels[j].clone()), num(xs[j], 4)]);
+                let mut row = vec![text(labels[j].clone()), num(xs[j], 4)];
+                if any_nat {
+                    row.push(nat(j).map_or(Cell::Empty, |n| num(n.center + xs[j] * n.step, 4)));
+                    if let Some(n) = nat(j) {
+                        set(&mut b, format!("stationary.{}.natural", j + 1), n.center + xs[j] * n.step);
+                    }
+                }
+                rows.push(row);
             }
-            rows.push(vec![text("Predicted response there"), num(ys, 4)]);
-            b.tables.push(Table { id: "canonical".into(), title: "Stationary point (coded units)".into(), columns: vec!["".into(), "Value".into()], rows, footnotes: vec![format!("Eigenvalues of the quadratic part: {}. The stationary point is {kind}{}.", vals.iter().map(|v| apa::num(*v, 4)).collect::<Vec<_>>().join(", "), if xs.iter().any(|v| v.abs() > 1.5) { ", outside the region studied, so treat it as a direction rather than a location" } else { "" })] });
+            rows.push(if any_nat { vec![text("Predicted response there"), num(ys, 4), Cell::Empty] } else { vec![text("Predicted response there"), num(ys, 4)] });
+            // The surface over the first two factors, the others at their centers (PS-178).
+            if k >= 2 {
+                let span = |c: &[f64]| c.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |m, v| (m.0.min(*v), m.1.max(*v)));
+                let ((x0, x1), (y0, y1)) = (span(&x[0]), span(&x[1]));
+                let gx: Vec<f64> = (0..=40).map(|i| x0 + (x1 - x0) * i as f64 / 40.0).collect();
+                let gy: Vec<f64> = (0..=40).map(|i| y0 + (y1 - y0) * i as f64 / 40.0).collect();
+                let f = |u: f64, v: f64| beta[0] + bvec[0] * u + bvec[1] * v + bm[0][0] * u * u + 2.0 * bm[0][1] * u * v + bm[1][1] * v * v;
+                let z: Vec<Vec<f64>> = gy.iter().map(|&v| gx.iter().map(|&u| f(u, v)).collect()).collect();
+                let (zlo, zhi) = z.iter().flatten().fold((f64::INFINITY, f64::NEG_INFINITY), |m, v| (m.0.min(*v), m.1.max(*v)));
+                let lv: Vec<f64> = crate::chart::ticks(zlo, zhi, 8).into_iter().filter(|l| *l > zlo && *l < zhi).collect();
+                let others = if k > 2 { format!(", the other {} at their centers", if k == 3 { "factor".to_string() } else { format!("{} factors", k - 2) }) } else { String::new() };
+                let alt = format!("Contour plot of the fitted {} over {} and {} in coded units{others}; the cross marks the stationary point when it lies inside the region run.", spec.response, labels[0], labels[1]);
+                b.charts.push(crate::chart::Chart { id: "contour".into(), title: format!("Fitted response over {} and {}", labels[0], labels[1]), svg: crate::chart::contour(&gx, &gy, &z, &lv, if k == 2 { Some((xs[0], xs[1])) } else { None }, &format!("{} (coded)", labels[0]), &format!("{} (coded)", labels[1]), &alt), alt });
+            }
+            b.tables.push(Table { id: "canonical".into(), title: if any_nat { "Stationary point".into() } else { "Stationary point (coded units)".into() }, columns: if any_nat { vec!["".into(), "Coded".into(), "Natural units".into()] } else { vec!["".into(), "Value".into()] }, rows, footnotes: vec![format!("Eigenvalues of the quadratic part: {}. The stationary point is {kind}{}.", vals.iter().map(|v| apa::num(*v, 4)).collect::<Vec<_>>().join(", "), if xs.iter().any(|v| v.abs() > 1.5) { ", outside the region studied, so treat it as a direction rather than a location" } else { "" })] });
         }
     }
     Ok(b)

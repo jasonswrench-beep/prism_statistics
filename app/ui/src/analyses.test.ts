@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ANALYSES, dialogFor, optionShown, parseKey, problem, restore, roiValues } from './analyses';
+import { ANALYSES, dialogFor, optionShown, parseKey, problem, restore, roiValues, subscoreLabels } from './analyses';
 
 // The arguments each dialog would send, as recorded in a project. Reopening a result (Settings…) must give a dialog that
 // sends exactly these again.
@@ -13,21 +13,22 @@ const SAMPLES: Record<string, Record<string, unknown>> = {
   anova_oneway: { dependent: ['score'], factor: 'cond', estimator: 'welch', post_hoc: 'games_howell', contrasts: [[1, -0.5, -0.5], [0, 1, -1]], polynomial: true, contrast_adjust: 'holm', plots: true, bayes: true, level: 0.99 },
   correlation: { variables: ['pre', 'post', 'score'], coefficients: ['pearson', 'kendall'], missing: 'pairwise', alternative: 'two_sided', adjust: 'holm', bayes: true, level: 0.95, equivalence: null, plots: false },
   regression: { dependent: 'score', covariates: ['hours'], factors: [{ name: 'cond', reference: '2' }], level: 0.95, blocks: [{ covariates: ['pre'], factors: [{ name: 'sex', reference: null }] }], interactions: [['hours', 'cond']], center: true, plots: true, robust: 'hc3', bayes: false },
-  mann_whitney: { test_variables: ['score'], grouping_variable: 'sex', groups: [1, 2], alternative: 'less' },
-  wilcoxon: { pairs: [['pre', 'post'], ['hours', 'score']], alternative: 'greater' },
+  robust_regression: { dependent: 'score', covariates: ['hours'], factors: [{ name: 'cond', reference: '2' }], level: 0.9 },
+  mann_whitney: { test_variables: ['score'], grouping_variable: 'sex', groups: [1, 2], alternative: 'less', p_method: 'exact', continuity: true },
+  wilcoxon: { pairs: [['pre', 'post'], ['hours', 'score']], alternative: 'greater', p_method: 'normal', continuity: false, pratt: true },
   kruskal: { dependent: ['score'], factor: 'cond', post_hoc: 'dunn', dunn_adjust: 'bonferroni' },
   partial_correlation: { variables: ['hours', 'score'], controls: ['pre'], zero_order: false, level: 0.95 },
   mcnemar: { pairs: [['before', 'after']] },
   friedman: { variables: ['i1', 'i2', 'i3'], post_hoc: false },
   anova_factorial: { dependent: 'score', factors: ['cond', 'sex'], covariates: ['pre'], interactions: true, ss_type: '2', emmeans: true, post_hoc: 'tukey', simple_effects: true, plots: false, level: 0.95 },
-  sem: { model: 'visual =~ x1 + x2 + x3\ntextual =~ x4 + x5 + x6', std_lv: false, meanstructure: true, growth: true, fixed_x: true, estimator: 'mlr', h1_information: 'unstructured', missing: 'fiml', group: 'school', cluster: null, group_equal: ['loadings', 'intercepts'], group_partial: ['x3 ~1'], reliability: false, bootstrap: 1000, bias_corrected: true, seed: 7, chains: 2, burnin: 400, samples: 800, modindices: false, level: 0.9 },
+  sem: { model: 'visual =~ x1 + x2 + x3\ntextual =~ x4 + x5 + x6', std_lv: false, meanstructure: true, growth: true, fixed_x: true, estimator: 'mlr', h1_information: 'unstructured', missing: 'fiml', group: 'school', cluster: null, group_equal: ['loadings', 'intercepts'], group_partial: ['x3 ~1'], reliability: false, bootstrap: 1000, bias_corrected: true, seed: 7, chains: 2, burnin: 400, samples: 800, prior_paths: 2.5, prior_intercepts: null, prior_sd_rate: 1, modindices: false, level: 0.9 },
   forest: { dependent: 'medv', predictors: ['rm', 'lstat'], kind: 'regression', n_trees: 200, mtry: 1, nodesize: null, importance: false, seed: 4, holdout: { fraction: 0.25, seed: 9 } },
   boost: { dependent: 'medv', predictors: ['rm', 'lstat'], fold_variable: 'fold', distribution: 'gaussian', n_trees: 300, depth: 2, shrinkage: 0.05, bag_fraction: 1, min_obs: 10, cv_folds: 5, seed: 4 },
   lpa: { indicators: ['eruptions', 'waiting'], min_classes: 2, max_classes: 4, models: ['EEI', 'VVV'], starts: 20, seed: 7 },
   lca: { variables: ['a', 'b', 'c'], classes: 3, starts: 40, seed: 5, compare: true },
   doe_effects: { response: 'rate', factors: ['A', 'B', 'C', 'D'], order: 2, level: 0.9 },
   doe_mixture: { response: 'elongation', components: ['x1', 'x2', 'x3'], model: 'special_cubic', level: 0.9 },
-  rsm: { response: 'Yield', factors: ['x1', 'x2'], block: 'Block', order: 2, level: 0.95 },
+  rsm: { response: 'Yield', factors: ['x1', 'x2'], block: 'Block', order: 2, level: 0.95, natural: [{ center: 85, step: 5 }, { center: 175, step: 5 }] },
   spc: { chart: 'xbar_s', measures: ['diameter'], subgroup: 'sample', nsigmas: 3, run_length: 8, lsl: 73.95, usl: 74.05, target: null },
   tree: { dependent: 'species', predictors: ['petal_length', 'petal_width'], fold_variable: null, kind: 'classification', prune: 'min', minsplit: 10, cp: 0.005, maxsurrogate: 3, maxdepth: 5, folds: 5, seed: 3, holdout: { variable: 'test' } },
   penalized: { dependent: 'type', covariates: ['glu', 'bmi'], factors: [], fold_variable: 'fold', outcome: 'binary', penalty: 'elastic', alpha: 0.3, choice: 'min', folds: 5, repeats: 2, seed: 7 },
@@ -39,11 +40,11 @@ const SAMPLES: Record<string, Record<string, unknown>> = {
   pls: { model: 'A =~ x1 + x2\nB <~ x3 + x4\nB ~ A', scheme: 'factorial', bootstrap: 500, seed: 9, folds: 5, group: 'g', permutations: 200, level: 0.9 },
   sem_invariance: { model: 'visual =~ x1 + x2 + x3', group: 'school', steps: ['configural', 'metric'], group_partial: [], std_lv: false, estimator: 'ml', missing: 'listwise' },
   survey_estimates: { variables: ['api00', 'sch_wide'], weight: 'pw', strata: 'stype', cluster: null, fpc: 'fpc', statistic: 'mean', level: 0.95 },
-  survey_regression: { dependent: 'api00', covariates: ['ell', 'meals'], factors: [], weight: 'pw', strata: null, cluster: 'dnum', fpc: null, level: 0.95 },
+  survey_regression: { dependent: 'api00', covariates: ['ell', 'meals'], factors: [], weight: 'pw', strata: null, cluster: 'dnum', fpc: null, level: 0.95, family: 'logistic' },
   ts_acf: { variable: 'level', lags: 12 },
-  ts_smooth: { variable: 'flow', method: 'exponential', alpha: null, window: 3, forecast: 4 },
+  ts_smooth: { variable: 'flow', method: 'exponential', alpha: null, window: 3, forecast: 4, level: 0.95 },
   arima: { variable: 'flow', p: 0, d: 1, q: 1, mean: true, forecast: 3, level: 0.95 },
-  kaplan_meier: { time: 'time', status: 'status', events: [2], group: 'sex', plot: true, level: 0.95, times: [] },
+  kaplan_meier: { time: 'time', status: 'status', events: [2], group: 'sex', plot: true, level: 0.95, times: [], bands: false },
   propensity: { treatment: 'smoker', treated: '1', covariates: ['age'], factors: [{ name: 'sex', reference: null }], outcome: 'score', method: 'matching', estimand: 'att', caliper: 0.2, level: 0.95 },
   iv_regression: { dependent: 'score', endogenous: ['hours'], exogenous: ['pre'], instruments: ['distance', 'cost'], level: 0.95 },
   firth_logistic: { dependent: 'smoker', event: '1', covariates: ['hours'], factors: [{ name: 'cond', reference: '2' }], level: 0.9 },
@@ -63,26 +64,27 @@ const SAMPLES: Record<string, Record<string, unknown>> = {
   trimmed_anova: { dependent: ['score'], factor: 'cond', trim: 0.2, pairwise: false },
   ordinal_regression: { dependent: 'cond', covariates: ['hours'], factors: [{ name: 'sex', reference: '2' }], level: 0.95 },
   multinomial_regression: { dependent: 'cond', reference: '3', covariates: ['hours'], factors: [{ name: 'sex', reference: null }], level: 0.95 },
-  count_regression: { dependent: 'cnt', family: 'negative_binomial', covariates: ['pre'], factors: [], exposure: 'hours', level: 0.95 },
+  count_regression: { dependent: 'cnt', family: 'negative_binomial', covariates: ['pre'], factors: [], exposure: 'hours', zeros: 'hurdle', level: 0.95 },
   glmm: { dependent: 'cnt', family: 'poisson', covariates: ['pre'], factors: [], group: 'grp', offset: 'hours', quadrature: 1, level: 0.95 },
   glm: { dependent: 'cnt', family: 'gamma', link: 'log', covariates: ['pre'], factors: [], offset: null, level: 0.95 },
   logistic: { dependent: 'smoker', event: '1', covariates: ['hours'], factors: [{ name: 'cond', reference: null }], level: 0.95, blocks: [{ covariates: ['pre'], factors: [] }], interactions: [['hours', 'cond']], center: false, roc: true },
   reliability: { items: ['i1', 'i2', 'i3', 'i4'], reverse: ['i4'], scale_min: 1, scale_max: 5, level: 0.95 },
-  canonical: { set1: ['pre', 'post'], set2: ['hours', 'score'] },
+  canonical: { set1: ['pre', 'post'], set2: ['hours', 'score'], name1: 'Test scores', name2: null, redundancy: true },
   kirkpatrick: { reaction: ['i1', 'i2'], favorable: 4, reaction_max: 5, learning: [{ pre: 'pre', post: 'post' }], learning_groups: { score: 'score', time: 'cond', pre: '1', post: '2' }, learning_max: 20, behavior: [{ pre: 'hours', post: 'i3' }], behavior_items: ['i4'], results: [], results_items: ['i5'], level: 0.9 },
   item_analysis: { items: ['q1', 'q2', 'q3', 'q4'], key: [{ correct: ['B'], points: 1, adjustment: 'none' }, { correct: ['A', 'C'], points: 2, adjustment: 'none' }, { correct: [], points: 1, adjustment: 'dropped' }, { correct: [], points: 1, adjustment: 'credit_all' }], scored: false, group_fraction: 0.27 },
   chisq_gof: { variable: 'region', expected: [1, 2, 2] },
   binomial: { variables: ['sex'], test_proportion: 0.5, alternative: 'two_sided', level: 0.95 },
   runs: { variables: ['score'], cut: 'value', value: 60 },
   sign_test: { pairs: [['pre', 'post']] },
-  median_test: { dependent: ['score'], factor: 'cond' },
+  median_test: { dependent: ['score'], factor: 'cond', ties: 'drop' },
   ks2: { test_variables: ['score'], grouping_variable: 'sex', groups: [1, 2] },
   cochran: { variables: ['before', 'after'] },
   explore: { dependent: ['score'], factor: 'cond', percentiles: true, normality: false, plots: true, extremes: false, level: 0.9 },
   mediation: { x: 'hours', mediators: ['pre', 'post'], y: 'score', covariates: ['sex'], resamples: 2000, seed: 7, level: 0.95 },
   moderation: { x: 'hours', w: 'pre', y: 'score', covariates: [], center: true, probe: 'mean_sd', johnson_neyman: true, plot: false, level: 0.9 },
   factor: { variables: ['i1', 'i2', 'i3', 'i4', 'i5'], extraction: 'paf', rotation: 'promax', factors: 2, parallel: true, scree: false, hide_below: 0.3 },
-  manova: { dependent: ['pre', 'post', 'score'], factor: 'cond', test: 'wilks', univariate: true },
+  manova: { dependent: ['pre', 'post', 'score'], factor: 'cond', factors: [], test: 'wilks', univariate: true, post_hoc: 'none' },
+  discriminant: { group: 'cond', variables: ['pre', 'post', 'score'], priors: 'proportional', leave_one_out: true },
   rm_anova: { measures: ['pre', 'post', 'score'], between: 'sex', factor_name: 'phase', correction: 'huynh_feldt', post_hoc: 'holm', plots: true, level: 0.95 },
   bootstrap: { statistic: 'regression', variables: ['hours', 'pre'], dependent: 'score', coefficient: 'pearson', resamples: 1000, seed: 42, level: 0.95 },
   curve: { dependent: ['score'], independent: 'hours', models: ['linear', 'quadratic', 'power'], plot: true, drop_nonpositive: false, level: 0.95 },
@@ -203,6 +205,10 @@ test('a number left empty where the hint says it may be is not an error', () => 
     return problem(def, { roles, pairs: {}, groups: {}, references: {}, options });
   };
   assert.equal(filled('factor', { variables: ['a', 'b', 'c', 'd'] }), null);
+  // Robust regression takes numeric predictors, categorical ones or both, as linear regression does.
+  assert.equal(filled('robust_regression', { dependent: ['y'], covariates: ['a'], factors: [] }), null);
+  assert.equal(filled('robust_regression', { dependent: ['y'], covariates: [], factors: ['g'] }), null);
+  assert.match(filled('robust_regression', { dependent: ['y'], covariates: [], factors: [] }) ?? '', /at least one predictor/);
   const pen = filled('penalized', { dependent: ['y'], covariates: ['a', 'b'], factors: [] });
   assert.ok(!pen || !pen.includes('must be a number'), pen ?? '');
 });
@@ -259,4 +265,10 @@ test('equivalence bounds must be both given, lower first', () => {
   c.options.eq_hi = '0.5';
   assert.equal(problem(def, c), null);
   assert.deepEqual((def.build(c) as { equivalence: unknown }).equivalence, [-0.5, 0.5]);
+});
+
+test('subscore labels repeat a label for several items in a row (PS-129)', () => {
+  assert.deepEqual(subscoreLabels('Ch 3 * 2; Ch 4 × 3; ; B'), ['Ch 3', 'Ch 3', 'Ch 4', 'Ch 4', 'Ch 4', '', 'B']);
+  assert.deepEqual(subscoreLabels('3; 3; 4'), ['3', '3', '4']);
+  assert.deepEqual(subscoreLabels('  '), []);
 });

@@ -15,8 +15,9 @@ const SAME: f64 = 1e-9;
 fn cell_text(c: &Cell) -> String {
     match c {
         Cell::Text { text } => text.clone(),
-        Cell::Number { value, .. } | Cell::P { value } if !value.is_finite() => "—".into(),
+        Cell::Number { value, .. } | Cell::Bare { value, .. } | Cell::P { value } if !value.is_finite() => "—".into(),
         Cell::Number { value, decimals } => format!("{value:.*}", *decimals as usize),
+        Cell::Bare { value, decimals } => format!("{value:.*}", *decimals as usize).replacen("0.", ".", 1),
         Cell::P { value } if *value < 0.001 => "< .001".into(),
         Cell::P { value } => format!("{value:.3}").trim_start_matches('0').to_string(),
         Cell::Count { value } => value.to_string(),
@@ -27,7 +28,7 @@ fn cell_text(c: &Cell) -> String {
 fn same_cell(a: &Cell, b: &Cell) -> bool {
     let close = |x: f64, y: f64| (x.is_nan() && y.is_nan()) || x == y || (x - y).abs() <= SAME * x.abs().max(y.abs());
     match (a, b) {
-        (Cell::Number { value: x, .. }, Cell::Number { value: y, .. }) | (Cell::P { value: x }, Cell::P { value: y }) => close(*x, *y),
+        (Cell::Number { value: x, .. }, Cell::Number { value: y, .. }) | (Cell::Bare { value: x, .. }, Cell::Bare { value: y, .. }) | (Cell::P { value: x }, Cell::P { value: y }) => close(*x, *y),
         _ => a == b,
     }
 }

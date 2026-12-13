@@ -6,7 +6,7 @@ import { HelpButton } from './HelpDialog';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { call } from '../bridge';
 import type { DatasetInfo, GroupCode, OutputItem, TTestSpec, VariableInfo } from '../types';
-import { Icon } from './Icon';
+import { Icon, MeasureMark } from './Icon';
 import { EquivalenceOption, equivalenceBounds } from './Equivalence';
 
 export function TTestDialog({ dataset, initial, onClose, onDone, onPaste }: { dataset: DatasetInfo; initial?: Partial<TTestSpec>; onClose: () => void; onDone: (items: OutputItem[]) => void; onPaste?: (command: string, args: unknown) => void }) {
@@ -98,7 +98,7 @@ export function TTestDialog({ dataset, initial, onClose, onDone, onPaste }: { da
       <span>{v.name}</span>
       <span className="lab">{v.label}</span>
       <span className="measure">
-        <Icon name={v.measure} />
+        <MeasureMark v={v} />
       </span>
     </li>
   );

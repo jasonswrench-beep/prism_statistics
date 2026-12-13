@@ -7,7 +7,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { call } from '../bridge';
 import { fromRoles, optionDefault, optionShown, problem, visibleRoles, type AnalysisDef, type Collected, type OptionValue, type RoleDef } from '../analyses';
 import type { DatasetInfo, GroupCode, OutputItem, VariableInfo } from '../types';
-import { Icon } from './Icon';
+import { Icon, MeasureMark } from './Icon';
 
 function defaults(def: AnalysisDef): Record<string, OptionValue> {
   return Object.fromEntries(def.options.map((o) => [o.key, optionDefault(o)]));
@@ -155,7 +155,7 @@ export function AnalysisDialog({ def, dataset, initial, onClose, onDone, onPaste
       <span>{v.name}</span>
       <span className="lab">{v.label}</span>
       <span className="measure">
-        <Icon name={v.measure} />
+        <MeasureMark v={v} />
       </span>
     </li>
   );

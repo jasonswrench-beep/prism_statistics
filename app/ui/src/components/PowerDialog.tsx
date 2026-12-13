@@ -21,6 +21,7 @@ const TESTS: { value: Test; label: string }[] = [
 const isT = (t: Test) => t === 'independent' || t === 'paired' || t === 'one_sample';
 const isP = (t: Test) => t === 'one_proportion' || t === 'two_proportions';
 const grouped = (t: Test) => t === 'independent' || t === 'anova' || t === 'two_proportions';
+const twoGroups = (t: Test) => t === 'independent' || t === 'two_proportions';
 
 export function PowerDialog({ initial, onClose, onDone, onPaste }: { initial?: Record<string, unknown>; onClose: () => void; onDone: (items: OutputItem[]) => void; onPaste?: (command: string, args: unknown) => void }) {
   const a = initial ?? {};
@@ -29,7 +30,8 @@ export function PowerDialog({ initial, onClose, onDone, onPaste }: { initial?: R
   const [solve, setSolve] = useState<'n' | 'power' | 'effect'>((a.solve_for as 'n' | 'power' | 'effect') ?? 'n');
   const [source, setSource] = useState<string>((a.effect_source as string) ?? 'unstated');
   const [raw, setRaw] = useState(a.effect_size == null);
-  const DEFAULTS: Record<string, string> = { es: '0.5', diff: '5', sd: '10', means: '10, 12, 14', groups: '3', p1: '0.6', p2: '0.4', r: '0.3', alpha: '0.05', power: '0.80', n: '50' };
+  const [oneSided, setOneSided] = useState(a.one_sided === true);
+  const DEFAULTS: Record<string, string> = { es: '0.5', diff: '5', sd: '10', means: '10, 12, 14', groups: '3', p1: '0.6', p2: '0.4', r: '0.3', alpha: '0.05', power: '0.80', n: '50', ratio: '1' };
   const [f, setF] = useState<Record<string, string>>({
     es: (a.test !== 'correlation' && given('effect_size')) || '0.5',
     diff: given('mean_difference') ?? '5',
@@ -42,6 +44,7 @@ export function PowerDialog({ initial, onClose, onDone, onPaste }: { initial?: R
     alpha: given('alpha') ?? '0.05',
     power: given('power') ?? '0.80',
     n: given('n') ?? '50',
+    ratio: given('ratio') ?? '1',
   });
   const [error, setError] = useState<string | null>(null);
   const [running, setRunning] = useState(false);
@@ -65,6 +68,12 @@ export function PowerDialog({ initial, onClose, onDone, onPaste }: { initial?: R
       const args: Record<string, unknown> = { test, solve_for: solve, alpha: num('alpha', 'Alpha') };
       if (solve !== 'power') args.power = num('power', 'Power');
       if (solve !== 'n') args.n = Math.round(num('n', 'The sample size'));
+      if (oneSided && test !== 'anova') args.one_sided = true;
+      if (twoGroups(test)) {
+        const ratio = num('ratio', 'The allocation ratio');
+        if (!(ratio > 0 && ratio <= 100)) throw new Error('The allocation ratio must be above 0 and at most 100.');
+        if (ratio !== 1) args.ratio = ratio;
+      }
       // A sensitivity analysis finds the effect, so none is given (ANOVA still needs its number of groups).
       if (solve === 'effect') {
         if (test === 'anova') args.groups = Math.round(num('groups', 'The number of groups'));
@@ -115,7 +124,7 @@ export function PowerDialog({ initial, onClose, onDone, onPaste }: { initial?: R
       footer={
         <>
           {/* Reset, as the other dialogs have: the defaults, not the settings it was opened with. */}
-          <button type="button" className="btn" onClick={() => (setTest('independent'), setSolve('n'), setSource('unstated'), setRaw(true), setF(DEFAULTS), setError(null))}>
+          <button type="button" className="btn" onClick={() => (setTest('independent'), setSolve('n'), setSource('unstated'), setRaw(true), setOneSided(false), setF(DEFAULTS), setError(null))}>
             Reset
           </button>
           <button type="button" className="btn" onClick={onClose}>
@@ -196,11 +205,20 @@ export function PowerDialog({ initial, onClose, onDone, onPaste }: { initial?: R
         {solve !== 'effect' && test === 'anova' && raw && field('sd', 'SD within each group')}
         {solve !== 'effect' && isP(test) && raw && field('p1', test === 'one_proportion' ? 'Expected proportion' : 'Proportion in group 1')}
         {solve !== 'effect' && isP(test) && raw && field('p2', test === 'one_proportion' ? 'Proportion it is compared with' : 'Proportion in group 2')}
-        {field('alpha', test === 'anova' ? 'Alpha' : 'Alpha (two-sided)')}
+        {field('alpha', test === 'anova' ? 'Alpha' : oneSided ? 'Alpha (one-sided)' : 'Alpha (two-sided)')}
+        {test !== 'anova' && (
+          <label className="powerfield">
+            <span>Sides</span>
+            <span>
+              <input type="checkbox" checked={oneSided} onChange={(e) => setOneSided(e.target.checked)} /> One-sided test, in the direction of the effect
+            </span>
+          </label>
+        )}
+        {twoGroups(test) && field('ratio', 'Allocation ratio (group 2 ÷ group 1)', '1 for equal groups; 2 puts twice as many in group 2')}
         {solve !== 'power' && field('power', 'Power wanted')}
-        {solve !== 'n' && field('n', grouped(test) ? 'N per group' : test === 'paired' ? 'Number of pairs' : 'N')}
+        {solve !== 'n' && field('n', twoGroups(test) && f.ratio.trim() !== '1' ? 'N in group 1' : grouped(test) ? 'N per group' : test === 'paired' ? 'Number of pairs' : 'N')}
       </div>
-      <p className="fieldhint">Base the effect on earlier studies or on the smallest effect that would matter, not on a label like &ldquo;medium&rdquo;. Groups are assumed to be the same size.</p>
+      <p className="fieldhint">Base the effect on earlier studies or on the smallest effect that would matter, not on a label like &ldquo;medium&rdquo;. A one-sided test needs the direction fixed before the data are seen.</p>
       {error && (
         <p role="alert" className="errbox">
           {error}

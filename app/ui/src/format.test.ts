@@ -9,6 +9,8 @@ test('numbers and p values read like the engine writes them', () => {
   assert.equal(pCell(0.0451), '.045');
   assert.equal(cellText({ kind: 'p', value: 0.5 }), '.500');
   assert.equal(cellText({ kind: 'number', value: Number.NaN, decimals: 2 }), '—');
+  assert.equal(cellText({ kind: 'bare', value: 0.0104, decimals: 3 }), '.010');
+  assert.equal(cellText({ kind: 'bare', value: -0.25, decimals: 2 }), '−.25');
   assert.equal(cellText({ kind: 'number', value: -118109.6293, decimals: 2 }), '\u2212118,109.63');
   assert.equal(cellText({ kind: 'count', value: 1182 }), '1,182');
   assert.equal(cellText({ kind: 'number', value: 999.5, decimals: 1 }), '999.5');

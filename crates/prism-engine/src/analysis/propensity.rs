@@ -113,7 +113,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         return Err(Error::Invalid("A caliper must be above 0 (in standard deviations of the score).".into()));
     }
     let (ts, tlev) = categories(ds, &spec.treatment)?;
-    let reg = regression::Spec { dependent: spec.treatment.clone(), covariates: spec.covariates.clone(), factors: spec.factors.clone(), level: spec.level, blocks: Vec::new(), interactions: Vec::new(), center: false, plots: false, robust: None, bayes: false, prior_scale: None };
+    let reg = regression::Spec { dependent: spec.treatment.clone(), covariates: spec.covariates.clone(), factors: spec.factors.clone(), level: spec.level, blocks: Vec::new(), interactions: Vec::new(), center: false, plots: false, robust: None, bayes: false, prior_scale: None, leave_out: Vec::new() };
     let tcells: Vec<Slot<f64>> = ts.iter().map(|s| match s { Slot::Valid(i) => Slot::Valid(*i as f64), Slot::Empty => Slot::Empty, Slot::UserMissing => Slot::UserMissing }).collect();
     let pr = regression::prepare_with(ds, &reg, tcells)?;
     let mut tally = pr.tally;

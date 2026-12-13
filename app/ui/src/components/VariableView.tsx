@@ -4,7 +4,7 @@ import { useState } from 'react';
 import { call } from '../bridge';
 import { parseCodes, parseValueLabels } from '../format';
 import { ROLES, type DatasetInfo, type Measure, type VariableInfo } from '../types';
-import { Icon } from './Icon';
+import { Icon, MeasureMark } from './Icon';
 import { AddVariableDialog } from './DataView';
 
 export function VariableView({ dataset, onChange }: { dataset: DatasetInfo; onChange: (d: DatasetInfo) => void }) {
@@ -161,7 +161,7 @@ export function VariableView({ dataset, onChange }: { dataset: DatasetInfo; onCh
                 </td>
                 <td className="meas">
                   <span className="measure">
-                    <Icon name={v.measure} />
+                    <MeasureMark v={v} />
                     <select aria-label={`Measure for ${v.name}`} value={v.measure} onChange={(e) => update(v.name, { measure: e.target.value as Measure })}>
                       <option value="nominal">Nominal</option>
                       <option value="ordinal">Ordinal</option>

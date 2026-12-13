@@ -56,6 +56,15 @@ function showParam(e: React.MouseEvent<HTMLDivElement>) {
 
 /** The result just made, which gets the focus once it is drawn, so the keyboard lands on it after Run. */
 let focusNext: number | null = null;
+/** The analyses whose results can save values to the data, and what they save (PS-99). */
+const SAVES: Record<string, string> = {
+  regression: "Add the predicted values, residuals, standardized residuals, Cook's distances and leverages as new variables",
+  count_regression: 'Add the predicted counts and the residuals as new variables',
+  ordinal_regression: "Add each category's predicted probability and the most likely category as new variables",
+  multinomial_regression: "Add each category's predicted probability and the most likely category as new variables",
+  irt: "Add each case's trait score (EAP θ) and its standard error as new variables",
+};
+
 export function focusResult(items: OutputItem[]): void {
   focusNext = items[0]?.id ?? null;
 }
@@ -246,11 +255,11 @@ export function OutputView({ items, onCopied, onChanged, onDataChanged, onExport
               <div className="rhead">
                 <h2 id={`rt-${it.id}`} tabIndex={-1}>{b.title}</h2>
                 {b.status.state === 'failed' ? <span className="status stale">Not computed</span> : null}
-                {it.command === 'regression' && b.status.state === 'ok' && (
+                {it.command && it.command in SAVES && b.status.state === 'ok' && (
                   <button
                     type="button"
                     className="btn ghost editsettings"
-                    title="Add the predicted values, residuals, standardized residuals, Cook's distances and leverages as new variables"
+                    title={SAVES[it.command]}
                     onClick={async () => {
                       try {
                         const r = await call<{ names: string[] }>('save_regression', { id: it.id });

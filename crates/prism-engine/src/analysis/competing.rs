@@ -265,7 +265,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     }
     let has_x = !spec.covariates.is_empty() || !spec.factors.is_empty();
     // Cases: time and status valid (and the predictors, when given), time not negative.
-    let reg = regression::Spec { dependent: spec.time.clone(), covariates: spec.covariates.clone(), factors: spec.factors.clone(), level: spec.level, blocks: Vec::new(), interactions: Vec::new(), center: false, plots: false, robust: None, bayes: false, prior_scale: None };
+    let reg = regression::Spec { dependent: spec.time.clone(), covariates: spec.covariates.clone(), factors: spec.factors.clone(), level: spec.level, blocks: Vec::new(), interactions: Vec::new(), center: false, plots: false, robust: None, bayes: false, prior_scale: None, leave_out: Vec::new() };
     let (used, cols, names, mut tally, total, t_label) = if has_x {
         let pr = regression::prepare(ds, &reg)?;
         (pr.used, pr.columns, pr.names, pr.tally, pr.total, pr.y_label)

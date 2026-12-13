@@ -155,6 +155,25 @@ fn error_bars_titles_and_tables() {
 }
 
 #[test]
+fn a_line_of_means_keeps_to_the_observed_range_and_says_what_it_drew() {
+    // Ratings from 0 to 10 with a group near the top: its interval passes 10, but the axis stops at 10 (PS-24).
+    let mut d = Dataset::new("ln");
+    let x = [1.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 2.0];
+    let y = [3.0, 5.0, 4.0, 6.0, 10.0, 8.0, 10.0, 9.0];
+    d.add_variable("x", prism_engine::Column::Numeric(x.iter().map(|v| Some(*v)).collect())).unwrap();
+    d.add_variable("y", prism_engine::Column::Numeric(y.iter().map(|v| Some(*v)).collect())).unwrap();
+    let b = run(&d, serde_json::json!({ "kind": "line", "x": "x", "y": "y", "error": "ci", "title": "Ratings by wave" })).remove(0);
+    let svg = &b.charts[0].svg;
+    assert!(svg.contains(">10</text>") && !svg.contains(">12</text>") && !svg.contains(">11</text>"), "{svg}");
+    assert!(b.charts[0].alt.starts_with("Ratings by wave. ") && b.charts[0].alt.contains("cut at the axis"), "{}", b.charts[0].alt);
+    assert!(b.method_note.contains("the table gives them whole"));
+    // A reference line's label has a halo, and the alt text says where the line is.
+    let rl = run(&d, serde_json::json!({ "kind": "line", "x": "x", "y": "y", "appearance": { "lines": [{ "axis": "y", "value": 7, "label": "Target" }] } })).remove(0);
+    assert!(rl.charts[0].svg.contains("paint-order=\"stroke\" stroke=\"#FFFFFF\" stroke-width=\"4\" stroke-linejoin=\"round\">Target</text>"));
+    assert!(rl.charts[0].alt.contains("reference line marks 7 on the vertical axis (Target)"), "{}", rl.charts[0].alt);
+}
+
+#[test]
 fn clustered_bars_count_and_average_each_cell() {
     // g has two categories, h two, y a value: counts, percentages within g, and means, cell by cell (PS-132).
     let mut d = Dataset::new("cl");

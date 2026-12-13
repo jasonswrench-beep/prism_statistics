@@ -332,6 +332,19 @@ pub fn sign(ds: &Dataset, spec: &SignSpec) -> Result<Vec<ResultBundle>> {
 pub struct GroupsSpec {
     pub dependent: Vec<String>,
     pub factor: String,
+    /// Where values equal to the pooled median go (PS-140): with the values below it (the default), with those above
+    /// it, or left out.
+    #[serde(default)]
+    pub ties: MedianTies,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum MedianTies {
+    #[default]
+    Below,
+    Above,
+    Drop,
 }
 
 pub fn median_test(ds: &Dataset, spec: &GroupsSpec) -> Result<Vec<ResultBundle>> {
@@ -347,10 +360,48 @@ pub fn median_test(ds: &Dataset, spec: &GroupsSpec) -> Result<Vec<ResultBundle>>
             let mut b = mk(MEDIAN, format!("Median Test: {yl} by {fl}"), spec, s.tally.accounting(s.total, n), format!("Mood's median test: the cases above the pooled median and at or below it in each group of {fl}, compared by Pearson's chi-square{}.", if s.groups.len() == 2 { ", with Fisher's exact p value for two groups" } else { "" }));
             set_text(&mut b, "y.label", yl.clone());
             set_text(&mut b, "factor.label", fl.clone());
-            let Some(m) = prismqda_stats::discrete::median_test(&s.groups) else {
+            let Some(core) = prismqda_stats::discrete::median_test(&s.groups) else {
                 fail(&mut b, "The test needs at least two groups with data and values on both sides of the median.");
                 return Ok(b);
             };
+            // Values tied at the median go where the options say (PS-140).
+            let md = core.median;
+            let tied = s.groups.iter().flatten().filter(|v| **v == md).count();
+            let count_in = |keep: &dyn Fn(f64) -> bool| -> Vec<f64> { s.groups.iter().map(|g| g.iter().filter(|v| keep(**v)).count() as f64).collect() };
+            let (high, low, high_word, low_word) = match spec.ties {
+                MedianTies::Below => (core.above.clone(), core.at_or_below.clone(), "Above", "At or below"),
+                MedianTies::Above => (count_in(&|v| v >= md), count_in(&|v| v < md), "At or above", "Below"),
+                MedianTies::Drop => (count_in(&|v| v > md), count_in(&|v| v < md), "Above", "Below"),
+            };
+            let chi = prismqda_stats::contingency::chi_square(&[high.clone(), low.clone()]);
+            let Some(chi) = chi.filter(|_| high.iter().sum::<f64>() > 0.0 && low.iter().sum::<f64>() > 0.0) else {
+                fail(&mut b, "The test needs at least two groups with data and values on both sides of the median.");
+                return Ok(b);
+            };
+            let fisher_p = (s.groups.len() == 2).then(|| prismqda_stats::contingency::fisher_exact(high[0] as u64, high[1] as u64, low[0] as u64, low[1] as u64, 0.95).map(|f| f.p)).flatten();
+            struct M {
+                median: f64,
+                chi2: f64,
+                df: f64,
+                p: f64,
+                fisher_p: Option<f64>,
+                smallest_expected: f64,
+            }
+            let m = M { median: md, chi2: chi.chi2, df: chi.df, p: chi.p, fisher_p, smallest_expected: chi.smallest_expected };
+            set(&mut b, "tied", tied as f64);
+            if tied > 0 {
+                let where_ = match spec.ties {
+                    MedianTies::Below => "counted with the values below it",
+                    MedianTies::Above => "counted with the values above it",
+                    MedianTies::Drop => "left out of the test",
+                };
+                b.diagnostics.push(Diagnostic {
+                    id: "ties".into(),
+                    title: "Values at the median".into(),
+                    state: if spec.ties == MedianTies::Drop { DiagnosticState::NoConcernDetected } else { DiagnosticState::ReviewNeeded },
+                    message: format!("{tied} value{} equal{} the median ({}) and {} {where_}. Where they go can change the result: Options can count them with the values above or leave them out.", if tied == 1 { "" } else { "s" }, if tied == 1 { "s" } else { "" }, apa::num(md, 2), if tied == 1 { "is" } else { "are" }),
+                });
+            }
             for (k, v) in [("median", m.median), ("chi2", m.chi2), ("df", m.df), ("p", m.p), ("n", n as f64), ("k", s.groups.len() as f64)] {
                 set(&mut b, k, v);
             }
@@ -359,10 +410,10 @@ pub fn median_test(ds: &Dataset, spec: &GroupsSpec) -> Result<Vec<ResultBundle>>
             }
             b.tables.push(Table {
                 id: "counts".into(),
-                title: format!("Cases above and at or below the median ({})", apa::num(m.median, 2)),
-                columns: vec![fl.clone(), "Above".into(), "At or below".into()],
-                rows: s.levels.iter().enumerate().map(|(i, l)| vec![text(&l.label), count(m.above[i] as usize), count(m.at_or_below[i] as usize)]).collect(),
-                footnotes: Vec::new(),
+                title: format!("Cases {} and {} the median ({})", high_word.to_lowercase(), low_word.to_lowercase(), apa::num(m.median, 2)),
+                columns: vec![fl.clone(), high_word.into(), low_word.into()],
+                rows: s.levels.iter().enumerate().map(|(i, l)| vec![text(&l.label), count(high[i] as usize), count(low[i] as usize)]).collect(),
+                footnotes: if spec.ties == MedianTies::Drop && tied > 0 { vec![format!("{tied} value{} equal to the median {} left out.", if tied == 1 { "" } else { "s" }, if tied == 1 { "is" } else { "are" })] } else { Vec::new() },
             });
             let mut rows = vec![vec![text("Pearson chi-square"), num(m.chi2, 3), num(m.df, 0), p(m.p)]];
             if let Some(fp) = m.fisher_p {

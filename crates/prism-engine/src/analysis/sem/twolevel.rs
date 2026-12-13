@@ -62,21 +62,39 @@ impl Ctx {
     }
 }
 
-/// A model of each level; θ is the within level's free parameters followed by the between level's.
+/// A model of each level. The full θ is the within level's free parameters followed by the between level's; the
+/// estimated θ is shorter when parameters are equal across the levels (a label used at both, or `a == b`): `map`
+/// takes each full position to its estimated one.
 #[derive(Clone)]
 struct Pair {
     w: Model,
     b: Model,
+    map: Vec<usize>,
+    q: usize,
 }
 
 impl Pair {
+    /// Each level's free parameters estimated on their own.
+    fn new(w: Model, b: Model) -> Pair {
+        let q = w.nfree + b.nfree;
+        Pair { w, b, map: (0..q).collect(), q }
+    }
     fn q(&self) -> usize {
-        self.w.nfree + self.b.nfree
+        self.q
     }
     fn theta(&self) -> Vec<f64> {
-        let mut t = self.w.theta();
-        t.extend(self.b.theta());
+        let mut full = self.w.theta();
+        full.extend(self.b.theta());
+        let mut t = vec![f64::NAN; self.q];
+        for (k, &m) in self.map.iter().enumerate() {
+            if t[m].is_nan() {
+                t[m] = full[k];
+            }
+        }
         t
+    }
+    fn expand(&self, th: &[f64]) -> Vec<f64> {
+        self.map.iter().map(|&m| th[m]).collect()
     }
 }
 
@@ -87,7 +105,8 @@ fn log_det(m: &Mat) -> Option<f64> {
 
 /// The implied moments: Σ_W over V, Σ_B over A (zero for within-only), μ over A.
 fn moments(pair: &Pair, ctx: &Ctx, th: &[f64]) -> Option<(Implied, Implied, Mat, Mat, Vec<f64>)> {
-    let (tw, tb) = th.split_at(pair.w.nfree);
+    let full = pair.expand(th);
+    let (tw, tb) = full.split_at(pair.w.nfree);
     let iw = pair.w.implied_full(0, tw)?;
     let ib = pair.b.implied_full(0, tb)?;
     let pv = ctx.v.len();
@@ -108,8 +127,21 @@ fn moments(pair: &Pair, ctx: &Ctx, th: &[f64]) -> Option<(Implied, Implied, Mat,
     Some((iw, ib, sw, sb, mu))
 }
 
-/// The log-likelihood and (if asked) its gradient over θ.
+/// The log-likelihood and (if asked) its gradient over the estimated θ (the full gradient summed over equal parameters).
 fn loglik(pair: &Pair, ctx: &Ctx, th: &[f64], grad: bool) -> Option<(f64, Vec<f64>)> {
+    let (ll, g) = loglik_full(pair, ctx, th, grad)?;
+    if !grad {
+        return Some((ll, g));
+    }
+    let mut out = vec![0.0; pair.q];
+    for (k, &m) in pair.map.iter().enumerate() {
+        out[m] += g[k];
+    }
+    Some((ll, out))
+}
+
+/// The log-likelihood and its gradient over the full θ, at the estimated θ `th`.
+fn loglik_full(pair: &Pair, ctx: &Ctx, th: &[f64], grad: bool) -> Option<(f64, Vec<f64>)> {
     let (iw, ib, sw, sb, mu) = moments(pair, ctx, th)?;
     let pv = ctx.v.len();
     let pa = ctx.pa();
@@ -181,7 +213,7 @@ fn loglik(pair: &Pair, ctx: &Ctx, th: &[f64], grad: bool) -> Option<(f64, Vec<f6
         return Some((ll, Vec::new()));
     }
     // The chain rule through each level's parameters.
-    let mut g = vec![0.0; pair.q()];
+    let mut g = vec![0.0; pair.w.nfree + pair.b.nfree];
     for (level, (model, imp, offset)) in [(&pair.w, &iw, 0), (&pair.b, &ib, pair.w.nfree)].into_iter().enumerate() {
         let p = model.p();
         let map: Vec<usize> = (0..p).map(|i| ctx.apos[if level == 0 { ctx.v[i] } else { ctx.b[i] }].expect("in A")).collect();
@@ -209,7 +241,8 @@ fn mat_mul(a: &Mat, b: &Mat) -> Mat {
 }
 
 fn set_theta(pair: &mut Pair, th: &[f64]) {
-    let (tw, tb) = th.split_at(pair.w.nfree);
+    let full = pair.expand(th);
+    let (tw, tb) = full.split_at(pair.w.nfree);
     pair.w.set_theta(tw);
     pair.b.set_theta(tb);
 }
@@ -324,6 +357,97 @@ fn open_model(obs: &[String], exo: &[usize], fixed_zero_mean: &[bool], base: boo
     m
 }
 
+/// The free position (in the full θ) of each label at either level.
+fn label_positions(pair: &Pair, l: &str) -> Vec<usize> {
+    let mut out = Vec::new();
+    for (model, offset) in [(&pair.w, 0), (&pair.b, pair.w.nfree)] {
+        for p in model.params.iter().filter(|p| p.label.as_deref() == Some(l)) {
+            if let Some(k) = p.free {
+                out.push(offset + k);
+            }
+        }
+    }
+    out
+}
+
+/// Ties parameters across the levels (PS-150): a label used at both levels names one parameter, as in lavaan, and
+/// `a == b` makes two labels equal; `a == 2` fixes a label (at its level). Rebuilds the map from the full θ to the
+/// estimated one.
+fn tie(pair: &mut Pair, constraints: &[(syntax::Expr, syntax::Expr)]) -> Result<()> {
+    use syntax::Expr;
+    let known = |pair: &Pair, l: &str| pair.w.params.iter().chain(&pair.b.params).any(|p| p.label.as_deref() == Some(l));
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    for (lhs, rhs) in constraints {
+        match (lhs, rhs) {
+            (Expr::Name(a), Expr::Name(b)) => {
+                for l in [a, b] {
+                    if !known(pair, l) {
+                        return Err(Error::Invalid(format!("The constraint {a} == {b} uses a name that is not a label in the model.")));
+                    }
+                }
+                pairs.push((a.clone(), b.clone()));
+            }
+            (Expr::Name(a), e) | (e, Expr::Name(a)) => {
+                if !known(pair, a) {
+                    return Err(Error::Invalid(format!("The constraint on {a} uses a name that is not a label in the model.")));
+                }
+                for model in [&mut pair.w, &mut pair.b] {
+                    if model.params.iter().any(|p| p.label.as_deref() == Some(a.as_str())) {
+                        model.constrain(&Expr::Name(a.clone()), e)?;
+                    }
+                }
+            }
+            _ => return Err(Error::Invalid("Only constraints between two labels, or a label and a number, are supported.".into())),
+        }
+    }
+    // Union-find over the full positions.
+    let full = pair.w.nfree + pair.b.nfree;
+    let mut parent: Vec<usize> = (0..full).collect();
+    fn root(parent: &mut [usize], k: usize) -> usize {
+        let mut r = k;
+        while parent[r] != r {
+            r = parent[r];
+        }
+        parent[k] = r;
+        r
+    }
+    let join = |parent: &mut Vec<usize>, a: usize, b: usize| {
+        let (ra, rb) = (root(parent, a), root(parent, b));
+        if ra != rb {
+            parent[ra.max(rb)] = ra.min(rb);
+        }
+    };
+    let labels: Vec<String> = pair.w.params.iter().chain(&pair.b.params).filter_map(|p| p.label.clone()).collect();
+    for l in &labels {
+        let pos = label_positions(pair, l);
+        for w in pos.windows(2) {
+            join(&mut parent, w[0], w[1]);
+        }
+    }
+    for (a, b) in &pairs {
+        let (pa, pb) = (label_positions(pair, a), label_positions(pair, b));
+        if let (Some(&x), Some(&y)) = (pa.first(), pb.first()) {
+            join(&mut parent, x, y);
+        }
+    }
+    let mut ids: Vec<usize> = Vec::new();
+    let mut map = Vec::with_capacity(full);
+    for k in 0..full {
+        let r = root(&mut parent, k);
+        let m = match ids.iter().position(|&x| x == r) {
+            Some(m) => m,
+            None => {
+                ids.push(r);
+                ids.len() - 1
+            }
+        };
+        map.push(m);
+    }
+    pair.q = ids.len();
+    pair.map = map;
+    Ok(())
+}
+
 pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     check_level(spec.level)?;
     let Some(cluster) = spec.cluster.as_ref() else {
@@ -334,11 +458,16 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     }
     let statements = syntax::parse(&spec.model)?;
     let mut levels: [Vec<Statement>; 2] = [Vec::new(), Vec::new()];
+    // Defined parameters and constraints may use the labels of either level (PS-150), so they are kept apart from the
+    // levels' statements.
+    let mut defined: Vec<(String, syntax::Expr)> = Vec::new();
+    let mut constraints: Vec<(syntax::Expr, syntax::Expr)> = Vec::new();
     let mut current = 0;
     for s in statements {
         match s {
             Statement::Level(l) => current = l,
-            Statement::Defined { .. } | Statement::Equal { .. } => return Err(Error::Invalid("Defined parameters and constraints are not supported in two-level models yet.".into())),
+            Statement::Defined { name, expr } => defined.push((name, expr)),
+            Statement::Equal { lhs, rhs } => constraints.push((lhs, rhs)),
             other => {
                 if current == 0 {
                     return Err(Error::Invalid("Start a two-level model with level: 1 (or level: 2) before its statements.".into()));
@@ -494,7 +623,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
 
     // The saturated model.
     let both: Vec<bool> = w.obs.iter().map(|o| b.obs.contains(o)).collect();
-    let mut h1 = Pair { w: open_model(&w.obs, &[], &both, false), b: open_model(&b.obs, &[], &vec![false; pb], false) };
+    let mut h1 = Pair::new(open_model(&w.obs, &[], &both, false), open_model(&b.obs, &[], &vec![false; pb], false));
     estimate::start(&mut h1.w, std::slice::from_ref(&sw0), std::slice::from_ref(&mv0));
     estimate::start(&mut h1.b, std::slice::from_ref(&sb0), std::slice::from_ref(&mb0));
     let Some(f1) = maximize(&h1, &ctx) else {
@@ -521,7 +650,14 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     // The model: fixed predictors at the saturated estimates; started from them.
     estimate::start(&mut w, std::slice::from_ref(&h1w), std::slice::from_ref(&h1mv));
     estimate::start(&mut b, std::slice::from_ref(&h1b), std::slice::from_ref(&h1mb));
-    let mut pair = Pair { w, b };
+    let mut pair = Pair::new(w, b);
+    tie(&mut pair, &constraints)?;
+    for (k, (name, e)) in defined.iter().enumerate() {
+        let ok = |n: &str| pair.w.params.iter().chain(&pair.b.params).any(|p| p.label.as_deref() == Some(n)) || defined[..k].iter().any(|(d, _)| d == n);
+        if let Err(Error::Invalid(m)) = e.eval(&|n| ok(n).then_some(1.0)) {
+            return Err(Error::Invalid(format!("The defined parameter {name}: {m}")));
+        }
+    }
     let Some(f) = maximize(&pair, &ctx) else {
         fail(&mut bdl, "The model could not be estimated: check that each level's model is identified.");
         return Ok(bdl);
@@ -538,7 +674,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     };
 
     // Baseline: variances only (and the means), fixed predictors still fixed.
-    let mut base = Pair { w: open_model(&pair.w.obs, &pair.w.xvars, &both, true), b: open_model(&pair.b.obs, &pair.b.xvars, &vec![false; pb], true) };
+    let mut base = Pair::new(open_model(&pair.w.obs, &pair.w.xvars, &both, true), open_model(&pair.b.obs, &pair.b.xvars, &vec![false; pb], true));
     estimate::start(&mut base.w, std::slice::from_ref(&h1w), std::slice::from_ref(&h1mv));
     estimate::start(&mut base.b, std::slice::from_ref(&h1b), std::slice::from_ref(&h1mb));
     let fb = maximize(&base, &ctx);
@@ -629,13 +765,15 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
 
     // Parameters: each level's, with standardized values from that level's variances.
     let est_of = |pr: &Pair, th: &[f64]| -> Vec<f64> {
-        let (tw, tb) = th.split_at(pr.w.nfree);
+        let full = pr.expand(th);
+        let (tw, tb) = full.split_at(pr.w.nfree);
         let mut e = super::unstandardized(&pr.w, tw);
         e.extend(super::unstandardized(&pr.b, tb));
         e
     };
     let std_of = |pr: &Pair, th: &[f64]| -> Vec<f64> {
-        let (tw, tb) = th.split_at(pr.w.nfree);
+        let full = pr.expand(th);
+        let (tw, tb) = full.split_at(pr.w.nfree);
         let mut e = super::standardized(&pr.w, tw);
         e.extend(super::standardized(&pr.b, tb));
         e
@@ -678,6 +816,40 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         sections[sec].2.push(row);
     }
     set(&mut bdl, "par.count", all.len() as f64);
+    // Defined parameters, from the labels of either level (a contextual effect is the between slope less the within
+    // one), with delta-method standard errors (PS-150).
+    if !defined.is_empty() {
+        let label_index = |l: &str| all.iter().position(|(_, p)| p.label.as_deref() == Some(l));
+        let def_of = |t: &[f64]| -> Vec<f64> {
+            let e = est_of(&pair, t);
+            let mut out: Vec<f64> = Vec::new();
+            for (_, ex) in &defined {
+                let v = ex.eval(&|n| label_index(n).map(|k| e[k]).or_else(|| defined.iter().position(|(d, _)| d == n).and_then(|k| out.get(k).copied()))).unwrap_or(f64::NAN);
+                out.push(v);
+            }
+            out
+        };
+        let dv = def_of(&f.th);
+        let dse = super::delta_se(&def_of, &f.th, &vc);
+        let mut rows = Vec::new();
+        for (k, (name, ex)) in defined.iter().enumerate() {
+            let key = format!("def.{name}");
+            set(&mut bdl, format!("{key}.est"), dv[k]);
+            let mut row = vec![text(format!("{name} := {}", super::show(ex))), num(dv[k], 3)];
+            if dse[k] > 0.0 {
+                let zv = dv[k] / dse[k];
+                let pv = norm_two_sided(zv);
+                for (fname, val) in [("se", dse[k]), ("z", zv), ("p", pv), ("lower", dv[k] - zq * dse[k]), ("upper", dv[k] + zq * dse[k])] {
+                    set(&mut bdl, format!("{key}.{fname}"), val);
+                }
+                row.extend([num(dse[k], 3), num(zv, 2), common::p(pv), num(dv[k] - zq * dse[k], 3), num(dv[k] + zq * dse[k], 3)]);
+            } else {
+                row.extend([text(""), text(""), text(""), text(""), text("")]);
+            }
+            rows.push(row);
+        }
+        bdl.tables.push(Table { id: "defined".into(), title: "Defined parameters".into(), columns: vec!["Parameter".into(), "Estimate".into(), "SE".into(), "z".into(), "p".into(), format!("{lv} CI lower"), format!("{lv} CI upper")], rows, footnotes: vec!["Functions of labeled parameters from either level; standard errors by the delta method.".into()] });
+    }
     for (id, title, rows) in sections {
         if !rows.is_empty() {
             bdl.tables.push(Table { id: id.into(), title: title.into(), columns: vec!["Parameter".into(), "Level".into(), "Estimate".into(), "SE".into(), "z".into(), "p".into(), format!("{lv} CI lower"), format!("{lv} CI upper"), "Standardized".into()], rows, footnotes: Vec::new() });
@@ -774,7 +946,7 @@ mod tests {
     fn gradient_matches_finite_differences() {
         let obs_w = vec!["y".to_string(), "x".to_string()];
         let obs_b = vec!["y".to_string(), "w".to_string()];
-        let mut pair = Pair { w: open_model(&obs_w, &[], &[true, false], false), b: open_model(&obs_b, &[], &[false, false], false) };
+        let mut pair = Pair::new(open_model(&obs_w, &[], &[true, false], false), open_model(&obs_b, &[], &[false, false], false));
         estimate::start(&mut pair.w, &[vec![vec![1.0, 0.3], vec![0.3, 1.2]]], &[vec![0.0, 0.1]]);
         estimate::start(&mut pair.b, &[vec![vec![0.5, 0.1], vec![0.1, 0.8]]], &[vec![0.2, -0.1]]);
         let mut apos = vec![None; 3];

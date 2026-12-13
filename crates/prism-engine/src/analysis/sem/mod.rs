@@ -113,6 +113,14 @@ pub struct Spec {
     pub burnin: usize,
     #[serde(default = "thousand")]
     pub samples: usize,
+    /// Bayesian priors (PS-173): the normal sd on loadings and regressions (blavaan's 10), on observed intercepts (32),
+    /// and the rate of the gamma(1, rate) prior on standard deviations (0.5). None: blavaan's default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prior_paths: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prior_intercepts: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prior_sd_rate: Option<f64>,
 }
 
 fn three() -> usize {
@@ -167,7 +175,7 @@ pub enum Missing {
 
 impl Default for Spec {
     fn default() -> Self {
-        Spec { model: String::new(), std_lv: false, meanstructure: false, fixed_x: true, level: 0.95, modindices: true, estimator: Estimator::Ml, h1_information: H1Information::Structured, missing: Missing::Listwise, group: None, group_equal: Vec::new(), group_partial: Vec::new(), reliability: true, bootstrap: 0, bias_corrected: false, seed: default_seed(), ordered: Vec::new(), layout: Default::default(), growth: false, cluster: None, chains: 3, burnin: 500, samples: 1000 }
+        Spec { model: String::new(), std_lv: false, meanstructure: false, fixed_x: true, level: 0.95, modindices: true, estimator: Estimator::Ml, h1_information: H1Information::Structured, missing: Missing::Listwise, group: None, group_equal: Vec::new(), group_partial: Vec::new(), reliability: true, bootstrap: 0, bias_corrected: false, seed: default_seed(), ordered: Vec::new(), layout: Default::default(), growth: false, cluster: None, chains: 3, burnin: 500, samples: 1000, prior_paths: None, prior_intercepts: None, prior_sd_rate: None }
     }
 }
 
@@ -891,6 +899,46 @@ fn candidates(model: &Model) -> Vec<(String, Place)> {
                 }
                 out.push((format!("{} ~~ {}", model.obs[i], model.obs[j]), Place { group: g, mat: Matrix::S, i, j }));
             }
+        }
+    }
+    out
+}
+
+/// Univariate score tests of the equality constraints across groups (as lavaan's lavTestScore, PS-150): for each
+/// parameter held equal across groups and each group after the first that shares it, the χ²(1) statistic for letting
+/// that group's copy differ, from the expected information at the constrained estimates (the modification index of
+/// the released copy). Returns (parameter, group, χ²).
+pub(crate) fn score_tests(model: &Model, blocks: &[estimate::Block], th: &[f64]) -> Vec<(String, usize, f64)> {
+    let n = estimate::total_n(blocks);
+    let places = estimate::places(model);
+    let mut tests: Vec<(String, usize, Vec<Place>)> = Vec::new();
+    for (k, set) in places.iter().enumerate() {
+        let mut groups: Vec<usize> = set.iter().map(|pl| pl.group).collect();
+        groups.sort_unstable();
+        groups.dedup();
+        for &g in groups.iter().skip(1) {
+            let Some(p) = model.params.iter().find(|p| p.free == Some(k) && p.group == g) else { continue };
+            tests.push((p.name(), g, set.iter().filter(|pl| pl.group == g).copied().collect()));
+        }
+    }
+    if tests.is_empty() {
+        return Vec::new();
+    }
+    let extra: Vec<Vec<Place>> = tests.iter().map(|t| t.2.clone()).collect();
+    let Some((g, h)) = estimate::gradient_info(model, blocks, th, &extra) else { return Vec::new() };
+    let q = model.nfree;
+    let Some(hi) = invert(&h[..q].iter().map(|r| r[..q].to_vec()).collect::<Vec<_>>()) else { return Vec::new() };
+    let mut out = Vec::new();
+    for (c, (name, group, _)) in tests.into_iter().enumerate() {
+        let k = q + c;
+        let mut cond = h[k][k];
+        for a in 0..q {
+            for d in 0..q {
+                cond -= h[k][a] * hi[a][d] * h[d][k];
+            }
+        }
+        if cond > 1e-10 * h[k][k].abs().max(1e-300) {
+            out.push((name, group, n * g[k] * g[k] / (2.0 * cond)));
         }
     }
     out

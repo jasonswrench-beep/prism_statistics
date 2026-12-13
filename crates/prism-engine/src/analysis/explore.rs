@@ -201,7 +201,17 @@ fn run_one(ds: &Dataset, spec: &Spec, name: &str) -> Result<ResultBundle> {
     if fl.is_none() {
         cols[0] = String::new();
     }
-    b.tables.push(Table { id: "descriptives".into(), title: format!("Descriptive statistics: {yl}"), columns: cols, rows, footnotes: vec!["Kurtosis is excess kurtosis (0 for a normal distribution).".into()] });
+    // Two tables, so each fits a 1360-pixel window (PS-20): the center with its interval, then spread and shape.
+    let split = 8;
+    let shape_cols: Vec<String> = std::iter::once(cols[0].clone()).chain(cols[split..].iter().cloned()).collect();
+    let shape_rows: Vec<_> = rows.iter().map(|r| std::iter::once(r[0].clone()).chain(r[split..].iter().cloned()).collect::<Vec<_>>()).collect();
+    let rows: Vec<_> = rows.into_iter().map(|mut r| {
+        r.truncate(split);
+        r
+    }).collect();
+    cols.truncate(split);
+    b.tables.push(Table { id: "descriptives".into(), title: format!("Descriptive statistics: {yl}"), columns: cols, rows, footnotes: Vec::new() });
+    b.tables.push(Table { id: "shape".into(), title: format!("Spread and shape: {yl}"), columns: shape_cols, rows: shape_rows, footnotes: vec!["Kurtosis is excess kurtosis (0 for a normal distribution).".into()] });
     if spec.percentiles {
         let mut c = vec![first.clone()];
         c.extend(PERCENTILES.iter().map(|q| format!("{}th", (q * 100.0).round())));

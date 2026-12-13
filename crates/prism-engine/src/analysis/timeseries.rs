@@ -113,8 +113,9 @@ pub fn run_acf(ds: &Dataset, spec: &AcfSpec) -> Result<ResultBundle> {
     b.tables.push(Table {
         id: "acf".into(),
         title: "Autocorrelations".into(),
-        columns: vec!["Lag".into(), "ACF".into(), "PACF".into(), "Beyond ±1.96/√n".into()],
-        rows: (1..=max).map(|k| vec![count(k), num(r[k], 3), num(pr[k - 1], 3), text(if r[k].abs() > bound || pr[k - 1].abs() > bound { "yes" } else { "" })]).collect(),
+        // Each coefficient says for itself whether it passes the bound (PS-185).
+        columns: vec!["Lag".into(), "ACF".into(), "ACF beyond ±1.96/√n".into(), "PACF".into(), "PACF beyond ±1.96/√n".into()],
+        rows: (1..=max).map(|k| vec![count(k), num(r[k], 3), text(if r[k].abs() > bound { "yes" } else { "" }), num(pr[k - 1], 3), text(if pr[k - 1].abs() > bound { "yes" } else { "" })]).collect(),
         footnotes: vec![format!("Ljung-Box test of lags 1–{max}: Q = {}, df = {}, p {}.", apa::num(q, 3), apa::df(df), apa::p_clause(pv))],
     });
     let cats: Vec<(String, f64)> = (1..=max).map(|k| (k.to_string(), r[k])).collect();
@@ -149,6 +150,9 @@ pub struct SmoothSpec {
     pub window: usize,
     #[serde(default)]
     pub forecast: usize,
+    /// Exponential: the prediction intervals' level.
+    #[serde(default = "default_level")]
+    pub level: f64,
 }
 
 fn default_window() -> usize {
@@ -185,6 +189,7 @@ fn golden(f: &dyn Fn(f64) -> f64, mut lo: f64, mut hi: f64) -> f64 {
 }
 
 pub fn run_smooth(ds: &Dataset, spec: &SmoothSpec) -> Result<ResultBundle> {
+    check_level(spec.level)?;
     let (x, total, trimmed) = series(ds, &spec.variable)?;
     let n = x.len();
     if n < 3 {
@@ -230,11 +235,47 @@ pub fn run_smooth(ds: &Dataset, spec: &SmoothSpec) -> Result<ResultBundle> {
             rows.push(vec![count(n + h), Cell::Empty, num(last, 3)]);
         }
     }
+    // Prediction intervals for the forecasts, as R's predict.HoltWinters: the variance of the one-step errors times
+    // 1 + (h − 1)α² at h steps ahead (PS-185).
+    let mut band: Vec<(f64, f64, f64)> = Vec::new();
+    if spec.method == SmoothMethod::Exponential && spec.forecast > 0 {
+        let a = extra.iter().find(|(k, _)| k == "α").map_or(f64::NAN, |e| e.1);
+        let errs: Vec<f64> = (1..n).map(|t| x[t] - smooth[t]).collect();
+        let m = errs.iter().sum::<f64>() / errs.len() as f64;
+        let var = errs.iter().map(|e| (e - m).powi(2)).sum::<f64>() / (errs.len() as f64 - 1.0);
+        let z = norm_quantile(1.0 - (1.0 - spec.level) / 2.0);
+        let lv = level_text(spec.level);
+        let last = smooth[n];
+        let mut frows = Vec::new();
+        for h in 1..=spec.forecast {
+            let se = (var * (1.0 + (h as f64 - 1.0) * a * a)).sqrt();
+            set(&mut b, format!("forecast.{h}"), last);
+            set(&mut b, format!("forecast.{h}.se"), se);
+            set(&mut b, format!("forecast.{h}.lower"), last - z * se);
+            set(&mut b, format!("forecast.{h}.upper"), last + z * se);
+            band.push(((n + h) as f64, last - z * se, last + z * se));
+            frows.push(vec![count(n + h), num(last, 3), num(se, 3), num(last - z * se, 3), num(last + z * se, 3)]);
+        }
+        b.tables.push(Table { id: "forecast".into(), title: "Forecasts".into(), columns: vec!["Case".into(), "Forecast".into(), "SE".into(), format!("{lv} lower"), format!("{lv} upper")], rows: frows, footnotes: vec![format!("The SE at h steps ahead is s·√(1 + (h − 1)α²), with s² the variance of the {} one-step errors; the intervals assume normal errors.", n - 1)] });
+    }
     b.tables.push(Table { id: "values".into(), title: "Series and smoothed values".into(), columns: vec!["Case".into(), "Value".into(), if spec.method == SmoothMethod::Exponential { "One-step fitted value".into() } else { "Moving average".into() }], rows, footnotes: Vec::new() });
     let pts: Vec<(f64, f64)> = x.iter().enumerate().map(|(t, v)| ((t + 1) as f64, *v)).collect();
     let curve: Vec<(f64, f64)> = smooth.iter().take(n).enumerate().filter(|(_, v)| v.is_finite()).map(|(t, v)| ((t + 1) as f64, *v)).collect();
-    let alt = format!("{lab} over time with the smoothed values.");
-    b.charts.push(Chart { id: "series".into(), title: format!("{lab} and smoothed values"), alt: alt.clone(), svg: chart::scatter_curves(&pts, &[("Data".to_string(), pts.clone()), ("Smoothed".to_string(), curve)], "Case", &lab, &alt) });
+    let mut curves = vec![("Data".to_string(), pts.clone()), ("Smoothed".to_string(), curve)];
+    if !band.is_empty() {
+        curves.push((format!("{} prediction interval", level_text(spec.level)), band.iter().map(|b| (b.0, b.1)).collect()));
+        curves.push((String::new(), band.iter().map(|b| (b.0, b.2)).collect()));
+    }
+    let alt = format!("{lab} over time with the smoothed values{}.", if band.is_empty() { String::new() } else { format!(" and the forecasts' {} prediction interval", level_text(spec.level)) });
+    // With forecasts, the interval's ends set the axes too (they are not drawn as points).
+    let svg = if band.is_empty() {
+        chart::scatter_curves(&pts, &curves, "Case", &lab, &alt)
+    } else {
+        let mut corners = pts.clone();
+        corners.extend(band.iter().flat_map(|b| [(b.0, b.1), (b.0, b.2)]));
+        chart::curves_in(&corners, &curves, "Case", &lab, &alt)
+    };
+    b.charts.push(Chart { id: "series".into(), title: format!("{lab} and smoothed values"), alt: alt.clone(), svg });
     Ok(b)
 }
 
@@ -502,6 +543,26 @@ pub fn run_arima(ds: &Dataset, spec: &ArimaSpec) -> Result<ResultBundle> {
             rows_f.push(vec![count(x.len() + hh), num(fc, 3), num(se, 3), num(fc - z * se, 3), num(fc + z * se, 3)]);
         }
         b.tables.push(Table { id: "forecast".into(), title: "Forecasts".into(), columns: vec!["Case".into(), "Forecast".into(), "SE".into(), format!("{lv} lower"), format!("{lv} upper")], rows: rows_f, footnotes: Vec::new() });
+    }
+    // The series with its one-step fitted values and any forecasts with their interval (PS-185).
+    {
+        let n = x.len();
+        let e: Vec<f64> = vec![f64::NAN; n - resid.len()].into_iter().chain(resid.iter().copied()).collect();
+        let data: Vec<(f64, f64)> = x.iter().enumerate().map(|(t, v)| ((t + 1) as f64, *v)).collect();
+        let fitted: Vec<(f64, f64)> = x.iter().zip(&e).enumerate().filter(|(_, (_, r))| r.is_finite()).map(|(t, (v, r))| ((t + 1) as f64, v - r)).collect();
+        let mut curves = vec![("Data".to_string(), data.clone()), ("One-step fitted".to_string(), fitted)];
+        let fc: Vec<(f64, f64, f64, f64)> = (1..=spec.forecast).filter_map(|h| Some(((n + h) as f64, b.number(&format!("forecast.{h}"))?, b.number(&format!("forecast.{h}.se"))?, 0.0))).collect();
+        let z = norm_quantile(1.0 - (1.0 - spec.level) / 2.0);
+        let mut pts = data.clone();
+        if !fc.is_empty() {
+            let joined: Vec<(f64, f64)> = std::iter::once((n as f64, x[n - 1])).chain(fc.iter().map(|f| (f.0, f.1))).collect();
+            curves.push(("Forecast".to_string(), joined));
+            curves.push((format!("{lv} prediction interval"), fc.iter().map(|f| (f.0, f.1 - z * f.2)).collect()));
+            curves.push((String::new(), fc.iter().map(|f| (f.0, f.1 + z * f.2)).collect()));
+            pts.extend(fc.iter().flat_map(|f| [(f.0, f.1 - z * f.2), (f.0, f.1 + z * f.2)]));
+        }
+        let alt = format!("{lab} over {n} cases with the model's one-step fitted values{}.", if fc.is_empty() { String::new() } else { format!(", then {} forecasts with their {lv} prediction interval", fc.len()) });
+        b.charts.push(Chart { id: "series".into(), title: format!("{lab}: data, fit and forecasts"), alt: alt.clone(), svg: chart::curves_in(&pts, &curves, "Case", &lab, &alt) });
     }
     Ok(b)
 }

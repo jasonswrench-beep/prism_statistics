@@ -58,7 +58,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     let y_label = y_var.display_name().to_string();
     let (ys, ylev) = categories(ds, &spec.dependent)?;
     // The design is built as for linear regression, with the outcome's category numbers in place of values.
-    let reg = super::regression::Spec { dependent: spec.dependent.clone(), covariates: spec.covariates.clone(), factors: spec.factors.clone(), level: spec.level, blocks: spec.blocks.clone(), interactions: spec.interactions.clone(), center: spec.center, plots: false, robust: Default::default(), bayes: Default::default(), prior_scale: Default::default() };
+    let reg = super::regression::Spec { dependent: spec.dependent.clone(), covariates: spec.covariates.clone(), factors: spec.factors.clone(), level: spec.level, blocks: spec.blocks.clone(), interactions: spec.interactions.clone(), center: spec.center, plots: false, robust: Default::default(), bayes: Default::default(), prior_scale: Default::default(), leave_out: Vec::new() };
     let ycells: Vec<Slot<f64>> = ys.iter().map(|s| match s { Slot::Valid(i) => Slot::Valid(*i as f64), Slot::Empty => Slot::Empty, Slot::UserMissing => Slot::UserMissing }).collect();
     let pr = super::regression::prepare_with(ds, &reg, ycells)?;
     let (used, tally, total) = (pr.used, pr.tally, pr.total);

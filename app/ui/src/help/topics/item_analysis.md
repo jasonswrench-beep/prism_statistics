@@ -25,7 +25,7 @@ Answers are compared without regard to case or spaces, and the letters of a sele
 - **Answer key**: as above.
 - **Points per item**: optional, in the same order. Empty means one point each, or, with points earned, each question's highest score.
 - **Upper and lower groups (%)**: 27 (default).
-- **Subscores: a label for each item**: optional. One label per question, in the items' order, separated by semicolons (`3; 3; 4; 4`). Each label gets its own subscore; leave a place empty for a question in no group. **The labels are** names the table (Chapter, Objective, Bloom level).
+- **Subscores: a label for each item**: optional. One label per question, in the items' order, separated by semicolons (`3; 3; 4; 4`). A label followed by `*` and a count repeats it for that many questions in a row, so `3 * 2; 4 * 2` is the same. Each label gets its own subscore; leave a place empty for a question in no group. **The labels are** names the table (Chapter, Objective, Bloom level).
 
 When an OpenAssess results file gives its questions' details (objective, chapter, section, Bloom level or difficulty level), the banner above the data offers **Item analysis of the points, with subscores by …** for each detail that splits the questions into two or more groups, with the labels already filled in.
 

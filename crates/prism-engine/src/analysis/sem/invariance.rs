@@ -83,6 +83,10 @@ pub fn run(ds: &Dataset, spec: &InvarianceSpec) -> Result<ResultBundle> {
     let mut scaled_only = false;
     let mut failure = None;
     let mut labels = Vec::new();
+    // Score tests of each step's equality constraints (ML only), and the latent means of the model with equal
+    // intercepts (PS-150).
+    let mut scores: Vec<(&str, &str, Vec<(String, usize, f64)>)> = Vec::new();
+    let mut latent: Option<(&str, Vec<(String, usize, f64, f64)>)> = None;
     for (key, label, equal) in &steps {
         let s = Spec {
             model: spec.model.clone(),
@@ -114,6 +118,22 @@ pub fn run(ds: &Dataset, spec: &InvarianceSpec) -> Result<ResultBundle> {
                     None => (m.cfi, m.rmsea),
                 };
                 fits.push(StepFit { label, chisq: m.chisq, df: m.df, c: m.scaled.as_ref().map(|s| s.c), cfi, rmsea, srmr: m.srmr });
+                if !equal.is_empty() && !robust && pr.ordinal.is_none() {
+                    scores.push((key, label, super::score_tests(&c.model, &pr.blocks, &c.fit.theta)));
+                }
+                if equal.contains(&"intercepts") && latent.is_none() {
+                    let p = c.model.p();
+                    let means: Vec<(String, usize, f64, f64)> = c
+                        .model
+                        .params
+                        .iter()
+                        .filter(|q| q.op == "~1" && q.i >= p && q.group > 0)
+                        .filter_map(|q| q.free.map(|k| (q.lhs.clone(), q.group, q.value, c.v[k][k].max(0.0).sqrt())))
+                        .collect();
+                    if !means.is_empty() {
+                        latent = Some((label, means));
+                    }
+                }
             }
             Err(why) => {
                 failure = Some(format!("The {key} model could not be fitted. {why}"));
@@ -189,6 +209,44 @@ pub fn run(ds: &Dataset, spec: &InvarianceSpec) -> Result<ResultBundle> {
             .collect(),
         footnotes: vec!["Each model is compared with the one above it. A common supplement to the χ² difference test (which is sensitive to sample size) is the change in CFI: a drop of more than .010, with an RMSEA increase of more than .015, suggests the added equality constraints do not hold (Chen, 2007).".into()],
     });
+    for (key, label, tests) in &scores {
+        let mut sorted: Vec<&(String, usize, f64)> = tests.iter().collect();
+        sorted.sort_by(|a, c| c.2.total_cmp(&a.2));
+        for (name, g, x2) in &sorted {
+            let field = format!("score.{key}.{}.{}", name.replace(' ', ""), labels.get(*g).map_or("", String::as_str));
+            set(&mut b, field.clone(), *x2);
+            set(&mut b, format!("{field}.p"), chisq_sf(*x2, 1.0));
+        }
+        let rows: Vec<_> = sorted.iter().take(20).map(|(name, g, x2)| vec![text(name.clone()), text(labels.get(*g).cloned().unwrap_or_default()), num(*x2, 2), common::p(chisq_sf(*x2, 1.0))]).collect();
+        if !rows.is_empty() {
+            b.tables.push(Table {
+                id: format!("score_{key}"),
+                title: format!("Score tests: {}", label.to_lowercase()),
+                columns: vec!["Parameter".into(), "Group".into(), "χ²(1)".into(), "p".into()],
+                rows,
+                footnotes: vec![format!("Univariate score (Lagrange multiplier) tests of the model's equality constraints, as lavaan's lavTestScore: the expected drop in χ² if one group's copy of the parameter were freed (the group compared with {}). The largest point to the parameters to release for partial invariance (group.partial). Up to 20, largest first.", labels.first().cloned().unwrap_or_default())],
+            });
+        }
+    }
+    if let Some((label, means)) = &latent {
+        let mut rows = Vec::new();
+        for (f, g, est, se) in means {
+            let z = est / se;
+            let pv = prismqda_stats::dist::norm_two_sided(z);
+            let gl = labels.get(*g).cloned().unwrap_or_default();
+            for (k, v) in [("est", *est), ("se", *se), ("z", z), ("p", pv)] {
+                set(&mut b, format!("lmean.{f}.{gl}.{k}"), v);
+            }
+            rows.push(vec![text(f.clone()), text(gl), num(*est, 3), num(*se, 3), num(z, 2), common::p(pv)]);
+        }
+        b.tables.push(Table {
+            id: "latent_means".into(),
+            title: "Latent means".into(),
+            columns: vec!["Factor".into(), "Group".into(), "Mean".into(), "SE".into(), "z".into(), "p".into()],
+            rows,
+            footnotes: vec![format!("From the {} model: each factor's mean in a group relative to {} (fixed at 0), comparable once loadings and intercepts are equal. Read them only if that step holds.", label.to_lowercase(), labels.first().cloned().unwrap_or_default())],
+        });
+    }
     // Checks (PS-198): the configural model is the baseline, so it has to fit; then the first step whose CFI drops
     // by more than .010 (Chen, 2007) is where invariance stops holding.
     let first = &fits[0];

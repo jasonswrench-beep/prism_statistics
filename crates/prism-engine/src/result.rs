@@ -80,6 +80,13 @@ pub enum Cell {
         decimals: u8,
     },
     Count { value: usize },
+    /// A number that cannot be 1 or more in size, such as a proportion of variance: written without a leading zero, as
+    /// APA style has it (".010", PS-77).
+    Bare {
+        #[serde(deserialize_with = "nan_from_null")]
+        value: f64,
+        decimals: u8,
+    },
     /// A p value, shown as "< .001" below .001 and never as "0.000" (defaults table, row 10).
     P {
         #[serde(deserialize_with = "nan_from_null")]

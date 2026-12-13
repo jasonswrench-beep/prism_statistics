@@ -7,7 +7,7 @@ The chance of an event over time when another event can happen first and prevent
 - To compare that probability between groups, or to see how predictors relate to it.
 
 ## How to run it
-Choose **Analyze › Survival › Competing Risks**. Put the follow-up time in **Time** and the status in **Status**. Give the **Status codes of the event studied** and the **Status codes of the competing events**; every other code counts as censored (still event-free when last seen). Put a variable in **Groups** for a curve for each category. Add predictors for a Fine-Gray regression.
+Choose **Analyze › Survival › Competing Risks**. Put the follow-up time in **Time** and the status in **Status**. Give the **Status codes of the event studied** and the **Status codes of the competing events**; every other code counts as censored (still event-free when last seen). Put a variable in **Groups** for a curve for each category; it may also be a predictor. Add predictors for a Fine-Gray regression.
 
 ## What you get
 - **Cumulative incidence**: the probability of having had the event, and a competing event, by each time, from the Aalen-Johansen estimator, with a chart of the event's curve for each group. The table gives each quarter of the follow-up, or the times typed in **Times for the incidence table**. The event's incidence has a confidence interval on the log scale with the infinitesimal-jackknife standard error, as R's survival package gives for a multi-state curve.

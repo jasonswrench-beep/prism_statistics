@@ -371,6 +371,77 @@ fn estimate(model: &PlsModel, data: &[Vec<f64>], scheme: Scheme) -> Option<Estim
 }
 
 /// Total effects: (I − B)⁻¹ − I for the path matrix B (row: from, column: to).
+/// The Pearson correlation of two equal-length series.
+fn pearson(x: &[f64], y: &[f64]) -> f64 {
+    let n = x.len() as f64;
+    let (mx, my) = (x.iter().sum::<f64>() / n, y.iter().sum::<f64>() / n);
+    let (mut sxy, mut sxx, mut syy) = (0.0, 0.0, 0.0);
+    for (a, b) in x.iter().zip(y) {
+        sxy += (a - mx) * (b - my);
+        sxx += (a - mx).powi(2);
+        syy += (b - my).powi(2);
+    }
+    sxy / (sxx * syy).sqrt()
+}
+
+/// The indicators' correlation matrix.
+fn correlations(data: &[Vec<f64>], ni: usize) -> Mat {
+    let n = data.len();
+    let mut z: Vec<Vec<f64>> = (0..ni).map(|j| data.iter().map(|r| r[j]).collect()).collect();
+    standardize(&mut z);
+    (0..ni).map(|i| (0..ni).map(|j| dot(&z[i], &z[j]) / (n as f64 - 1.0)).collect()).collect()
+}
+
+/// HTMT of every pair of constructs (arithmetic means of absolute correlations; a single-indicator construct's
+/// monotrait mean is 1), as seminr: `h[a][b]`, symmetric.
+fn htmt_matrix(model: &PlsModel, rr: &Mat) -> Mat {
+    let mono = |c: &Construct| -> f64 {
+        if c.items.len() < 2 {
+            return 1.0;
+        }
+        let mut v = Vec::new();
+        for (a, &i) in c.items.iter().enumerate() {
+            for &j in &c.items[a + 1..] {
+                v.push(rr[i][j].abs());
+            }
+        }
+        v.iter().sum::<f64>() / v.len() as f64
+    };
+    let k = model.constructs.len();
+    let mut h = vec![vec![0.0; k]; k];
+    for (ai, ca) in model.constructs.iter().enumerate() {
+        for (bi, cb) in model.constructs.iter().enumerate().take(ai) {
+            let het: Vec<f64> = ca.items.iter().flat_map(|&i| cb.items.iter().map(move |&j| (i, j))).map(|(i, j)| rr[i][j].abs()).collect();
+            let v = het.iter().sum::<f64>() / het.len() as f64 / (mono(ca) * mono(cb)).sqrt();
+            h[ai][bi] = v;
+            h[bi][ai] = v;
+        }
+    }
+    h
+}
+
+/// Each indicator's VIF within its block (the diagonal of the inverse of the block's correlation matrix), as seminr's
+/// vif_items: for a formative block, how far its indicators overlap (PS-173).
+fn item_vifs(model: &PlsModel, rr: &Mat, ni: usize) -> Vec<Option<f64>> {
+    let mut out = vec![None; ni];
+    for c in &model.constructs {
+        if c.items.len() < 2 {
+            // A lone indicator overlaps with nothing: 1, as seminr gives it.
+            for &i in &c.items {
+                out[i] = Some(1.0);
+            }
+            continue;
+        }
+        let m: Mat = c.items.iter().map(|&i| c.items.iter().map(|&j| rr[i][j]).collect()).collect();
+        if let Some(inv) = super::linalg::invert(&m) {
+            for (a, &i) in c.items.iter().enumerate() {
+                out[i] = Some(inv[a][a]);
+            }
+        }
+    }
+    out
+}
+
 fn total_effects(model: &PlsModel, est: &Estimate) -> Mat {
     let k = model.constructs.len();
     let mut b = vec![vec![0.0; k]; k];
@@ -501,6 +572,13 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
                     v.extend(&e.loadings);
                     v.extend(&e.weights);
                     v.extend(tot.iter().flatten());
+                    // Indirect effects (total less direct) and HTMT, for their intervals (PS-173).
+                    let mut ind = tot.clone();
+                    for (p, &(a, c)) in model.paths.iter().enumerate() {
+                        ind[a][c] -= e.paths[p];
+                    }
+                    v.extend(ind.iter().flatten());
+                    v.extend(htmt_matrix(&model, &correlations(&rs, items.len())).iter().flatten());
                     reps.push(v);
                 }
                 None => failed += 1,
@@ -606,16 +684,22 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     }
     b.tables.push(Table { id: "r2".into(), title: "Variance explained".into(), columns: vec!["Construct".into(), "R²".into(), "Adjusted R²".into()], rows: r2_rows, footnotes: Vec::new() });
 
-    // Loadings and weights.
+    // Loadings and weights, with each indicator's VIF within its block.
+    let corr = correlations(&data, ni);
+    let vifs = item_vifs(&model, &corr, ni);
     let mut mm_rows = Vec::new();
     for c in &model.constructs {
         for &i in &c.items {
             set(&mut b, format!("loading.{}", items[i]), est.loadings[i]);
             set(&mut b, format!("weight.{}", items[i]), est.weights[i]);
+            if let Some(v) = vifs[i] {
+                set(&mut b, format!("vif.item.{}", items[i]), v);
+            }
             let mut row = vec![text(c.name.clone()), text(items[i].clone()), text(if c.mode_b { "B" } else { "A" }), num(est.loadings[i], 3)];
             row.extend(boot_cells(np + i, est.loadings[i], &mut b, &format!("loading.{}", items[i])));
             row.push(num(est.weights[i], 3));
             row.extend(boot_cells(np + ni + i, est.weights[i], &mut b, &format!("weight.{}", items[i])));
+            row.push(vifs[i].map_or(text(""), |v| num(v, 2)));
             mm_rows.push(row);
         }
     }
@@ -623,7 +707,8 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     boot_cols(&mut cols);
     cols.push("Weight".into());
     boot_cols(&mut cols);
-    b.tables.push(Table { id: "measurement".into(), title: "Outer loadings and weights".into(), columns: cols, rows: mm_rows, footnotes: vec!["Mode A blocks (=~) are weighted by the indicators' covariances with the construct; mode B blocks (<~) by regression. Loadings are correlations of the standardized indicators with the construct scores.".into()] });
+    cols.push("VIF".into());
+    b.tables.push(Table { id: "measurement".into(), title: "Outer loadings and weights".into(), columns: cols, rows: mm_rows, footnotes: vec!["Mode A blocks (=~) are weighted by the indicators' covariances with the construct; mode B blocks (<~) by regression. Loadings are correlations of the standardized indicators with the construct scores.".into(), "VIF: each indicator's variance inflation within its block (as seminr's vif_items). For a formative block, above 5 (or, more strictly, 3) its indicators overlap enough to make the weights unstable.".into()] });
 
     // Reliability.
     let zcols: Vec<Vec<f64>> = {
@@ -673,29 +758,28 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     }
     b.tables.push(Table { id: "reliability".into(), title: "Reliability and convergent validity".into(), columns: vec!["Construct".into(), "Cronbach's α".into(), "ρA".into(), "ρC".into(), "AVE".into()], rows: rel_rows, footnotes: vec!["α, ρA and ρC should exceed .70 and AVE .50 (for mode A blocks). Single-indicator constructs are given 1. They do not apply to formative (mode B) blocks, whose indicators need not correlate (n/a); judge those by their weights and collinearity.".into()] });
 
-    // HTMT (arithmetic means; a single-indicator construct's monotrait mean is 1).
-    let mono = |c: &Construct| -> f64 {
-        if c.items.len() < 2 {
-            return 1.0;
-        }
-        let mut v = Vec::new();
-        for (a, &i) in c.items.iter().enumerate() {
-            for &j in &c.items[a + 1..] {
-                v.push(rr(i, j).abs());
-            }
-        }
-        v.iter().sum::<f64>() / v.len() as f64
-    };
+    // HTMT (arithmetic means; a single-indicator construct's monotrait mean is 1), with bootstrap percentile intervals
+    // when bootstrapped (PS-173).
+    let hm = htmt_matrix(&model, &corr);
+    let hbase = np + 2 * ni + 2 * k * k;
     let mut htmt_rows = Vec::new();
+    let mut htmt_ci = Vec::new();
     for (ai, ca) in model.constructs.iter().enumerate() {
         let mut row = vec![text(ca.name.clone())];
-        for cb in model.constructs.iter().take(ai) {
-            let het: Vec<f64> = ca.items.iter().flat_map(|&i| cb.items.iter().map(move |&j| (i, j))).map(|(i, j)| rr(i, j).abs()).collect();
-            let h = het.iter().sum::<f64>() / het.len() as f64 / (mono(ca) * mono(cb)).sqrt();
+        for (bi, cb) in model.constructs.iter().enumerate().take(ai) {
+            let h = hm[ai][bi];
             set(&mut b, format!("htmt.{}.{}", cb.name, ca.name), h);
             // HTMT is for reflective (mode A) blocks; a formative block's indicators need not correlate. The value is
             // kept in the result (as seminr gives it) but not shown.
-            row.push(if (ca.mode_b && ca.items.len() > 1) || (cb.mode_b && cb.items.len() > 1) { text("n/a") } else { num(h, 3) });
+            let formative = (ca.mode_b && ca.items.len() > 1) || (cb.mode_b && cb.items.len() > 1);
+            row.push(if formative { text("n/a") } else { num(h, 3) });
+            if !formative {
+                if let Some((_, _, _, lo, hi)) = stat(hbase + ai * k + bi, h) {
+                    set(&mut b, format!("htmt.{}.{}.lower", cb.name, ca.name), lo);
+                    set(&mut b, format!("htmt.{}.{}.upper", cb.name, ca.name), hi);
+                    htmt_ci.push(vec![text(format!("{} – {}", cb.name, ca.name)), num(h, 3), num(lo, 3), num(hi, 3)]);
+                }
+            }
         }
         row.push(text("—"));
         while row.len() <= k {
@@ -706,6 +790,9 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     let mut cols = vec!["Construct".to_string()];
     cols.extend(names.iter().map(|s| s.to_string()));
     b.tables.push(Table { id: "htmt".into(), title: "Discriminant validity: HTMT".into(), columns: cols, rows: htmt_rows, footnotes: vec!["Heterotrait-monotrait ratios (Henseler, Ringle & Sarstedt, 2015) from the absolute indicator correlations; values below .85 (or .90) suggest discriminant validity. Not computed for formative (mode B) blocks (n/a).".into()] });
+    if !htmt_ci.is_empty() {
+        b.tables.push(Table { id: "htmt_ci".into(), title: "HTMT with bootstrap intervals".into(), columns: vec!["Pair".into(), "HTMT".into(), format!("{lv} CI lower"), format!("{lv} CI upper")], rows: htmt_ci, footnotes: vec!["Percentile intervals from the bootstrap resamples, as seminr's bootstrapped HTMT. An upper limit below 1 (or below .85 or .90, the stricter thresholds) supports discriminant validity.".into()] });
+    }
 
     // Total effects.
     let tot = total_effects(&model, &est);
@@ -724,6 +811,31 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     let mut cols = vec!["Effect".to_string(), "Total".into()];
     boot_cols(&mut cols);
     b.tables.push(Table { id: "total".into(), title: "Total effects".into(), columns: cols, rows: tot_rows, footnotes: vec!["Direct plus indirect effects through every route.".into()] });
+
+    // Indirect effects: total less direct, with bootstrap intervals (PS-173).
+    let ibase = np + 2 * ni + k * k;
+    let mut ind_rows = Vec::new();
+    let mut direct = vec![vec![0.0; k]; k];
+    for (p, &(a, c)) in model.paths.iter().enumerate() {
+        direct[a][c] = est.paths[p];
+    }
+    for a in 0..k {
+        for c in 0..k {
+            let ind = tot[a][c] - direct[a][c];
+            if ind.abs() > 1e-12 {
+                let key = format!("indirect.{}.{}", names[a], names[c]);
+                set(&mut b, key.clone(), ind);
+                let mut row = vec![text(format!("{} → {}", names[a], names[c])), num(ind, 3)];
+                row.extend(boot_cells(ibase + a * k + c, ind, &mut b, &key));
+                ind_rows.push(row);
+            }
+        }
+    }
+    if !ind_rows.is_empty() {
+        let mut cols = vec!["Effect".to_string(), "Indirect".into()];
+        boot_cols(&mut cols);
+        b.tables.push(Table { id: "indirect".into(), title: "Indirect effects".into(), columns: cols, rows: ind_rows, footnotes: vec!["The effect carried through the mediating constructs: the total effect less the direct path, summed over every route. With the bootstrap, a percentile interval that excludes 0 supports mediation (as seminr's specific_effect_significance for a single route).".into()] });
+    }
 
     // SRMR of the saturated composite model.
     let block: Vec<usize> = (0..ni).map(|i| model.constructs.iter().position(|c| c.items.contains(&i)).expect("a block")).collect();
@@ -795,6 +907,43 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
             let obs: Vec<f64> = e0.paths.iter().zip(&e1.paths).map(|(a, c)| a - c).collect();
             let mut exceed = vec![0usize; np];
             let mut used = 0usize;
+            // MICOM (Henseler, Ringle & Sarstedt, 2016), as cSEM's testMICOM (PS-173). Step 2: each group's weights
+            // applied to the pooled raw data; c is the correlation of the two composites. Step 3: the pooled model's
+            // (standardized) composite scores; the groups' difference in means and in log variances.
+            let compositional = |w0: &[f64], w1: &[f64]| -> Vec<f64> {
+                model
+                    .constructs
+                    .iter()
+                    .map(|c| {
+                        let h0: Vec<f64> = data.iter().map(|r| c.items.iter().map(|&i| r[i] * w0[i]).sum()).collect();
+                        let h1: Vec<f64> = data.iter().map(|r| c.items.iter().map(|&i| r[i] * w1[i]).sum()).collect();
+                        pearson(&h0, &h1)
+                    })
+                    .collect()
+            };
+            let scores: Vec<Vec<f64>> = model
+                .constructs
+                .iter()
+                .map(|c| data.iter().map(|r| c.items.iter().map(|&i| (r[i] - est.means[i]) / est.sds[i] * est.weights[i]).sum()).collect())
+                .collect();
+            let mean_var = |labels: &[usize]| -> Vec<(f64, f64)> {
+                scores
+                    .iter()
+                    .map(|v| {
+                        let part = |g: usize| -> (f64, f64) {
+                            let x: Vec<f64> = v.iter().zip(labels).filter(|(_, l)| **l == g).map(|(x, _)| *x).collect();
+                            let m = x.iter().sum::<f64>() / x.len() as f64;
+                            (m, x.iter().map(|y| (y - m).powi(2)).sum::<f64>() / (x.len() as f64 - 1.0))
+                        };
+                        let ((m0, v0), (m1, v1)) = (part(0), part(1));
+                        (m0 - m1, v0.ln() - v1.ln())
+                    })
+                    .collect()
+            };
+            let c_obs = compositional(&e0.weights, &e1.weights);
+            let mv_obs = mean_var(&group_of);
+            let mut c_below = vec![0usize; k];
+            let (mut mean_exceed, mut var_exceed) = (vec![0usize; k], vec![0usize; k]);
             let mut labels = group_of.clone();
             for _ in 0..spec.permutations {
                 for i in (1..labels.len()).rev() {
@@ -808,7 +957,30 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
                             exceed[p] += 1;
                         }
                     }
+                    for (j, cp) in compositional(&a.weights, &c.weights).iter().enumerate() {
+                        if *cp <= c_obs[j] + 1e-12 {
+                            c_below[j] += 1;
+                        }
+                    }
+                    for (j, (dm, dv)) in mean_var(&labels).iter().enumerate() {
+                        if dm.abs() >= mv_obs[j].0.abs() - 1e-12 {
+                            mean_exceed[j] += 1;
+                        }
+                        if dv.abs() >= mv_obs[j].1.abs() - 1e-12 {
+                            var_exceed[j] += 1;
+                        }
+                    }
                 }
+            }
+            let mut micom_rows = Vec::new();
+            for (j, c) in model.constructs.iter().enumerate() {
+                let pc = (c_below[j] + 1) as f64 / (used + 1) as f64;
+                let pm = (mean_exceed[j] + 1) as f64 / (used + 1) as f64;
+                let pv = (var_exceed[j] + 1) as f64 / (used + 1) as f64;
+                for (f, v) in [("c", c_obs[j]), ("c.p", pc), ("mean", mv_obs[j].0), ("mean.p", pm), ("logvar", mv_obs[j].1), ("logvar.p", pv)] {
+                    set(&mut b, format!("micom.{f}.{}", c.name), v);
+                }
+                micom_rows.push(vec![text(c.name.clone()), num(c_obs[j], 4), common::p(pc), num(mv_obs[j].0, 3), common::p(pm), num(mv_obs[j].1, 3), common::p(pv)]);
             }
             let mut rows = Vec::new();
             for (pi, &(a, c)) in model.paths.iter().enumerate() {
@@ -825,6 +997,16 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
                 columns: vec!["Path".into(), format!("β ({})", levels[0].label), format!("β ({})", levels[1].label), "Difference".into(), "p (permutation)".into()],
                 rows,
                 footnotes: vec![format!("Each group estimated separately; p is the share of {used} permutations of the group labels (seed {}) with a difference at least as large, (count + 1)/(permutations + 1) (Chin & Dibbern, 2010).", spec.seed)],
+            });
+            b.tables.push(Table {
+                id: "micom".into(),
+                title: "Measurement invariance of composites (MICOM)".into(),
+                columns: vec!["Construct".into(), "c".into(), "p (c)".into(), format!("Mean difference ({} − {})", levels[0].label, levels[1].label), "p (mean)".into(), "Log variance ratio".into(), "p (variance)".into()],
+                rows: micom_rows,
+                footnotes: vec![
+                    "Henseler, Ringle & Sarstedt (2016), as cSEM's testMICOM. Step 2 (compositional invariance): c is the correlation between the composite formed with each group's weights, both applied to the pooled data; a small p (c unusually far below 1) means the groups form the composite differently. Step 3 (equal means and variances): differences between the groups in the pooled model's standardized composite scores, as the difference in means and the log of the variance ratio. Step 1 (the same indicators, data treatment and algorithm in both groups) holds by construction.".into(),
+                    format!("p values from the same {used} permutations of the group labels as the path comparison: the share at or below c (step 2) or at least as large in absolute value (step 3), (count + 1)/(permutations + 1). Compositional invariance (step 2) is needed before comparing paths between the groups; with equal means and variances too (step 3), the data may also be pooled."),
+                ],
             });
         } else {
             b.diagnostics.push(Diagnostic { id: "mga".into(), title: "Multigroup analysis".into(), state: DiagnosticState::ReviewNeeded, message: "The model could not be estimated in one of the groups, so the groups were not compared.".into() });

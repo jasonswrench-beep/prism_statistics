@@ -91,3 +91,50 @@ fn cross_validation_chooses_the_trees() {
     let text = paragraph(&b).unwrap();
     assert!(text.contains("boosting"), "{text}");
 }
+
+/// With subsampling the draws differ from R's, so the relative influences are compared as distributions: the mean
+/// over 40 seeds against gbm's mean over 40 seeds (Boston, depth 3, bag fraction 0.5; gbm 2.2.2), within three
+/// standard errors of the difference. PS-188 asked whether one predictor's influence ran high.
+#[test]
+fn subsampled_influence_matches_gbm_on_average() {
+    let bos = data("boston.csv");
+    let preds = ["crim", "rm", "lstat", "ptratio", "dis", "nox", "chas", "age", "tax"];
+    // gbm: mean and SD over seeds 1..40.
+    let r = [(4.274, 0.730), (35.412, 2.966), (41.513, 3.016), (3.162, 0.584), (6.624, 0.907), (4.859, 0.868), (0.611, 0.134), (2.100, 0.876), (1.445, 0.265)];
+    let runs: Vec<Vec<f64>> = (1..=40u64)
+        .map(|seed| {
+            let b = run(&bos, spec("medv", &preds, serde_json::json!({ "n_trees": 100, "depth": 3, "min_obs": 10, "bag_fraction": 0.5, "seed": seed })));
+            preds.iter().map(|p| b.number(&format!("influence.{p}")).unwrap()).collect()
+        })
+        .collect();
+    let mut report = Vec::new();
+    for (j, p) in preds.iter().enumerate() {
+        let v: Vec<f64> = runs.iter().map(|r| r[j]).collect();
+        let m = v.iter().sum::<f64>() / 40.0;
+        let sd = (v.iter().map(|x| (x - m).powi(2)).sum::<f64>() / 39.0).sqrt();
+        let se = ((sd * sd + r[j].1 * r[j].1) / 40.0).sqrt();
+        report.push(format!("{p}: {m:.3} (SD {sd:.3}) vs gbm {:.3} (SD {:.3}), z = {:.2}", r[j].0, r[j].1, (m - r[j].0) / se));
+        assert!((m - r[j].0).abs() < 3.0 * se, "{}", report.join("\n"));
+    }
+    eprintln!("{}", report.join("\n"));
+    // Bernoulli with a categorical predictor (race), as the lesson's model: gbm's means and SDs over seeds 1..40.
+    let bw = data("birthwt.csv");
+    let preds = ["age", "lwt", "race", "smoke", "ptl", "ht", "ui"];
+    let r = [(24.086, 1.812), (41.625, 2.166), (9.025, 1.187), (5.364, 0.737), (8.833, 1.200), (4.703, 0.630), (6.364, 1.217)];
+    let runs: Vec<Vec<f64>> = (1..=40u64)
+        .map(|seed| {
+            let b = run(&bw, spec("low", &preds, serde_json::json!({ "n_trees": 100, "depth": 3, "min_obs": 5, "bag_fraction": 0.5, "distribution": "bernoulli", "seed": seed })));
+            preds.iter().map(|p| b.number(&format!("influence.{p}")).unwrap()).collect()
+        })
+        .collect();
+    let mut report = Vec::new();
+    for (j, p) in preds.iter().enumerate() {
+        let v: Vec<f64> = runs.iter().map(|r| r[j]).collect();
+        let m = v.iter().sum::<f64>() / 40.0;
+        let sd = (v.iter().map(|x| (x - m).powi(2)).sum::<f64>() / 39.0).sqrt();
+        let se = ((sd * sd + r[j].1 * r[j].1) / 40.0).sqrt();
+        report.push(format!("{p}: {m:.3} (SD {sd:.3}) vs gbm {:.3} (SD {:.3}), z = {:.2}", r[j].0, r[j].1, (m - r[j].0) / se));
+        assert!((m - r[j].0).abs() < 3.0 * se, "{}", report.join("\n"));
+    }
+    eprintln!("{}", report.join("\n"));
+}

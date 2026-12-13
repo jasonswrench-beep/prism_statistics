@@ -23,6 +23,7 @@ Choose **Analyze › Time Series › ARIMA**. Move one numeric variable into **S
 - Beneath it, the residual variance (σ²), the log-likelihood and AIC. When comparing models of the same series with the same d, a smaller AIC is better.
 - A residual check: the Ljung-Box test of the residuals. A large p value means no autocorrelation is left, which is what a good model leaves behind; a small one is flagged for review.
 - With forecasting, a table of forecasts with their standard errors and intervals, which widen the further ahead you go.
+- A chart of the series with the model's one-step fitted values, and any forecasts with their prediction interval.
 
 ## Checked against
 R's arima (method "ML") and predict.

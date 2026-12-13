@@ -3,8 +3,9 @@
 //!
 //! * Survey estimates (`survey.estimates`): weighted means, totals, and the proportions of a categorical variable's
 //!   categories.
-//! * Survey regression (`survey.regression`): linear regression by weighted least squares with design-based standard
-//!   errors (as svyglm).
+//! * Survey regression (`survey.regression`): linear regression by weighted least squares, or logistic regression by
+//!   weighted maximum likelihood, with design-based standard errors (as svyglm, with quasibinomial for logistic), the
+//!   overall Wald F test of the predictors (as regTermTest) and, for a linear model, the weighted R².
 //!
 //! Variances are by linearization with the "ultimate cluster" estimator: each estimate's influence values are summed
 //! within each cluster (PSU), and the PSU totals vary around their stratum mean, V = Σₕ nₕ/(nₕ−1) Σᵢ (zₕᵢ − z̄ₕ)². With no
@@ -14,7 +15,7 @@
 //! population size (more than 1: f = PSUs sampled / PSUs in the population) or as the sampling fraction (1 or less), as
 //! R's svydesign takes it. Tests use the design's degrees of freedom: PSUs minus strata.
 
-use prismqda_stats::dist::{norm_quantile, t_quantile, t_two_sided};
+use prismqda_stats::dist::{f_sf, norm_quantile, t_quantile, t_two_sided};
 use serde::{Deserialize, Serialize};
 
 use super::common::{self, *};
@@ -27,7 +28,7 @@ use crate::result::{Diagnostic, DiagnosticState, ResultBundle, Table};
 
 pub const ESTIMATES: &str = "survey.estimates";
 pub const REGRESSION: &str = "survey.regression";
-pub const METHOD_VERSION: u32 = 2;
+pub const METHOD_VERSION: u32 = 3;
 
 fn default_level() -> f64 {
     0.95
@@ -60,8 +61,9 @@ struct DesignRows {
 
 fn design_rows(ds: &Dataset, d: &Design, tally: &mut Tally, candidates: &[usize]) -> Result<DesignRows> {
     let wc = numeric(ds, &d.weight)?;
-    let st = d.strata.as_ref().map(|s| categories(ds, s)).transpose()?;
-    let cl = d.cluster.as_ref().map(|c| categories(ds, c)).transpose()?;
+    // A survey has hundreds of PSUs, and may have many strata: no limit on how many (PS-166).
+    let st = d.strata.as_ref().map(|s| clusters(ds, s)).transpose()?;
+    let cl = d.cluster.as_ref().map(|c| clusters(ds, c)).transpose()?;
     let fc = d.fpc.as_ref().map(|f| numeric(ds, f)).transpose()?;
     let mut fpc = Vec::new();
     let (mut rows, mut w, mut stratum, mut psu_raw) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
@@ -284,22 +286,29 @@ pub fn estimates(ds: &Dataset, spec: &EstimatesSpec) -> Result<ResultBundle> {
                 return Ok(b);
             };
             let se = v[0][0].sqrt();
+            // The design effect (PS-166): the variance against a simple random sample's of the same size, without
+            // replacement from a population of Σw, as survey's deff = TRUE: s² = Σw(y − ȳ)²/Σw · n/(n − 1).
+            let nv = valid.iter().filter(|v| **v).count() as f64;
+            let ybar = dr.w.iter().zip(&y).zip(&valid).filter(|(_, v)| **v).map(|((w, yv), _)| w * yv).sum::<f64>() / sw;
+            let s2 = dr.w.iter().zip(&y).zip(&valid).filter(|(_, v)| **v).map(|((w, yv), _)| w * (yv - ybar).powi(2)).sum::<f64>() / sw * nv / (nv - 1.0);
+            let srs = (1.0 - nv / sw) * s2 / nv * if spec.statistic == Statistic::Mean { 1.0 } else { sw * sw };
+            let deff = if srs > 0.0 && nv > 1.0 { v[0][0] / srs } else { f64::NAN };
             k += 1;
             let key = format!("est.{k}");
             set_text(&mut b, format!("{key}.label"), nm.clone());
-            for (f, val) in [("value", est), ("se", se), ("lower", est - z * se), ("upper", est + z * se)] {
+            for (f, val) in [("value", est), ("se", se), ("lower", est - z * se), ("upper", est + z * se), ("deff", deff)] {
                 set(&mut b, format!("{key}.{f}"), val);
             }
-            rows.push(vec![text(nm), num(est, 4), num(se, 4), num(est - z * se, 4), num(est + z * se, 4), count(valid.iter().filter(|v| **v).count())]);
+            rows.push(vec![text(nm), num(est, 4), num(se, 4), num(est - z * se, 4), num(est + z * se, 4), if deff.is_finite() { num(deff, 2) } else { text("") }, count(valid.iter().filter(|v| **v).count())]);
         }
     }
     set(&mut b, "count", k as f64);
     b.tables.push(Table {
         id: "estimates".into(),
         title: if spec.statistic == Statistic::Mean { "Weighted means and proportions".into() } else { "Weighted totals".into() },
-        columns: vec!["".into(), if spec.statistic == Statistic::Mean { "Estimate".into() } else { "Total".into() }, "SE".into(), format!("{lv} CI lower"), format!("{lv} CI upper"), "Cases".into()],
+        columns: vec!["".into(), if spec.statistic == Statistic::Mean { "Estimate".into() } else { "Total".into() }, "SE".into(), format!("{lv} CI lower"), format!("{lv} CI upper"), "Design effect".into(), "Cases".into()],
         rows,
-        footnotes: vec![design_text],
+        footnotes: vec![design_text, "The design effect is the estimate's variance under this design divided by its variance in a simple random sample of the same size (as R's survey package with deff = TRUE): it counts weighting, clustering and stratification together. Above 1, the design loses precision; the effective sample size is the cases divided by it.".into()],
     });
     Ok(b)
 }
@@ -315,11 +324,22 @@ pub struct RegressionSpec {
     pub design: Design,
     #[serde(default = "default_level")]
     pub level: f64,
+    /// Linear (the default) or logistic, for an outcome coded 0 and 1 (PS-166).
+    #[serde(default)]
+    pub family: Family,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Family {
+    #[default]
+    Linear,
+    Logistic,
 }
 
 pub fn regression(ds: &Dataset, spec: &RegressionSpec) -> Result<ResultBundle> {
     check_level(spec.level)?;
-    let reg = regression::Spec { dependent: spec.dependent.clone(), covariates: spec.covariates.clone(), factors: spec.factors.clone(), level: spec.level, blocks: Vec::new(), interactions: Vec::new(), center: false, plots: false, robust: None, bayes: false, prior_scale: None };
+    let reg = regression::Spec { dependent: spec.dependent.clone(), covariates: spec.covariates.clone(), factors: spec.factors.clone(), level: spec.level, blocks: Vec::new(), interactions: Vec::new(), center: false, plots: false, robust: None, bayes: false, prior_scale: None, leave_out: Vec::new() };
     let pr = regression::prepare(ds, &reg)?;
     let mut tally = pr.tally;
     let dr = design_rows(ds, &spec.design, &mut tally, &pr.used)?;
@@ -331,7 +351,12 @@ pub fn regression(ds: &Dataset, spec: &RegressionSpec) -> Result<ResultBundle> {
     let lv = level_text(spec.level);
     let design_text = describe_design(ds, &spec.design, &dr)?;
     let df = (dr.n_psu as f64 - dr.n_strata as f64) - p as f64 + 1.0;
-    let note = format!("Survey-weighted linear regression (weighted least squares) with design-based standard errors by linearization, as R's svyglm; t tests and {lv} intervals on the design's residual degrees of freedom ({}). {design_text} Computed by PrismStatistics.", apa::df(df));
+    let logistic = spec.family == Family::Logistic;
+    if logistic && y.iter().any(|v| *v != 0.0 && *v != 1.0) {
+        return Err(Error::Invalid(format!("A logistic survey regression needs an outcome coded 0 and 1; {} has other values.", pr.y_label)));
+    }
+    let what = if logistic { "logistic regression (weighted maximum likelihood, as svyglm with the quasibinomial family; coefficients are log odds)" } else { "linear regression (weighted least squares)" };
+    let note = format!("Survey-weighted {what} with design-based standard errors by linearization, as R's svyglm; t tests and {lv} intervals on the design's residual degrees of freedom ({}). {design_text} Computed by PrismStatistics.", apa::df(df));
     let mut b = common::bundle(REGRESSION, METHOD_VERSION, format!("Survey Regression: {}", pr.y_label), serde_json::to_value(spec).expect("a spec always serializes"), tally.accounting(pr.total, n), note);
     set_text(&mut b, "y.label", pr.y_label.clone());
     set(&mut b, "n", n as f64);
@@ -342,24 +367,49 @@ pub fn regression(ds: &Dataset, spec: &RegressionSpec) -> Result<ResultBundle> {
         fail(&mut b, "There are too few cases or PSUs for this many predictors.");
         return Ok(b);
     }
-    let mut xtwx = vec![vec![0.0; p]; p];
-    let mut xtwy = vec![0.0; p];
-    for i in 0..n {
-        for a in 0..p {
-            xtwy[a] += dr.w[i] * x[i][a] * y[i];
-            for c in 0..p {
-                xtwx[a][c] += dr.w[i] * x[i][a] * x[i][c];
+    // Weighted least squares, or for a logistic model iteratively reweighted least squares to the weighted maximum
+    // likelihood; `inv` is the inverse of the weighted information and `mu` the fitted values.
+    let mut beta = vec![0.0; p];
+    let mut inv: Mat = Vec::new();
+    let mut mu: Vec<f64> = vec![0.0; n];
+    for iteration in 0..100 {
+        let eta: Vec<f64> = x.iter().map(|xi| xi.iter().zip(&beta).map(|(a, c)| a * c).sum()).collect();
+        mu = if logistic { eta.iter().map(|e| 1.0 / (1.0 + (-e).exp())).collect() } else { eta.clone() };
+        let wk: Vec<f64> = (0..n).map(|i| dr.w[i] * if logistic { mu[i] * (1.0 - mu[i]) } else { 1.0 }).collect();
+        let mut info = vec![vec![0.0; p]; p];
+        let mut score = vec![0.0; p];
+        for i in 0..n {
+            for a in 0..p {
+                score[a] += dr.w[i] * x[i][a] * (y[i] - mu[i]);
+                for c in 0..p {
+                    info[a][c] += wk[i] * x[i][a] * x[i][c];
+                }
             }
         }
+        let Some(m) = invert(&info) else {
+            fail(&mut b, "The predictors are collinear, or a predictor separates the outcome's two values.");
+            return Ok(b);
+        };
+        let step: Vec<f64> = m.iter().map(|r| r.iter().zip(&score).map(|(a, c)| a * c).sum()).collect();
+        inv = m;
+        beta.iter_mut().zip(&step).for_each(|(bv, d)| *bv += d);
+        if !logistic || step.iter().zip(&beta).all(|(d, bv)| d.abs() <= 1e-10 * (1.0 + bv.abs())) {
+            if logistic {
+                let eta: Vec<f64> = x.iter().map(|xi| xi.iter().zip(&beta).map(|(a, c)| a * c).sum()).collect();
+                mu = eta.iter().map(|e| 1.0 / (1.0 + (-e).exp())).collect();
+            } else {
+                mu = x.iter().map(|xi| xi.iter().zip(&beta).map(|(a, c)| a * c).sum()).collect();
+            }
+            break;
+        }
+        if iteration == 99 || beta.iter().any(|v| !v.is_finite()) {
+            fail(&mut b, "The logistic model did not converge: a predictor may separate the outcome's two values.");
+            return Ok(b);
+        }
     }
-    let Some(inv) = invert(&xtwx) else {
-        fail(&mut b, "The predictors are collinear.");
-        return Ok(b);
-    };
-    let beta: Vec<f64> = inv.iter().map(|r| r.iter().zip(&xtwy).map(|(a, c)| a * c).sum()).collect();
     let infl: Vec<Vec<f64>> = (0..n)
         .map(|i| {
-            let e = y[i] - x[i].iter().zip(&beta).map(|(a, c)| a * c).sum::<f64>();
+            let e = y[i] - mu[i];
             (0..p).map(|a| (0..p).map(|c| inv[a][c] * x[i][c]).sum::<f64>() * dr.w[i] * e).collect()
         })
         .collect();
@@ -382,6 +432,34 @@ pub fn regression(ds: &Dataset, spec: &RegressionSpec) -> Result<ResultBundle> {
             set(&mut b, format!("{key}.{f}"), val);
         }
         rows.push(vec![text(name), num(beta[j], 4), num(se, 4), num(t, 3), common::p(pv), num(beta[j] - q * se, 4), num(beta[j] + q * se, 4)]);
+    }
+    // The overall Wald test of the predictors (as regTermTest's Wald F, on the design's residual df), and for a linear
+    // model the weighted R², 1 − Σw e² / Σw (y − ȳ)² (PS-166).
+    let mut fit_rows = Vec::new();
+    if p > 1 {
+        let vb: Mat = (1..p).map(|a| (1..p).map(|c| v[a][c]).collect()).collect();
+        if let Some(vi) = invert(&vb) {
+            let q = (p - 1) as f64;
+            let w2: f64 = (1..p).map(|a| (1..p).map(|c| beta[a] * vi[a - 1][c - 1] * beta[c]).sum::<f64>()).sum();
+            let f = w2 / q;
+            let fp = f_sf(f, q, df);
+            for (k, val) in [("wald.F", f), ("wald.df1", q), ("wald.df2", df), ("wald.p", fp)] {
+                set(&mut b, k, val);
+            }
+            fit_rows.push(vec![text("Wald test of all predictors"), text(format!("F({}, {}) = {}", apa::df(q), apa::df(df), apa::num(f, 2))), common::p(fp)]);
+        }
+    }
+    if !logistic {
+        let sw: f64 = dr.w.iter().sum();
+        let ybar = dr.w.iter().zip(&y).map(|(w, v)| w * v).sum::<f64>() / sw;
+        let sse: f64 = (0..n).map(|i| dr.w[i] * (y[i] - mu[i]).powi(2)).sum();
+        let sst: f64 = (0..n).map(|i| dr.w[i] * (y[i] - ybar).powi(2)).sum();
+        let r2 = 1.0 - sse / sst;
+        set(&mut b, "r2", r2);
+        fit_rows.push(vec![text("Weighted R²"), num(r2, 3), text("")]);
+    }
+    if !fit_rows.is_empty() {
+        b.tables.push(Table { id: "fit".into(), title: "Model fit".into(), columns: vec!["".into(), "Value".into(), "p".into()], rows: fit_rows, footnotes: vec!["The Wald test asks whether all the predictors together explain anything, with the design-based covariance of their coefficients (as R's survey::regTermTest). The weighted R² is the share of the weighted variation in the outcome the model accounts for.".into()] });
     }
     b.tables.push(Table { id: "coefficients".into(), title: "Coefficients".into(), columns: vec!["Term".into(), "B".into(), "SE (design-based)".into(), "t".into(), "p".into(), format!("{lv} CI lower"), format!("{lv} CI upper")], rows, footnotes: vec![design_text] });
     Ok(b)

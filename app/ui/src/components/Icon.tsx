@@ -55,3 +55,17 @@ export function Icon({ name, className = '' }: { name: string; className?: strin
     </svg>
   );
 }
+
+/** A variable's measure icon, named for screen readers and on hover. A scale variable that has value labels is marked:
+ * it probably holds categories whose measure was never set (files that save none open as scale, PS-18). */
+export function MeasureMark({ v }: { v: { measure: string; value_labels?: unknown[] } }) {
+  const name = v.measure === 'scale' ? 'Scale' : v.measure === 'ordinal' ? 'Ordinal' : 'Nominal';
+  const doubt = v.measure === 'scale' && (v.value_labels?.length ?? 0) >= 2;
+  const title = doubt ? 'Scale, but it has value labels: if it holds categories, set its measure in Variable View or Data Health' : name;
+  return (
+    <span className={doubt ? 'measuremark doubt' : 'measuremark'} title={title} role="img" aria-label={title}>
+      <Icon name={v.measure} />
+      {doubt && <span aria-hidden="true">?</span>}
+    </span>
+  );
+}

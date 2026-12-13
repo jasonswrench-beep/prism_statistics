@@ -29,6 +29,16 @@ pub struct MannWhitneySpec {
     /// Two-sided, or one-sided ("greater": the first group tends to be higher).
     #[serde(default)]
     pub alternative: super::sided::Alternative,
+    /// How the p value is found: exact without ties (the default), exact with ties, or the normal approximation (PS-140).
+    #[serde(default)]
+    pub p_method: super::sided::PMethod,
+    /// The continuity correction of the normal approximation, on by default as in R.
+    #[serde(default = "yes")]
+    pub continuity: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 pub fn mann_whitney(ds: &Dataset, spec: &MannWhitneySpec) -> Result<Vec<ResultBundle>> {
@@ -69,9 +79,11 @@ fn mann_whitney_one(ds: &Dataset, spec: &MannWhitneySpec, name: &str) -> Result<
         if gv == c1 { &mut x1 } else { &mut x2 }.push(y.value().expect("checked"));
     }
     let (l1, l2) = (g_var.value_text(c1), g_var.value_text(c2));
+    let opts = super::sided::RankOptions { method: spec.p_method, continuity: spec.continuity, pratt: false };
     let note = format!(
-        "Mann-Whitney U test (Wilcoxon rank-sum test), {}. The p value is exact when both groups have fewer than 50 values and there are no ties; otherwise it uses the normal approximation with continuity and tie corrections. Effect size: the rank-biserial correlation ({l1} relative to {l2}). Groups were chosen by code. Computed by PrismStatistics.",
-        spec.alternative.words()
+        "Mann-Whitney U test (Wilcoxon rank-sum test), {}. {} Effect size: the rank-biserial correlation ({l1} relative to {l2}). Groups were chosen by code. Computed by PrismStatistics.",
+        spec.alternative.words(),
+        opts.words("both groups have fewer than 50 values")
     );
     let mut b = common::bundle(
         MANN_WHITNEY,
@@ -88,10 +100,11 @@ fn mann_whitney_one(ds: &Dataset, spec: &MannWhitneySpec, name: &str) -> Result<
     set(&mut b, "g2.n", x2.len() as f64);
     set_text(&mut b, "alternative", spec.alternative.key());
     let mut m = prismqda_stats::nonparametric::mann_whitney(&x1, &x2);
-    if let Some(m) = m.as_mut().filter(|_| !spec.alternative.is_two_sided()) {
-        if let Some((pv, z)) = super::sided::mann_whitney_p(&x1, &x2, spec.alternative) {
+    if let Some(m) = m.as_mut().filter(|_| !spec.alternative.is_two_sided() || !opts.is_default()) {
+        if let Some((pv, z, exact)) = super::sided::mann_whitney_with(&x1, &x2, spec.alternative, opts) {
             m.p = pv;
             m.z = z;
+            m.exact = exact;
         }
     }
     let (md1, md2) = (median(&x1), median(&x2));
@@ -193,6 +206,14 @@ pub struct WilcoxonSpec {
     /// Two-sided, or one-sided ("greater": the first measure tends to be higher).
     #[serde(default)]
     pub alternative: super::sided::Alternative,
+    /// How the p value is found (PS-140), as for the Mann-Whitney test.
+    #[serde(default)]
+    pub p_method: super::sided::PMethod,
+    #[serde(default = "yes")]
+    pub continuity: bool,
+    /// Pratt's method: zero differences are ranked with the others and then set aside, instead of dropped first.
+    #[serde(default)]
+    pub pratt: bool,
 }
 
 pub fn wilcoxon(ds: &Dataset, spec: &WilcoxonSpec) -> Result<Vec<ResultBundle>> {
@@ -218,9 +239,12 @@ fn wilcoxon_one(
         ds.variable(second)?.display_name().to_string(),
     );
     let (x, y, tally, total) = super::ttest_paired::matched(ds, first, second)?;
+    let opts = super::sided::RankOptions { method: spec.p_method, continuity: spec.continuity, pratt: spec.pratt };
     let note = format!(
-        "Wilcoxon signed-rank test of the differences ({l1} minus {l2}), {}. Zero differences are dropped (Wilcoxon's method). The p value is exact below 50 pairs when there are no ties or zero differences; otherwise it uses the normal approximation with continuity and tie corrections. Effect size: the matched-pairs rank-biserial correlation. Computed by PrismStatistics.",
-        spec.alternative.words()
+        "Wilcoxon signed-rank test of the differences ({l1} minus {l2}), {}. {} {} Effect size: the matched-pairs rank-biserial correlation. Computed by PrismStatistics.",
+        spec.alternative.words(),
+        if spec.pratt { "Zero differences are ranked with the others and then set aside (Pratt's method)." } else { "Zero differences are dropped (Wilcoxon's method)." },
+        opts.words("there are fewer than 50 pairs")
     );
     let mut b = common::bundle(
         WILCOXON,
@@ -241,15 +265,22 @@ fn wilcoxon_one(
     let ties = d.len() - neg - pos;
     set_text(&mut b, "alternative", spec.alternative.key());
     let mut w = prismqda_stats::nonparametric::wilcoxon(&x, Some(&y), 0.0);
-    if let Some(w) = w.as_mut().filter(|_| !spec.alternative.is_two_sided()) {
-        if let Some((pv, z)) = super::sided::wilcoxon_p(&d, spec.alternative) {
+    if let Some(w) = w.as_mut().filter(|_| !spec.alternative.is_two_sided() || !opts.is_default()) {
+        if let Some((pv, z, exact, v)) = super::sided::wilcoxon_with(&d, spec.alternative, opts) {
             w.p = pv;
             w.z = z;
+            w.exact = exact;
+            w.v = v;
         }
     }
-    // Rank sums of the nonzero differences, for the table.
+    // Rank sums of the nonzero differences, for the table; with Pratt's method the zeros take part in the ranking.
     let nz: Vec<f64> = d.iter().copied().filter(|v| *v != 0.0).collect();
-    let ranks = prismqda_stats::rank::rank_average(&nz.iter().map(|v| v.abs()).collect::<Vec<_>>());
+    let ranks: Vec<f64> = if spec.pratt {
+        let all = prismqda_stats::rank::rank_average(&d.iter().map(|v| v.abs()).collect::<Vec<_>>());
+        d.iter().zip(all).filter(|(v, _)| **v != 0.0).map(|(_, r)| r).collect()
+    } else {
+        prismqda_stats::rank::rank_average(&nz.iter().map(|v| v.abs()).collect::<Vec<_>>())
+    };
     let (sum_neg, sum_pos): (f64, f64) =
         nz.iter().zip(&ranks).fold((0.0, 0.0), |(sn, sp), (v, r)| {
             if *v < 0.0 {

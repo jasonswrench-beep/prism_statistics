@@ -85,6 +85,19 @@ pub fn step(done: usize, total: usize) -> bool {
     })
 }
 
+/// The job this thread reports to, for worker threads to join with [`enter`].
+#[derive(Clone)]
+pub struct Handle(Option<Arc<State>>);
+
+pub fn handle() -> Handle {
+    CURRENT.with(|c| Handle(c.borrow().clone()))
+}
+
+/// Makes this (worker) thread report to the job of `h`, so its loops show progress and stop when it is cancelled.
+pub fn enter(h: &Handle) {
+    CURRENT.with(|c| *c.borrow_mut() = h.0.clone());
+}
+
 /// Whether this thread's job was cancelled.
 pub fn cancelled() -> bool {
     CURRENT.with(|c| c.borrow().as_ref().is_some_and(|s| s.cancel.load(Ordering::Relaxed)))

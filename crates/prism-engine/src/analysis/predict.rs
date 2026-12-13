@@ -341,7 +341,7 @@ fn auc(y: &[f64], score: &[f64]) -> f64 {
 
 pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     let binary = spec.outcome == Outcome::Binary;
-    let reg = regression::Spec { dependent: spec.dependent.clone(), covariates: spec.covariates.clone(), factors: spec.factors.clone(), level: 0.95, blocks: Vec::new(), interactions: Vec::new(), center: false, plots: false, robust: Default::default(), bayes: Default::default(), prior_scale: Default::default() };
+    let reg = regression::Spec { dependent: spec.dependent.clone(), covariates: spec.covariates.clone(), factors: spec.factors.clone(), level: 0.95, blocks: Vec::new(), interactions: Vec::new(), center: false, plots: false, robust: Default::default(), bayes: Default::default(), prior_scale: Default::default(), leave_out: Vec::new() };
     let mut event = None;
     let mut other = None;
     let mut pr = if binary {
@@ -391,7 +391,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         Penalty::Elastic => format!("elastic net (α = {})", apa::num(alpha, 2)),
     };
     let note = format!(
-        "Penalized {} regression ({pname}) as R's glmnet and cv.glmnet: standardized predictors, glmnet's λ sequence, coordinate descent to full precision; {}-fold cross-validation{} of the {}; λ chosen by {}. Coefficients on the original scale. Computed by PrismStatistics.",
+        "Penalized {} regression ({pname}) as R's glmnet and cv.glmnet: standardized predictors, glmnet's λ sequence, coordinate descent to full precision (the path can end a λ sooner than glmnet's, whose looser default convergence moves its stopping rule; with a tight threshold glmnet ends where this does); {}-fold cross-validation{} of the {}; λ chosen by {}. Coefficients on the original scale. Computed by PrismStatistics.",
         if binary { "logistic" } else { "linear" },
         spec.folds,
         if spec.repeats > 1 { format!(" repeated {} times", spec.repeats) } else { String::new() },

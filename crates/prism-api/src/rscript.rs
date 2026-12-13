@@ -383,6 +383,25 @@ fn analysis(cmd: &str, a: &Value) -> Option<Vec<String>> {
                 o.push(format!("# PrismStatistics adjusted these p values for the number of pairs: p.adjust(c(p1, p2, ...), \"{m}\")."));
             }
         }
+        "robust_regression" => {
+            let y = a["dependent"].as_str()?;
+            let mut terms: Vec<String> = strs(&a["covariates"]).iter().map(|c| f(c)).collect();
+            for fac in a["factors"].as_array().into_iter().flatten() {
+                let name = fac["name"].as_str().or(fac.as_str())?;
+                terms.push(match fac["reference"].as_str() {
+                    Some(r) => format!("relevel(factor({}), ref = {})", f(name), q(r)),
+                    None => format!("factor({})", f(name)),
+                });
+            }
+            for blk in a["blocks"].as_array().into_iter().flatten() {
+                terms.extend(strs(&blk["covariates"]).iter().map(|c| f(c)));
+                terms.extend(blk["factors"].as_array().into_iter().flatten().map(|fac| format!("factor({})", f(fac["name"].as_str().unwrap_or("")))));
+            }
+            o.push(format!("m <- MASS::rlm({} ~ {}, data = x, maxit = 200, acc = 1e-10); s <- summary(m)  # Huber M-estimation", f(y), terms.join(" + ")));
+            // rlm gives t values only; the p values and intervals use n − p degrees of freedom, as PrismStatistics.
+            o.push("est <- coef(s); dfr <- nrow(model.frame(m)) - length(coef(m))".to_string());
+            o.push(format!("print(cbind(est, p = 2 * pt(-abs(est[, \"t value\"]), dfr), lower = est[, 1] - qt({q}, dfr) * est[, 2], upper = est[, 1] + qt({q}, dfr) * est[, 2]))", q = 1.0 - (1.0 - a["level"].as_f64().unwrap_or(0.95)) / 2.0));
+        }
         "regression" | "logistic" => {
             let y = a["dependent"].as_str()?;
             let mut terms: Vec<String> = strs(&a["covariates"]).iter().map(|c| f(c)).collect();
@@ -394,6 +413,11 @@ fn analysis(cmd: &str, a: &Value) -> Option<Vec<String>> {
                 });
             }
             if cmd == "regression" {
+                // A sensitivity analysis without the influential cases (PS-199): a copy of the data without them.
+                let left: Vec<String> = a["leave_out"].as_array().into_iter().flatten().filter_map(|v| v.as_u64()).map(|v| v.to_string()).collect();
+                if !left.is_empty() {
+                    o.push(format!("x_all <- x; x <- x[-c({}), ]  # the influential cases left out", left.join(", ")));
+                }
                 // Later blocks and interactions (hierarchical): each model adds its block; anova() tests the R² change.
                 let mut models = vec![terms.clone()];
                 for blk in a["blocks"].as_array().into_iter().flatten() {
@@ -428,6 +452,9 @@ fn analysis(cmd: &str, a: &Value) -> Option<Vec<String>> {
                 if let Some(kind) = a["robust"].as_str() {
                     o.push(format!("print(lmtest::coeftest(m, vcov. = sandwich::vcovHC(m, type = \"{}\")))  # install.packages(c(\"sandwich\", \"lmtest\")) once", kind.to_uppercase()));
                 }
+                if !left.is_empty() {
+                    o.push("x <- x_all".into());
+                }
             } else {
                 let event = match a["event"].as_str() {
                     Some(e) => q(e),
@@ -448,13 +475,18 @@ fn analysis(cmd: &str, a: &Value) -> Option<Vec<String>> {
             let g = a["grouping_variable"].as_str()?;
             let groups = a["groups"].as_array()?;
             for v in strs(&a["test_variables"]) {
-                o.push(format!("print(wilcox.test({c}[{gc} %in% {}], {c}[{gc} %in% {}]{}))", r_num(num(&groups[0], 1.0)), r_num(num(&groups[1], 2.0)), alt_arg(a), c = col(&v), gc = col(g)));
+                o.push(format!("print(wilcox.test({c}[{gc} %in% {}], {c}[{gc} %in% {}]{}{}))", r_num(num(&groups[0], 1.0)), r_num(num(&groups[1], 2.0)), alt_arg(a), rank_args(a), c = col(&v), gc = col(g)));
             }
         }
         "wilcoxon" => {
             for p in a["pairs"].as_array()? {
                 let p = strs(p);
-                o.push(format!("print(wilcox.test({}, {}, paired = TRUE{}))", col(&p[0]), col(&p[1]), alt_arg(a)));
+                if a["pratt"].as_bool() == Some(true) {
+                    // R ranks the zero differences only in its exact test; coin offers Pratt's method throughout.
+                    o.push(format!("library(coin); d <- {} - {}; print(wilcoxsign_test(d ~ rep(0, length(d)), zero.method = \"Pratt\"))", col(&p[0]), col(&p[1])));
+                } else {
+                    o.push(format!("print(wilcox.test({}, {}, paired = TRUE{}{}))", col(&p[0]), col(&p[1]), alt_arg(a), rank_args(a)));
+                }
             }
         }
         "kruskal" => {
@@ -535,8 +567,21 @@ fn analysis(cmd: &str, a: &Value) -> Option<Vec<String>> {
             }
             let fun = if a["growth"].as_bool() == Some(true) { "growth" } else { "sem" };
             if a["estimator"].as_str() == Some("bayes") {
+                // Priors changed from the defaults (PS-173), in blavaan's dpriors (Stan's normal takes the SD; gamma on
+                // the SD).
+                let mut dp = Vec::new();
+                if let Some(v) = a["prior_paths"].as_f64() {
+                    dp.push(format!("lambda = \"normal(0,{v})\", beta = \"normal(0,{v})\", alpha = \"normal(0,{v})\""));
+                }
+                if let Some(v) = a["prior_intercepts"].as_f64() {
+                    dp.push(format!("nu = \"normal(0,{v})\""));
+                }
+                if let Some(v) = a["prior_sd_rate"].as_f64() {
+                    dp.push(format!("theta = \"gamma(1,{v})[sd]\", psi = \"gamma(1,{v})[sd]\""));
+                }
+                let dp = if dp.is_empty() { String::new() } else { format!(", dp = blavaan::dpriors({})", dp.join(", ")) };
                 o.push(format!(
-                    "fit <- blavaan::bsem(m, data = x, n.chains = {}, burnin = {}, sample = {}, seed = {})  # install.packages(\"blavaan\") once; MCMC draws differ from PrismStatistics', within Monte Carlo error",
+                    "fit <- blavaan::bsem(m, data = x, n.chains = {}, burnin = {}, sample = {}, seed = {}{dp})  # install.packages(\"blavaan\") once; MCMC draws differ from PrismStatistics', within Monte Carlo error",
                     a["chains"].as_u64().unwrap_or(3),
                     a["burnin"].as_u64().unwrap_or(500),
                     a["samples"].as_u64().unwrap_or(1000),
@@ -692,9 +737,9 @@ fn analysis(cmd: &str, a: &Value) -> Option<Vec<String>> {
         }
         "irt" => {
             let items = strs(&a["items"]);
-            let kind = if a["model"].as_str() == Some("rasch") { "Rasch" } else { "graded" };
+            let kind = match a["model"].as_str() { Some("rasch") => "Rasch", Some("3pl") => "3PL", _ => "graded" };
             o.push("library(mirt)  # install.packages(\"mirt\") once".to_string());
-            o.push(format!("m <- mirt(x[, {}], 1, itemtype = \"{kind}\", SE = TRUE); print(coef(m, IRTpars = TRUE, printSE = TRUE)); print(c(logLik = logLik(m), AIC = extract.mirt(m, \"AIC\"), BIC = extract.mirt(m, \"BIC\")))", vec_r(&items)));
+            o.push(format!("m <- mirt(x[, {}], 1, itemtype = \"{kind}\", SE = TRUE, TOL = 1e-8); print(coef(m, IRTpars = TRUE, printSE = TRUE)); th <- fscores(m, method = \"EAP\", full.scores.SE = TRUE); print(empirical_rxx(th)); print(c(logLik = logLik(m), AIC = extract.mirt(m, \"AIC\"), BIC = extract.mirt(m, \"BIC\")))", vec_r(&items)));
         }
         "pls" => {
             // The model in seminr's own functions: one composite() per block, paths() per outcome.
@@ -777,7 +822,7 @@ fn analysis(cmd: &str, a: &Value) -> Option<Vec<String>> {
             if cmd == "survey_estimates" {
                 let fun = if a["statistic"].as_str() == Some("total") { "svytotal" } else { "svymean" };
                 let vars = strs(&a["variables"]).iter().map(|v| f(v)).collect::<Vec<_>>().join(" + ");
-                o.push(format!("e <- survey::{fun}(~{vars}, des, na.rm = TRUE); print(e); print(confint(e, level = {lv}))"));
+                o.push(format!("e <- survey::{fun}(~{vars}, des, na.rm = TRUE, deff = TRUE); print(e); print(confint(e, level = {lv}))"));
             } else {
                 let mut rhs: Vec<String> = strs(&a["covariates"]).iter().map(|c| f(c)).collect();
                 for fa in a["factors"].as_array().into_iter().flatten() {
@@ -785,7 +830,9 @@ fn analysis(cmd: &str, a: &Value) -> Option<Vec<String>> {
                         rhs.push(format!("factor({})", f(n)));
                     }
                 }
-                o.push(format!("print(summary(survey::svyglm({} ~ {}, des)))", f(a["dependent"].as_str()?), rhs.join(" + ")));
+                let fam = if a["family"].as_str() == Some("logistic") { ", family = quasibinomial()" } else { "" };
+                o.push(format!("m <- survey::svyglm({} ~ {}, des{fam}); print(summary(m))", f(a["dependent"].as_str()?), rhs.join(" + ")));
+                o.push(format!("print(survey::regTermTest(m, ~ {}, method = \"Wald\"))  # all predictors together", rhs.join(" + ")));
             }
         }
         "ts_acf" => {
@@ -800,6 +847,10 @@ fn analysis(cmd: &str, a: &Value) -> Option<Vec<String>> {
             } else {
                 let al = a["alpha"].as_f64().map(|v| format!(", alpha = {v}")).unwrap_or_default();
                 o.push(format!("hw <- HoltWinters(na.omit({v}), beta = FALSE, gamma = FALSE{al}); print(hw); plot(hw)"));
+                if let Some(h) = a["forecast"].as_u64().filter(|h| *h > 0) {
+                    let lvl = a["level"].as_f64().unwrap_or(0.95);
+                    o.push(format!("print(predict(hw, n.ahead = {h}, prediction.interval = TRUE, level = {lvl}))"));
+                }
             }
         }
         "arima" => {
@@ -1267,7 +1318,12 @@ fn analysis(cmd: &str, a: &Value) -> Option<Vec<String>> {
                 }
                 _ => {
                     let off = a["exposure"].as_str().map(|e| format!(" + offset(log({}))", f(e))).unwrap_or_default();
-                    if a["family"].as_str() == Some("negative_binomial") {
+                    let dist = if a["family"].as_str() == Some("negative_binomial") { "negbin" } else { "poisson" };
+                    if let Some(z @ ("inflated" | "hurdle")) = a["zeros"].as_str() {
+                        // The zero-inflated and hurdle models (PS-99), with the same predictors in both parts.
+                        let fun = if z == "hurdle" { "hurdle" } else { "zeroinfl" };
+                        o.push(format!("m <- pscl::{fun}({y} ~ {rhs}{off}, data = x, dist = \"{dist}\"); print(summary(m)); print(exp(cbind(Ratio = coef(m), confint.default(m))))  # install.packages(\"pscl\") once"));
+                    } else if a["family"].as_str() == Some("negative_binomial") {
                         o.push(format!("m <- MASS::glm.nb({y} ~ {rhs}{off}, data = x); print(summary(m)); print(exp(cbind(IRR = coef(m), confint.default(m))))"));
                     } else {
                         o.push(format!("m <- glm({y} ~ {rhs}{off}, family = poisson, data = x); print(summary(m)); print(exp(cbind(IRR = coef(m), confint.default(m))))"));
@@ -1312,9 +1368,33 @@ fn analysis(cmd: &str, a: &Value) -> Option<Vec<String>> {
         "manova" => {
             let ys = strs(&a["dependent"]).iter().map(|v| f(v)).collect::<Vec<_>>().join(", ");
             let fac = f(a["factor"].as_str()?);
-            o.push(format!("m <- manova(cbind({ys}) ~ factor({fac}), data = x)"));
-            o.push("for (tt in c(\"Pillai\", \"Wilks\", \"Hotelling-Lawley\", \"Roy\")) print(summary(m, test = tt))".into());
-            o.push("print(summary.aov(m))  # each outcome's ANOVA; Box's M: heplots::boxM()".into());
+            let more: Vec<String> = strs(&a["factors"]).iter().map(|v| format!("factor({})", f(v))).collect();
+            if more.is_empty() {
+                o.push(format!("m <- manova(cbind({ys}) ~ factor({fac}), data = x)"));
+                o.push("for (tt in c(\"Pillai\", \"Wilks\", \"Hotelling-Lawley\", \"Roy\")) print(summary(m, test = tt))".into());
+                o.push("print(summary.aov(m))  # each outcome's ANOVA; Box's M: heplots::boxM()".into());
+                if let Some(ph) = a["post_hoc"].as_str().filter(|p| *p != "none") {
+                    o.push(format!("for (y in c({})) print({})", strs(&a["dependent"]).iter().map(|v| format!("\"{v}\"")).collect::<Vec<_>>().join(", "), match ph {
+                        "tukey" => format!("TukeyHSD(aov(x[[y]] ~ factor(x${fac})))"),
+                        "bonferroni" | "holm" => format!("pairwise.t.test(x[[y]], x${fac}, p.adjust.method = \"{ph}\")"),
+                        _ => format!("TukeyHSD(aov(x[[y]] ~ factor(x${fac})))  # {ph} is in rstatix or PMCMRplus"),
+                    }));
+                }
+            } else {
+                // A factorial MANOVA with type III tests (PS-86).
+                o.push(format!("fit <- lm(cbind({ys}) ~ {}, data = x, contrasts = list({}))", std::iter::once(format!("factor({fac})")).chain(more.iter().cloned()).collect::<Vec<_>>().join(" * "), std::iter::once(format!("factor({fac})")).chain(more.iter().cloned()).map(|t| format!("`{t}` = contr.sum")).collect::<Vec<_>>().join(", ")));
+                o.push("print(car::Manova(fit, type = 3))  # install.packages(\"car\") once".into());
+            }
+        }
+        "discriminant" => {
+            let xs = strs(&a["variables"]).iter().map(|v| f(v)).collect::<Vec<_>>().join(" + ");
+            let g = f(a["group"].as_str()?);
+            let cols = strs(&a["variables"]).iter().chain(std::iter::once(&a["group"].as_str()?.to_string())).map(|v| format!("\"{v}\"")).collect::<Vec<_>>().join(", ");
+            o.push(format!("d <- na.omit(x[, c({cols})]); d${g} <- factor(d${g})"));
+            let prior = if a["priors"].as_str() == Some("equal") { format!(", prior = rep(1 / nlevels(d${g}), nlevels(d${g}))") } else { String::new() };
+            o.push(format!("m <- MASS::lda({g} ~ {xs}, data = d{prior}); print(m)"));
+            o.push(format!("print(table(actual = d${g}, predicted = predict(m)$class))"));
+            o.push(format!("cv <- MASS::lda({g} ~ {xs}, data = d{prior}, CV = TRUE); print(table(actual = d${g}, predicted = cv$class))"));
         }
         "rm_anova" => {
             let ms = strs(&a["measures"]);
@@ -1430,7 +1510,13 @@ fn analysis(cmd: &str, a: &Value) -> Option<Vec<String>> {
         "median_test" => {
             let fac = a["factor"].as_str()?;
             for y in strs(&a["dependent"]) {
-                o.push(format!("mm <- x[!is.na({c}) & !is.na({g}), ]; md <- median(mm[[{}]]); print(chisq.test(table(mm[[{}]] > md, mm[[{}]]), correct = FALSE))  # median test", q(&y), q(&y), q(fac), c = col(&y), g = col(fac)));
+                let (keep, side) = match a["ties"].as_str() {
+                    Some("above") => ("", ">="),
+                    Some("drop") => ("; mm <- mm[mm[[YY]] != md, ]", ">"),
+                    _ => ("", ">"),
+                };
+                let keep = keep.replace("YY", &q(&y));
+                o.push(format!("mm <- x[!is.na({c}) & !is.na({g}), ]; md <- median(mm[[{}]]){keep}; print(chisq.test(table(mm[[{}]] {side} md, mm[[{}]]), correct = FALSE))  # median test", q(&y), q(&y), q(fac), c = col(&y), g = col(fac)));
             }
         }
         "ks2" => {
@@ -2220,6 +2306,20 @@ fn tost_lines(args: &str, base: f64, lo: f64, hi: f64) -> Vec<String> {
         format!("print(t.test({args}, mu = {}, alternative = \"greater\"))  # above the lower bound", r_num(base + lo)),
         format!("print(t.test({args}, mu = {}, alternative = \"less\"))  # below the upper bound", r_num(base + hi)),
     ]
+}
+
+/// The p-value settings of a rank test as wilcox.test arguments (PS-140).
+fn rank_args(a: &Value) -> String {
+    let mut s = String::new();
+    match a["p_method"].as_str() {
+        Some("exact") => s += ", exact = TRUE",
+        Some("normal") => s += ", exact = FALSE",
+        _ => {}
+    }
+    if a["continuity"].as_bool() == Some(false) {
+        s += ", correct = FALSE";
+    }
+    s
 }
 
 fn alt_arg(a: &Value) -> String {

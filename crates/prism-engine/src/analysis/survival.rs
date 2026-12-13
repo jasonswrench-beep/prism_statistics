@@ -146,6 +146,9 @@ pub struct KmSpec {
     /// event time.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub times: Vec<f64>,
+    /// Shade each curve's pointwise confidence interval on the plot (PS-167).
+    #[serde(default)]
+    pub bands: bool,
 }
 
 fn yes() -> bool {
@@ -187,6 +190,8 @@ pub fn km(ds: &Dataset, spec: &KmSpec) -> Result<ResultBundle> {
     let mut summary = Vec::new();
     let mut steps_rows = Vec::new();
     let mut curves = Vec::new();
+    // Each curve's confidence band as an outline: the upper limit forward, the lower limit back.
+    let mut bands: Vec<Vec<(f64, f64)>> = Vec::new();
     // Each censored time, at the curve's height there, for the plot's ticks.
     let mut censored: Vec<(f64, f64)> = Vec::new();
     // Each group's name, cases and censored cases, and its survival steps, for the checks.
@@ -257,6 +262,21 @@ pub fn km(ds: &Dataset, spec: &KmSpec) -> Result<ResultBundle> {
         for (t, _) in data.iter().filter(|x| !x.1) {
             let sv = c.steps.iter().rev().find(|s| s.0 <= *t).map_or(1.0, |s| s.4);
             censored.push((*t, sv));
+        }
+        if let (Some(first), Some(maxt)) = (c.steps.first(), data.iter().map(|x| x.0).fold(None, |m: Option<f64>, t| Some(m.map_or(t, |v: f64| v.max(t))))) {
+            let end = maxt.max(c.steps.last().map_or(first.0, |s| s.0));
+            let mut up = Vec::new();
+            let mut lo = Vec::new();
+            for (k, s) in c.steps.iter().enumerate() {
+                let next = c.steps.get(k + 1).map_or(end, |n| n.0);
+                up.push((s.0, upper[k]));
+                up.push((next, upper[k]));
+                lo.push((s.0, lower[k]));
+                lo.push((next, lower[k]));
+            }
+            lo.reverse();
+            up.extend(lo);
+            bands.push(up);
         }
         shares.push((name.clone(), c.n, c.n - c.events));
         stepfns.push(c.steps.iter().map(|s| (s.0, s.4)).collect());
@@ -350,6 +370,11 @@ pub fn km(ds: &Dataset, spec: &KmSpec) -> Result<ResultBundle> {
         let svg = chart::curves_in(&[(0.0, 0.0), (curves.iter().flat_map(|c| c.1.iter().map(|p| p.0)).fold(0.0, f64::max), 1.0)], &curves, &t_label, "Survival probability", &alt);
         censored.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
         censored.dedup();
+        let svg = if spec.bands { chart::add_bands(&svg, &bands) } else { svg };
+        let mut alt = alt;
+        if spec.bands {
+            alt.push_str(&format!(" Shading shows each curve's pointwise {lv} confidence interval (log scale)."));
+        }
         b.charts.push(Chart { id: "km".into(), title: "Survival curves".into(), alt: if censored.is_empty() { alt.clone() } else { format!("{} Tick marks show censored times.", alt) }, svg: chart::add_ticks(&svg, &censored) });
     }
     Ok(b)
@@ -486,7 +511,7 @@ pub fn cox(ds: &Dataset, spec: &CoxSpec) -> Result<ResultBundle> {
         return Err(Error::Invalid("Choose at least one predictor.".into()));
     }
     // The design, with time as the outcome so its missing values are handled, then the status.
-    let reg = regression::Spec { dependent: spec.time.clone(), covariates: spec.covariates.clone(), factors: spec.factors.clone(), level: spec.level, blocks: Vec::new(), interactions: Vec::new(), center: false, plots: false, robust: None, bayes: false, prior_scale: None };
+    let reg = regression::Spec { dependent: spec.time.clone(), covariates: spec.covariates.clone(), factors: spec.factors.clone(), level: spec.level, blocks: Vec::new(), interactions: Vec::new(), center: false, plots: false, robust: None, bayes: false, prior_scale: None, leave_out: Vec::new() };
     let pr = regression::prepare(ds, &reg)?;
     let mut tally = pr.tally;
     let rows = time_status(ds, &spec.time, &spec.status, &spec.events, &mut tally, &pr.used)?;

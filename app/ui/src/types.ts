@@ -111,6 +111,8 @@ export interface GroupCode {
 export type ResultCell =
   | { kind: 'text'; text: string }
   | { kind: 'number'; value: number; decimals: number }
+  /** A proportion, written without a leading zero (APA). */
+  | { kind: 'bare'; value: number; decimals: number }
   | { kind: 'count'; value: number }
   | { kind: 'p'; value: number }
   | { kind: 'empty' };

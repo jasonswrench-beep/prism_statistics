@@ -81,7 +81,8 @@ fn item_response_models() {
     let b = irt_fit(&sci, &["Comfort", "Work", "Future", "Benefit"], "graded");
     assert!(compare(&b, "grm", 1e-6, 1e-5) > 40);
     assert!(paragraph(&b).unwrap().starts_with("A graded response model was fitted to 4 items"), "{}", paragraph(&b).unwrap());
-    assert_eq!(b.charts.len(), 2);
+    // Item characteristic curves, test information and item information (PS-112).
+    assert_eq!(b.charts.len(), 3);
     // The difficulties' range is the largest threshold, not the BIC (whose field name also starts with b).
     for fit in [&rb, &b] {
         let text = paragraph(fit).unwrap();

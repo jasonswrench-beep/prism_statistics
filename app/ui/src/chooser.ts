@@ -462,7 +462,16 @@ export const ENDINGS: Ending[] = [
     why: 'It tests whether groups differ on several outcomes taken together, before looking at each outcome on its own.',
     slots: [{ key: 'outcomes', label: 'Outcomes (two or more)', many: true, numeric: true, prefer: 'scale' }, S.group],
     args: (v) => ({ dependent: v.get('outcomes'), factor: one(v, 'group') }),
-    also: ['anova_oneway'],
+    also: ['anova_oneway', 'discriminant'],
+  },
+  {
+    id: 'discriminant',
+    dialog: 'discriminant',
+    title: 'Discriminant Analysis',
+    why: 'It finds the weighted sums of several scores that best separate the groups, and how well they sort the cases into them.',
+    slots: [S.group, { key: 'variables', label: 'Scores that separate the groups', many: true, numeric: true, prefer: 'scale' }],
+    args: (v) => ({ group: one(v, 'group'), variables: v.get('variables') }),
+    also: ['manova', 'logistic'],
   },
   {
     id: 'kaplan_meier',

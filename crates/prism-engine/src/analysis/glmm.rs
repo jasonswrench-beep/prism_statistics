@@ -194,7 +194,7 @@ fn gradient(f: &dyn Fn(&[f64]) -> f64, x: &[f64]) -> Vec<f64> {
         .collect()
 }
 
-fn hessian(f: &dyn Fn(&[f64]) -> f64, x: &[f64]) -> Mat {
+pub(crate) fn hessian(f: &dyn Fn(&[f64]) -> f64, x: &[f64]) -> Mat {
     let k = x.len();
     let f0 = f(x);
     let h: Vec<f64> = x.iter().map(|v| 1e-4 * (1.0 + v.abs())).collect();
@@ -221,7 +221,7 @@ fn hessian(f: &dyn Fn(&[f64]) -> f64, x: &[f64]) -> Mat {
 }
 
 /// Newton's method with step-halving on numerical derivatives. Returns the minimum, or None.
-fn minimize(f: &dyn Fn(&[f64]) -> f64, mut x: Vec<f64>, floor: f64) -> Option<(Vec<f64>, f64)> {
+pub(crate) fn minimize(f: &dyn Fn(&[f64]) -> f64, mut x: Vec<f64>, floor: f64) -> Option<(Vec<f64>, f64)> {
     let k = x.len();
     let mut fx = f(&x);
     for _ in 0..200 {
@@ -267,8 +267,29 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     if !(1..=25).contains(&spec.quadrature) {
         return Err(Error::Invalid("Use 1 (the Laplace approximation) to 25 quadrature points.".into()));
     }
-    let reg = regression::Spec { dependent: spec.dependent.clone(), covariates: spec.covariates.clone(), factors: spec.factors.clone(), level: spec.level, blocks: Vec::new(), interactions: Vec::new(), center: false, plots: false, robust: None, bayes: Default::default(), prior_scale: Default::default() };
-    let pr = regression::prepare(ds, &reg)?;
+    let reg = regression::Spec { dependent: spec.dependent.clone(), covariates: spec.covariates.clone(), factors: spec.factors.clone(), level: spec.level, blocks: Vec::new(), interactions: Vec::new(), center: false, plots: false, robust: None, bayes: Default::default(), prior_scale: Default::default(), leave_out: Vec::new() };
+    // With no predictors, the null model: the intercept and the random intercept alone (PS-155).
+    let pr = if spec.covariates.is_empty() && spec.factors.is_empty() {
+        let ys = numeric(ds, &spec.dependent)?;
+        let mut tally = Tally::default();
+        let used: Vec<usize> = (0..ys.len()).filter(|&r| !tally.check(&ys[r], &spec.dependent)).collect();
+        regression::Prepared {
+            y: used.iter().map(|&r| ys[r].value().expect("checked")).collect(),
+            used,
+            total: ys.len(),
+            tally,
+            y_label: ds.variable(&spec.dependent)?.display_name().to_string(),
+            columns: Vec::new(),
+            names: Vec::new(),
+            owner: Vec::new(),
+            references: Vec::new(),
+            pred_labels: Vec::new(),
+            block_ends: Vec::new(),
+            centered: Vec::new(),
+        }
+    } else {
+        regression::prepare(ds, &reg)?
+    };
     let (gslots, _) = clusters(ds, &spec.group)?;
     let off_cells = spec.offset.as_ref().map(|o| numeric(ds, o)).transpose()?;
     let mut tally = pr.tally;
@@ -443,6 +464,49 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         footnotes: vec!["The test of the random intercept halves the chi-square p value, since a variance can't be below zero (a mixture of χ²(0) and χ²(1)).".into()],
     });
     let sizes: Vec<usize> = clusters.iter().map(|c| c.y.len()).collect();
+    // Likelihood-ratio tests (PS-155): each predictor left out in turn, then all of them, refitted on the same cases
+    // with the same random intercept, as R's drop1(fit, test = "Chisq") and anova(null, fit).
+    if !pr.pred_labels.is_empty() {
+        let refit = |keep: &[usize]| -> Option<f64> {
+            let sub: Vec<Cluster> = clusters
+                .iter()
+                .map(|c| Cluster { y: c.y.clone(), x: c.x.iter().map(|row| std::iter::once(row[0]).chain(keep.iter().map(|&j| row[j + 1])).collect()).collect(), offset: c.offset.clone(), constant: c.constant })
+                .collect();
+            let sub_cols: Vec<Vec<f64>> = keep.iter().map(|&j| cols[j].clone()).collect();
+            let st = glm_fit::fit(&y, &sub_cols, &offset, gf, link)?;
+            let mut x0 = st.beta.clone();
+            x0.push(par[p].max(floor + 0.5));
+            let o = |q: &[f64]| deviance(fam, &sub, q, &gh);
+            minimize(&o, x0, floor).map(|(_, d)| d)
+        };
+        let mut drops: Vec<(String, String, Vec<usize>)> = pr.pred_labels.iter().enumerate().map(|(k, l)| (format!("Without {l}"), format!("lrt.{}", k + 1), (0..cols.len()).filter(|&c| pr.owner[c] != k).collect())).collect();
+        if pr.pred_labels.len() > 1 {
+            drops.push(("Intercept only (null model)".into(), "lrt.all".into(), Vec::new()));
+        }
+        let full_par = p + 1;
+        let mut lr_rows = vec![vec![text("Full model"), count(full_par), num(-dev / 2.0, 3), num(dev + 2.0 * full_par as f64, 3), Cell::Empty, Cell::Empty, Cell::Empty]];
+        for (label, key, keep) in drops {
+            let npar = keep.len() + 2;
+            let Some(d0) = refit(&keep) else {
+                lr_rows.push(vec![text(label), count(npar), Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty]);
+                continue;
+            };
+            let df = cols.len() - keep.len();
+            let chi2 = (d0 - dev).max(0.0);
+            let pv = chisq_sf(chi2, df as f64);
+            for (f, v) in [("chi2", chi2), ("df", df as f64), ("p", pv), ("aic", d0 + 2.0 * npar as f64)] {
+                set(&mut b, format!("{key}.{f}"), v);
+            }
+            lr_rows.push(vec![text(label), count(npar), num(-d0 / 2.0, 3), num(d0 + 2.0 * npar as f64, 3), num(chi2, 3), count(df), common::p(pv)]);
+        }
+        b.tables.push(Table {
+            id: "lrt".into(),
+            title: "Likelihood-ratio tests".into(),
+            columns: vec!["Model".into(), "Parameters".into(), "Log-likelihood".into(), "AIC".into(), "χ²".into(), "df".into(), "p".into()],
+            rows: lr_rows,
+            footnotes: vec![format!("Each smaller model is refitted on the same cases with the same random intercept for {g_label}; χ² is twice the drop in log-likelihood from the full model.")],
+        });
+    }
     b.diagnostics.push(super::mixed::groups_check(k, sizes.iter().copied().min().unwrap_or(0), sizes.iter().copied().max().unwrap_or(0), &g_label));
     // Poisson: the Pearson residuals around the conditional fitted values (each group's predicted intercept, its
     // conditional mode), against n − p − 1 degrees of freedom, as Bolker's overdisp_fun for glmer (PS-155, PS-198).

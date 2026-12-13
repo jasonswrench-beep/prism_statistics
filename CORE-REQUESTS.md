@@ -235,3 +235,27 @@ function. PrismStatistics now says, beside that message, that `log(x)` is the na
 Asked: `ln(x)` as a second name for `log(x)` with one argument, with an R check case (`log(x)`).
 **Done when:** a release of prismqda-stats reads `ln`. PrismStatistics then adds it to its function list
 (`app/ui/src/formulas.ts`) and to the R export's function list (`crates/prism-api/src/rexpr.rs`, written as `log`).
+
+## R12. mean() and groupmean() over all the cases (S)
+
+Compute Variable reads one case at a time, so a variable's mean, or its mean within each group, had to be typed in by
+hand before centering (lessons 76 and 77; fix-list PS-155).
+
+Asked: `mean(x)`, the mean of x over every case with a value, and `groupmean(x, g)`, the mean of x among the cases with
+the same value of g (missing for a case with no g), worked out in `evaluate_columns` and refused in a one-case `eval`,
+with R check cases (`mean(x, na.rm = TRUE)`, `ave(x, g, FUN = mean)`).
+**Done when:** a release of prismqda-stats reads them. Made in prismqda-stats 1.1.0 with R11 (tag not yet pushed);
+PrismStatistics then lists them in `app/ui/src/formulas.ts` and writes them for the R export with helpers in
+`crates/prism-api/src/rexpr.rs`.
+
+## R13. A document count in the PrismQDA case table (spec change, S)
+
+Joint Display leaves out the cases whose code variables are empty, and profile 7.3 empties them for any case that
+holds no document. A case that was never interviewed and one whose interview isn't transcribed yet look the same, so
+the exclusion reason has to name both (lesson 92; fix-list PS-180).
+
+Asked: in profile 7.3, a `documents` variable after the attributes (numeric, `scale`, label `Documents`): the number of
+documents the case holds, 0 when none, with a reader case. PrismQDA may also say, if it knows, how many of them are
+empty.
+**Done when:** it is in PSTAT-1 and PrismQDA writes it. PrismStatistics then gives separate exclusion reasons for a
+case with no document and one whose documents hold no coded excerpt.

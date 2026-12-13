@@ -20,8 +20,9 @@ Choose **Analyze › Structural Equation Modeling › PLS-SEM**. The model build
 
 ## What you get
 - Path coefficients, R² and adjusted R², f² effect sizes, and total effects.
-- Loadings and outer weights for each indicator, and VIF for each construct's predictors.
-- Reliability and validity: Cronbach's alpha, rho_A, rho_C (composite reliability), AVE and HTMT.
+- Loadings and outer weights for each indicator, with each indicator's VIF within its block (for a formative block, above 5, or more strictly 3, means its indicators overlap too much for stable weights), and VIF for each construct's predictors.
+- Indirect effects (the total effect less the direct path) for every pair of constructs linked through mediators.
+- Reliability and validity: Cronbach's alpha, rho_A, rho_C (composite reliability), AVE and HTMT. With the bootstrap, the indirect effects and HTMT get percentile intervals too; an HTMT upper limit below 1 (or .85 to .90, more strictly) supports discriminant validity.
 - SRMR of the saturated model and Q²predict; a Q²predict above zero means the model predicts better than the mean.
 - With bootstrapping, standard errors and percentile intervals; with two groups, a permutation test of each path difference.
 

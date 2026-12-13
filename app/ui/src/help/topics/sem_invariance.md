@@ -22,7 +22,9 @@ A table with one row per step: its chi-square, degrees of freedom, CFI and RMSEA
 
 A nonsignificant difference test, or a drop in CFI smaller than about .01, is usually read as support for that level of invariance. Metric invariance lets you compare relations between factors across groups; scalar invariance is needed before comparing factor means.
 
+With maximum likelihood, each step after the configural one also gets **score tests** of its equality constraints (as lavaan's lavTestScore): for each equal parameter, the expected drop in chi-square if one group's copy were freed. The largest show which loadings or intercepts to free for partial invariance. Once intercepts are equal (the scalar step), a **Latent means** table gives each factor's mean in each group relative to the first group (fixed at 0), with its standard error and test.
+
 **Checks**: the fit of the first (configural) model, which every later step is compared with (CFI of .95 or more and RMSEA of .08 or less), and the first step where CFI drops by more than .010 (Chen, 2007), where invariance stops holding.
 
 ## Checked against
-lavaan (group.equal constraints and lavTestLRT).
+lavaan (group.equal constraints, lavTestLRT and lavTestScore).

@@ -28,7 +28,7 @@ The program file is `prismstatistics-app.exe`, in the folder PrismStatistics was
 
 ## An analysis plan
 
-Before looking at results, paste the analyses you plan into the Script screen and choose **Record as the plan**. The plan is kept in the project's record with when it was recorded and how many results there were then. From then on each result is labeled, on the Output screen, on the Record screen and in exports: **planned** (it is a line of the plan, with the same settings), **amended** (the same analysis with other settings, or a line of an amended plan), or **exploratory** (not in the plan); one run before the plan is marked as such. Recording a second plan amends the first: it asks why, keeps both, and labels what it adds as amended. Plans are never run as script lines and never change the data.
+Before looking at results, paste the analyses you plan into the Script screen and choose **Record as the plan**. The plan is kept in the project's record with when it was recorded and how many results there were then. From then on each result is labeled, on the Output screen, on the Record screen and in exports: **planned** (it is a line of the plan, with the same settings), **amended** (the same analysis with other settings, or a line of an amended plan), **named in the Prediction** (not a line of the plan, but the Prediction written in the record before it names the analysis, such as a Kruskal–Wallis check promised in words), or **exploratory** (not in the plan); one run before the plan is marked as such. Recording a second plan amends the first: it asks why, keeps both, and labels what it adds as amended. Plans are never run as script lines and never change the data.
 
 ## Workflows: the same steps on new data
 

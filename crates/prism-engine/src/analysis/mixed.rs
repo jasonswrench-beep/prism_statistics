@@ -150,6 +150,19 @@ fn profiled(groups: &[Group], theta: &[f64], p: usize, q: usize, nobs: usize, re
     }
 }
 
+/// Richardson extrapolation of central differences taken at steps h, h/2, h/4, … (numDeriv's, v = 2): each round
+/// removes the next even power of h from the error.
+fn extrapolate(mut a: Vec<f64>) -> f64 {
+    let r = a.len();
+    for m in 1..r {
+        let f = 4f64.powi(m as i32);
+        for k in 0..(r - m) {
+            a[k] = (f * a[k + 1] - a[k]) / (f - 1.0);
+        }
+    }
+    a[0]
+}
+
 /// The unprofiled deviance at (θ, σ), for Satterthwaite's derivatives.
 fn deviance_full(groups: &[Group], theta: &[f64], sigma: f64, p: usize, q: usize, nobs: usize, reml: bool) -> Option<f64> {
     let pc = pieces(groups, theta, p, q)?;
@@ -185,7 +198,10 @@ fn nelder_mead(f: &dyn Fn(&[f64]) -> f64, x0: &[f64], step: f64) -> Vec<f64> {
         let size = simplex.iter().skip(1).map(|v| v.iter().zip(&simplex[0]).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max)).fold(0.0, f64::max);
         // The deviance grows with the number of cases, so its rounding noise does too: an absolute tolerance of 1e-14
         // can never be met on large data, and the search would run all its steps. The tolerance is relative.
-        if spread.abs() <= 1e-14 * (1.0 + vals[0].abs()) && size < 1e-10 {
+        // A simplex that has shrunk to rounding size can't move: its spread is the deviance's own noise, which may sit
+        // just above the tolerance, so it stops too (random-slope fits otherwise ran every step, minutes each).
+        let scale = simplex[0].iter().fold(1.0f64, |m, v| m.max(v.abs()));
+        if size < 1e-10 && (spread.abs() <= 1e-14 * (1.0 + vals[0].abs()) || size <= 1e-14 * scale) {
             break;
         }
         let centroid: Vec<f64> = (0..d).map(|j| simplex[..d].iter().map(|v| v[j]).sum::<f64>() / d as f64).collect();
@@ -225,7 +241,7 @@ fn nelder_mead(f: &dyn Fn(&[f64]) -> f64, x0: &[f64], step: f64) -> Vec<f64> {
 
 pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     check_level(spec.level)?;
-    let reg = regression::Spec { dependent: spec.dependent.clone(), covariates: spec.covariates.clone(), factors: spec.factors.clone(), level: spec.level, blocks: Vec::new(), interactions: Vec::new(), center: false, plots: false, robust: None, bayes: Default::default(), prior_scale: Default::default() };
+    let reg = regression::Spec { dependent: spec.dependent.clone(), covariates: spec.covariates.clone(), factors: spec.factors.clone(), level: spec.level, blocks: Vec::new(), interactions: Vec::new(), center: false, plots: false, robust: None, bayes: Default::default(), prior_scale: Default::default(), leave_out: Vec::new() };
     if ds.find(&spec.group) == ds.find(&spec.dependent) {
         return Err(Error::Invalid("The grouping variable can't be the outcome.".into()));
     }
@@ -237,9 +253,13 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     // The fixed-effects design, then the cases that also have the grouping variable.
     let reg_spec = if spec.covariates.is_empty() && spec.factors.is_empty() { None } else { Some(&reg) };
     let (gslots, glevels) = clusters(ds, &spec.group)?;
+    let mut owner: Vec<usize> = Vec::new();
+    let mut preds: Vec<String> = Vec::new();
     let (y_all, cols_all, names, used, mut tally, total, y_label) = match reg_spec {
         Some(rs) => {
             let pr = regression::prepare(ds, rs)?;
+            owner = pr.owner;
+            preds = pr.pred_labels;
             (pr.y, pr.columns, pr.names, pr.used, pr.tally, pr.total, pr.y_label)
         }
         None => {
@@ -368,35 +388,45 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         let s = ph[np - 1] * ph[np - 1];
         invert(&pc.xtwx).map(|m| m.into_iter().map(|r| r.into_iter().map(|v| v * s).collect()).collect())
     };
-    // Richardson extrapolation over two step sizes, as numDeriv does for lmerTest.
-    let hstep = |v: f64| 1e-3 * v.abs().max(1e-2);
-    let second = |i: usize, j: usize, scale: f64| -> f64 {
-        let (hi, hj) = (hstep(phi[i]) * scale, hstep(phi[j]) * scale);
-        let at = |di: f64, dj: f64| { let mut x = phi.clone(); x[i] += di; x[j] += dj; dfun(&x) };
-        if i == j { (at(hi, 0.0) - 2.0 * dfun(&phi) + at(-hi, 0.0)) / (hi * hi) } else { (at(hi, hj) - at(hi, -hj) - at(-hi, hj) + at(-hi, -hj)) / (4.0 * hi * hj) }
-    };
+    // The derivatives as lmerTest takes them, with numDeriv's Richardson extrapolation (PS-157): the Hessian from
+    // steps of 10% of each parameter (genD's d = 0.1) and the Jacobian from steps of 0.01% (jacobian's d = 1e-4), each
+    // halved four times. The deviance carries rounding noise, so small steps alone are swamped by it.
+    let step0 = |v: f64, d: f64| d * v.abs() + if v.abs() < 1.78e-5 { 1e-4 } else { 0.0 };
+    let f0 = dfun(&phi);
     let mut hess = vec![vec![0.0; np]; np];
     for i in 0..np {
         for j in i..np {
-            let v = (4.0 * second(i, j, 0.5) - second(i, j, 1.0)) / 3.0;
+            let (hi0, hj0) = (step0(phi[i], 0.1), step0(phi[j], 0.1));
+            let at = |di: f64, dj: f64| {
+                let mut x = phi.clone();
+                x[i] += di;
+                x[j] += dj;
+                dfun(&x)
+            };
+            let est = |scale: f64| -> f64 {
+                let (hi, hj) = (hi0 * scale, hj0 * scale);
+                if i == j { (at(hi, 0.0) - 2.0 * f0 + at(-hi, 0.0)) / (hi * hi) } else { (at(hi, hj) - at(hi, -hj) - at(-hi, hj) + at(-hi, -hj)) / (4.0 * hi * hj) }
+            };
+            let v = extrapolate((0..4).map(|k| est(0.5f64.powi(k))).collect());
             hess[i][j] = v;
             hess[j][i] = v;
         }
     }
     let acov = invert(&hess).map(|m| m.into_iter().map(|r| r.into_iter().map(|v| 2.0 * v).collect::<Vec<f64>>()).collect::<Mat>());
-    let first = |i: usize, scale: f64| -> Option<Mat> {
-        let h = hstep(phi[i]) * scale;
-        let mut up = phi.clone();
-        up[i] += h;
-        let mut dn = phi.clone();
-        dn[i] -= h;
-        let (vu, vd) = (vfun(&up)?, vfun(&dn)?);
-        Some(vu.iter().zip(&vd).map(|(a, c)| a.iter().zip(c).map(|(x, y)| (x - y) / (2.0 * h)).collect()).collect())
-    };
     let jac: Vec<Option<Mat>> = (0..np)
         .map(|i| {
-            let (a, c) = (first(i, 0.5)?, first(i, 1.0)?);
-            Some(a.iter().zip(&c).map(|(x, y)| x.iter().zip(y).map(|(u, v)| (4.0 * u - v) / 3.0).collect()).collect())
+            let h0 = step0(phi[i], 1e-4);
+            let diff = |h: f64| -> Option<Mat> {
+                let mut up = phi.clone();
+                up[i] += h;
+                let mut dn = phi.clone();
+                dn[i] -= h;
+                let (vu, vd) = (vfun(&up)?, vfun(&dn)?);
+                Some(vu.iter().zip(&vd).map(|(a, c)| a.iter().zip(c).map(|(x, y)| (x - y) / (2.0 * h)).collect()).collect())
+            };
+            let mats: Vec<Mat> = (0..4).map(|k| diff(h0 * 0.5f64.powi(k))).collect::<Option<_>>()?;
+            let n = mats[0].len();
+            Some((0..n).map(|r| (0..n).map(|c| extrapolate(mats.iter().map(|m| m[r][c]).collect())).collect()).collect())
         })
         .collect();
     let vcov: Mat = inv.iter().map(|r| r.iter().map(|v| v * s2).collect()).collect();
@@ -440,5 +470,59 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         ],
         footnotes: if spec.reml { vec!["Compare models that differ in their fixed effects with ML, not REML.".into()] } else { Vec::new() },
     });
+    // Likelihood-ratio tests of the fixed effects (PS-155): the model and each predictor left out in turn (then all of
+    // them), fitted by maximum likelihood on the same cases with the same random effects, as R's
+    // drop1(lmer(..., REML = FALSE), test = "Chisq").
+    if !preds.is_empty() {
+        let full = if spec.reml { ml_deviance(&groups, p, q, nobs) } else { Some(dev) };
+        if let Some(full) = full {
+            let mut drops: Vec<(String, String, Vec<usize>)> = preds.iter().enumerate().map(|(k, l)| (format!("Without {l}"), format!("lrt.{}", k + 1), (0..cols.len()).filter(|&c| owner[c] != k).collect())).collect();
+            if preds.len() > 1 {
+                drops.push(("Intercept only".into(), "lrt.all".into(), Vec::new()));
+            }
+            let full_par = p + nth + 1;
+            let mut lr_rows = vec![vec![text("Full model"), count(full_par), num(-full / 2.0, 3), num(full + 2.0 * full_par as f64, 3), crate::result::Cell::Empty, crate::result::Cell::Empty, crate::result::Cell::Empty]];
+            set(&mut b, "ml.deviance", full);
+            for (label, key, keep) in drops {
+                let sub: Vec<Group> = groups.iter().map(|g| Group { y: g.y.clone(), x: g.x.iter().map(|row| std::iter::once(row[0]).chain(keep.iter().map(|&j| row[j + 1])).collect()).collect(), z: g.z.clone() }).collect();
+                let npar = keep.len() + 1 + nth + 1;
+                let Some(d0) = ml_deviance(&sub, keep.len() + 1, q, nobs) else { continue };
+                let df = cols.len() - keep.len();
+                let chi2 = (d0 - full).max(0.0);
+                let pv = prismqda_stats::dist::chisq_sf(chi2, df as f64);
+                for (f, v) in [("chi2", chi2), ("df", df as f64), ("p", pv), ("aic", d0 + 2.0 * npar as f64)] {
+                    set(&mut b, format!("{key}.{f}"), v);
+                }
+                lr_rows.push(vec![text(label), count(npar), num(-d0 / 2.0, 3), num(d0 + 2.0 * npar as f64, 3), num(chi2, 3), count(df), common::p(pv)]);
+            }
+            b.tables.push(Table {
+                id: "lrt".into(),
+                title: "Likelihood-ratio tests (maximum likelihood)".into(),
+                columns: vec!["Model".into(), "Parameters".into(), "Log-likelihood".into(), "AIC".into(), "χ²".into(), "df".into(), "p".into()],
+                rows: lr_rows,
+                footnotes: vec![format!("Every model here is fitted by maximum likelihood{}, on the same cases with the same random effects for {g_label}; χ² is twice the drop in log-likelihood from the full model.", if spec.reml { " (the estimates above are REML)" } else { "" })],
+            });
+        }
+    }
     Ok(b)
+}
+
+/// The maximum-likelihood deviance (−2 log L) of a model, θ optimized as `run` does.
+fn ml_deviance(groups: &[Group], p: usize, q: usize, nobs: usize) -> Option<f64> {
+    let nth = q * (q + 1) / 2;
+    let diag: Vec<usize> = {
+        let mut v = Vec::new();
+        let mut k = 0;
+        for c in 0..q {
+            v.push(k);
+            k += q - c;
+        }
+        v
+    };
+    let fix = |t: &[f64]| -> Vec<f64> { t.iter().enumerate().map(|(i, v)| if diag.contains(&i) { v.abs() } else { *v }).collect() };
+    let obj = |t: &[f64]| profiled(groups, &fix(t), p, q, nobs, false).map_or(f64::INFINITY, |r| r.0);
+    let start: Vec<f64> = (0..nth).map(|i| if diag.contains(&i) { 1.0 } else { 0.0 }).collect();
+    let mut theta = nelder_mead(&obj, &start, 0.5);
+    theta = nelder_mead(&obj, &theta, 0.05);
+    profiled(groups, &fix(&theta), p, q, nobs, false).map(|r| r.0)
 }

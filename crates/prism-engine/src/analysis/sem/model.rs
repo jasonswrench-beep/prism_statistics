@@ -320,7 +320,7 @@ impl Model {
     }
 
     /// `a == b` merges two labels; `a == 2` fixes one.
-    fn constrain(&mut self, lhs: &Expr, rhs: &Expr) -> Result<()> {
+    pub(crate) fn constrain(&mut self, lhs: &Expr, rhs: &Expr) -> Result<()> {
         let free_of = |m: &Model, l: &str| m.params.iter().find(|p| p.label.as_deref() == Some(l)).map(|p| p.free);
         match (lhs, rhs) {
             (Expr::Name(a), Expr::Name(b)) => {

@@ -13,6 +13,7 @@ Choose **Analyze › Survival › Kaplan-Meier**. Move the follow-up time into *
 ## Options
 - **Status codes that mean the event happened**: 1 by default; give several separated by commas, such as `1, 2`. Every other code counts as censored.
 - **Survival curves**: draws the curves, with a tick mark at each censored time; on by default.
+- **Shade confidence bands on the plot**: shades each curve's pointwise confidence interval (the same log-scale interval as the survival table); off by default. Pointwise bands cover each time separately, not the whole curve at once.
 - **Survival table at times**: times such as `30, 90, 365`. The survival table then shows survival at those times only (the curve's value at the last event at or before each, the number still at risk, and the events since the time before), as R's summary of survfit with `times`. Empty shows every event time.
 - **Confidence interval (%)**: 95.
 

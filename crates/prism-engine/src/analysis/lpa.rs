@@ -3,13 +3,16 @@
 //! Covariance structures (mclust's names): EEI (equal variances, no covariances: "class-invariant, diagonal"), VVI
 //! (variances differ by class), EEE (equal full covariance matrices) and VVV (unrestricted); with one indicator, E
 //! and V. Each is fitted by EM from many seeded starts (k-means++ seeds, then responsibilities from the nearest
-//! seed), keeping the largest log-likelihood; EM runs until the relative change in the log-likelihood is below 1e-13.
+//! seed), keeping the largest log-likelihood: each start runs EM to a relative change in the log-likelihood of 1e-9, and
+//! the best goes on until the change is below 1e-13.
 //! Model comparison uses mclust's BIC (2 log L − p log n, larger is better), with AIC, the integrated completed
 //! likelihood (ICL) and entropy. The chosen model's class shares, means, variances (and covariances), posterior
 //! class sizes and average posterior probabilities are reported, with a profile chart of the class means.
 
 #![allow(clippy::needless_range_loop)]
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
 use prismqda_stats::rng::SplitMix64;
 use serde::{Deserialize, Serialize};
 
@@ -216,8 +219,13 @@ fn m_step(x: &[Vec<f64>], z: &[Vec<f64>], s: Structure) -> Option<Params> {
     Some((pro, mean, sigma))
 }
 
-/// EM from initial responsibilities.
-fn em(x: &[Vec<f64>], z0: Vec<Vec<f64>>, s: Structure) -> Option<Mixture> {
+/// The relative change in the log-likelihood at which EM stops: each start runs to `SCREEN`, which tells the starts'
+/// maxima apart, and only the best goes on to `CONVERGED`, where most of EM's slow final steps are (PS-190).
+const SCREEN: f64 = 1e-9;
+const CONVERGED: f64 = 1e-13;
+
+/// EM from initial responsibilities, to a relative change in the log-likelihood of `tol`.
+fn em(x: &[Vec<f64>], z0: Vec<Vec<f64>>, s: Structure, tol: f64) -> Option<Mixture> {
     let mut z = z0;
     let mut last = f64::NEG_INFINITY;
     for it in 1..=5000 {
@@ -225,7 +233,7 @@ fn em(x: &[Vec<f64>], z0: Vec<Vec<f64>>, s: Structure) -> Option<Mixture> {
         let mut m = Mixture { pro, mean, sigma, ll: 0.0, z: Vec::new(), iterations: it };
         let (zn, ll) = e_step(x, &m)?;
         z = zn;
-        if (ll - last).abs() <= 1e-13 * ll.abs().max(1.0) {
+        if (ll - last).abs() <= tol * ll.abs().max(1.0) {
             m.ll = ll;
             // The final parameters from the converged responsibilities, as mclust reports them.
             let (pro, mean, sigma) = m_step(x, &z, s)?;
@@ -240,12 +248,13 @@ fn em(x: &[Vec<f64>], z0: Vec<Vec<f64>>, s: Structure) -> Option<Mixture> {
     None
 }
 
-/// The best of `starts` EM runs for g classes.
-pub fn fit(x: &[Vec<f64>], g: usize, s: Structure, starts: usize, seed: u64) -> Option<(Mixture, usize)> {
+/// The best of `starts` EM runs for g classes. `progress` counts the starts run in the whole analysis (shared by the
+/// threads fitting the models) and gives the number it will run, so the progress shown covers every model.
+pub fn fit(x: &[Vec<f64>], g: usize, s: Structure, starts: usize, seed: u64, progress: (&AtomicUsize, usize)) -> Option<(Mixture, usize)> {
     let n = x.len();
     let d = x[0].len();
     if g == 1 {
-        return em(x, vec![vec![1.0]; n], s).map(|m| (m, 1));
+        return em(x, vec![vec![1.0]; n], s, CONVERGED).map(|m| (m, 1));
     }
     // Scale for distances.
     let sd: Vec<f64> = (0..d)
@@ -258,8 +267,8 @@ pub fn fit(x: &[Vec<f64>], g: usize, s: Structure, starts: usize, seed: u64) -> 
     let mut rng = SplitMix64::new(seed ^ (g as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (s as u64 + 1));
     let mut best: Option<Mixture> = None;
     let mut hits = 0;
-    for start in 0..starts.max(1) {
-        if crate::job::step(start, starts.max(1)) {
+    for _ in 0..starts.max(1) {
+        if crate::job::step(progress.0.fetch_add(1, Ordering::Relaxed), progress.1) {
             break;
         }
         // k-means++ seeds.
@@ -299,7 +308,7 @@ pub fn fit(x: &[Vec<f64>], g: usize, s: Structure, starts: usize, seed: u64) -> 
             }
         }
         let z0: Vec<Vec<f64>> = lab.iter().map(|&l| (0..g).map(|k| if k == l { 1.0 } else { 0.0 }).collect()).collect();
-        let Some(m) = em(x, z0, s) else { continue };
+        let Some(m) = em(x, z0, s, SCREEN) else { continue };
         match &best {
             Some(b) if m.ll <= b.ll + 1e-7 * b.ll.abs().max(1.0) => {
                 if (m.ll - b.ll).abs() <= 1e-6 * b.ll.abs().max(1.0) {
@@ -312,7 +321,12 @@ pub fn fit(x: &[Vec<f64>], g: usize, s: Structure, starts: usize, seed: u64) -> 
             }
         }
     }
-    best.map(|b| (b, hits))
+    // The best start, run on to convergence from where it stopped.
+    let b = best?;
+    let screened = b.iterations;
+    let mut polished = em(x, b.z.clone(), s, CONVERGED).filter(|m| m.ll >= b.ll - 1e-9 * b.ll.abs().max(1.0)).unwrap_or(b);
+    polished.iterations += screened;
+    Some((polished, hits))
 }
 
 /// Parameters, BIC (mclust: 2 log L − p log n), ICL and entropy of a fit.
@@ -376,16 +390,32 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         }
     }
     type Fitted = (Structure, usize, Option<(Mixture, usize)>);
-    let mut fits: Vec<Fitted> = Vec::new();
-    for &s in &models {
-        for g in spec.min_classes..=spec.max_classes {
-            if g >= n || npar(s, d, g) >= n {
-                fits.push((s, g, None));
-                continue;
-            }
-            fits.push((s, g, fit(&x, g, s, spec.starts, spec.seed)));
+    // Every (structure, classes) fit is independent and seeded on its own, so they run on worker threads (most
+    // classes first, the slowest) and give the same results as one after another (PS-190).
+    let tasks: Vec<(Structure, usize)> = models.iter().flat_map(|&s| (spec.min_classes..=spec.max_classes).map(move |g| (s, g))).collect();
+    let total = tasks.len() * spec.starts.max(1);
+    let mut order: Vec<usize> = (0..tasks.len()).collect();
+    order.sort_by_key(|&i| std::cmp::Reverse(tasks[i].1));
+    let counter = AtomicUsize::new(0);
+    let next = AtomicUsize::new(0);
+    let slots: Vec<Mutex<Option<Option<(Mixture, usize)>>>> = tasks.iter().map(|_| Mutex::new(None)).collect();
+    let workers = std::thread::available_parallelism().map_or(1, |p| p.get().saturating_sub(1)).clamp(1, tasks.len().max(1));
+    let job = crate::job::handle();
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                crate::job::enter(&job);
+                loop {
+                    let k = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(&i) = order.get(k) else { break };
+                    let (s, g) = tasks[i];
+                    let f = if g >= n || npar(s, d, g) >= n { None } else { fit(&x, g, s, spec.starts, spec.seed, (&counter, total)) };
+                    *slots[i].lock().expect("a fit slot") = Some(f);
+                }
+            });
         }
-    }
+    });
+    let fits: Vec<Fitted> = tasks.iter().zip(slots).map(|(&(s, g), slot)| (s, g, slot.into_inner().ok().flatten().flatten())).collect();
     let mut cmp_rows = Vec::new();
     let mut best: Option<usize> = None;
     for (idx, (s, g, f)) in fits.iter().enumerate() {

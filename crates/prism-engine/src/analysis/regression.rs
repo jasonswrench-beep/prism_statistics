@@ -59,6 +59,10 @@ pub struct Spec {
     /// Heteroskedasticity-consistent standard errors in place of the usual ones.
     #[serde(default)]
     pub robust: Option<Robust>,
+    /// Case numbers (from 1, in the data the analysis sees) to leave out: a sensitivity analysis refits without the
+    /// cases a check flagged as influential (PS-199).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub leave_out: Vec<usize>,
 }
 
 /// Which heteroskedasticity-consistent covariance (R's sandwich::vcovHC types).
@@ -178,7 +182,13 @@ pub fn prepare_with(ds: &Dataset, spec: &Spec, ys: Vec<Slot<f64>>) -> Result<Pre
     let total = ys.len();
     let mut tally = Tally::default();
     let used: Vec<usize> = (0..total)
-        .filter(|&r| !(tally.check(&ys[r], &spec.dependent) || covs.iter().zip(&xs).any(|(n, x)| tally.check(&x[r], n)) || facs.iter().zip(&fs).any(|(f, (s, _))| tally.check(&s[r], &f.name))))
+        .filter(|&r| {
+            if spec.leave_out.contains(&(r + 1)) {
+                tally.add("left out as influential (a sensitivity analysis)");
+                return false;
+            }
+            !(tally.check(&ys[r], &spec.dependent) || covs.iter().zip(&xs).any(|(n, x)| tally.check(&x[r], n)) || facs.iter().zip(&fs).any(|(f, (s, _))| tally.check(&s[r], &f.name)))
+        })
         .collect();
     let y: Vec<f64> = used.iter().map(|&r| ys[r].value().expect("checked")).collect();
     let in_interaction = |n: &str| spec.interactions.iter().any(|(a, c)| ds.find(a) == ds.find(n) || ds.find(c) == ds.find(n));
@@ -519,6 +529,16 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     let big = fit.cooks_distance.iter().filter(|d| **d > 1.0).count();
     let worst = fit.cooks_distance.iter().copied().fold(0.0, f64::max);
     set(&mut b, "cooks.max", worst);
+    // The cases above 1, by case number, so a sensitivity analysis can refit without them (PS-199).
+    let flagged: Vec<usize> = fit.cooks_distance.iter().enumerate().filter(|(_, d)| **d > 1.0).map(|(i, _)| used[i] + 1).collect();
+    for (j, c) in flagged.iter().enumerate() {
+        set(&mut b, format!("influential.{}", j + 1), *c as f64);
+    }
+    if !spec.leave_out.is_empty() {
+        let mut cases = spec.leave_out.clone();
+        cases.sort_unstable();
+        b.method_note.push_str(&format!(" A sensitivity analysis: case{} {} (influential in the first fit) {} left out.", if cases.len() == 1 { "" } else { "s" }, crate::apa::series(&cases.iter().map(|c| c.to_string()).collect::<Vec<_>>()), if cases.len() == 1 { "was" } else { "were" }));
+    }
     b.diagnostics.push(if big > 0 {
         Diagnostic { id: "influence".into(), title: "Influential cases".into(), state: DiagnosticState::ReviewNeeded, message: format!("{big} case{} {} a Cook's distance above 1 (largest {}). Such a case changes the fitted model a lot; check it for an error before relying on the coefficients.", if big == 1 { "" } else { "s" }, if big == 1 { "has" } else { "have" }, apa::num(worst, 2)) }
     } else {

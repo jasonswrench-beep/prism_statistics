@@ -6,7 +6,7 @@
 //! described as "did not differ significantly", never as evidence that there is no difference.
 
 use crate::analysis::{
-    agreement, anova_factorial, meta, mi_pool, glm, glmm, teaching, competing, firth, iv, propensity, gee, panel, dpanel, lpa, boost, forest, predict, tree, spc, doe, anova_oneway, bootstrap, canonical, factor, glm_more, manova, missing, mixed, permutation, pls, process, sem, survey, lca, irt, survival, timeseries, rm_anova, trimmed, classic_np, correlation, curve, explore, crosstabs, logistic, partial_correlation, power, rank_tests, regression, related, reliability, item_analysis, kirkpatrick, ttest_independent,
+    agreement, anova_factorial, discriminant, meta, mi_pool, glm, glmm, teaching, competing, firth, iv, propensity, gee, panel, dpanel, lpa, boost, forest, predict, tree, spc, doe, anova_oneway, bootstrap, canonical, factor, glm_more, manova, missing, mixed, permutation, pls, process, sem, survey, lca, irt, survival, timeseries, rm_anova, trimmed, classic_np, correlation, curve, explore, crosstabs, logistic, partial_correlation, power, rank_tests, regression, related, reliability, item_analysis, kirkpatrick, ttest_independent,
     ttest_one_sample, ttest_paired,
 };
 use crate::apa::*;
@@ -49,6 +49,7 @@ pub fn paragraph(r: &ResultBundle) -> Option<String> {
             None => t,
         }),
         trimmed::YUEN | trimmed::YUEN_PAIRED | trimmed::T1WAY => trimmed_paragraph(r),
+        crate::analysis::robust_regression::METHOD_ID => robust_regression_paragraph(r),
         crate::analysis::joint_display::JOINT_DISPLAY => joint_display_paragraph(r),
         mixed::METHOD_ID => mixed_paragraph(r),
         permutation::METHOD_ID => permutation_paragraph(r),
@@ -89,6 +90,7 @@ pub fn paragraph(r: &ResultBundle) -> Option<String> {
         bootstrap::METHOD_ID => bootstrap_paragraph(r),
         rm_anova::METHOD_ID => rm_anova_paragraph(r),
         manova::METHOD_ID => manova_paragraph(r),
+        discriminant::METHOD_ID => discriminant_paragraph(r),
         factor::METHOD_ID => factor_paragraph(r),
         process::MEDIATION => mediation_paragraph(r),
         glm_more::ORDINAL | glm_more::MULTINOMIAL | glm_more::COUNT => glm_more_paragraph(r),
@@ -666,10 +668,13 @@ fn wilcoxon(r: &ResultBundle) -> Option<String> {
         // A sentence doesn't begin with a numeral: "The 56 pairs…", "Three pairs…".
         let words = count_words(ties);
         let lead = if words.starts_with(|c: char| c.is_ascii_digit()) { format!("The {words}") } else { sentence_case(&words) };
+        // With Pratt's method the zero differences are ranked and then set aside (PS-140).
+        let pratt = r.settings["pratt"].as_bool() == Some(true);
         text += &format!(
-            " {lead} {} with no difference {} left out of the ranking.",
+            " {lead} {} with no difference {} {}.",
             if ties == 1 { "pair" } else { "pairs" },
-            if ties == 1 { "was" } else { "were" }
+            if ties == 1 { "was" } else { "were" },
+            if pratt { "ranked with the others and then set aside (Pratt's method)" } else { "left out of the ranking" }
         );
     }
     Some(text)
@@ -1402,11 +1407,24 @@ fn sem_paragraph(r: &ResultBundle) -> Option<String> {
             _ => format!("DIC = {}, and WAIC = {}", num(r.number("fit.dic")?, 2), num(r.number("fit.waic")?, 2)),
         };
         let mut text = format!(
-            "A Bayesian structural equation model was estimated with blavaan's default priors (*N* = {}; {} chains of {} draws after {} of warm-up). The posterior predictive *p* was {}, {ics}; the largest PSRF was {}{}.",
+            "A Bayesian structural equation model was estimated with {} (*N* = {}; {} chains of {} draws after {} of warm-up{}). The posterior predictive *p* was {}, {ics}; the largest PSRF was {}{}.",
+            // Priors changed from blavaan's defaults are named (PS-173).
+            if ["prior_paths", "prior_intercepts", "prior_sd_rate"].iter().any(|k| s.get(*k).is_some_and(|v| !v.is_null())) {
+                format!(
+                    "normal(0, {}) priors on loadings and paths, normal(0, {}) on intercepts and gamma(1, {}) on standard deviations",
+                    s["prior_paths"].as_f64().unwrap_or(10.0),
+                    s["prior_intercepts"].as_f64().unwrap_or(32.0),
+                    s["prior_sd_rate"].as_f64().unwrap_or(0.5)
+                )
+            } else {
+                "blavaan's default priors".to_string()
+            },
             r.number("n")? as usize,
             s["chains"].as_u64()?,
             s["samples"].as_u64()?,
             s["burnin"].as_u64()?,
+            // The seed makes the draws reproducible (PS-173).
+            s["seed"].as_u64().map_or(String::new(), |v| format!(", seed {v}")),
             no_leading_zero(r.number("fit.ppp")?, 3),
             num(r.number("rhat.max")?, 3),
             // Results made before the effective sample size was reported have none.
@@ -2200,14 +2218,19 @@ fn irt_paragraph(r: &ResultBundle) -> Option<String> {
     let what = match r.title.as_str() {
         "Rasch Model" => "A Rasch model",
         "Graded Response Model" => "A graded response model",
+        "Three-Parameter Logistic Model" => "A three-parameter logistic model",
         _ => "A two-parameter logistic model",
     };
     let mut a = Vec::new();
     let mut b = Vec::new();
+    let mut g = Vec::new();
     for (k, f) in &r.fields {
         if let crate::result::Field::Number(v) = f {
             if k.starts_with("a1.") && !k.starts_with("a1.se.") {
                 a.push(*v);
+            }
+            if k.starts_with("g.") && !k.starts_with("g.se.") {
+                g.push(*v);
             }
             // b.<item> or b<category>.<item>; not bic, which also starts with b.
             let is_b = k.strip_prefix('b').is_some_and(|rest| rest.starts_with('.') || rest.starts_with(|c: char| c.is_ascii_digit()));
@@ -2223,6 +2246,10 @@ fn irt_paragraph(r: &ResultBundle) -> Option<String> {
     if what != "A Rasch model" {
         text += &format!(" Discriminations ranged from {} to {},", num(alo, 2), num(ahi, 2));
         text += &format!(" and difficulties (thresholds) from {} to {}.", num(blo, 2), num(bhi, 2));
+        if !g.is_empty() {
+            let (glo, ghi) = range(&g);
+            text += &format!(" Lower asymptotes (guessing) ranged from {} to {}.", no_leading_zero(glo, 2), no_leading_zero(ghi, 2));
+        }
     } else {
         text += &format!(" Item difficulties ranged from {} to {}; the variance of the trait was {}.", num(blo, 2), num(bhi, 2), num(r.number("var")?, 2));
     }
@@ -2239,6 +2266,10 @@ fn irt_paragraph(r: &ResultBundle) -> Option<String> {
             no_leading_zero(r.number("m2.rmsea_95").unwrap_or(f64::NAN), 3),
             no_leading_zero(srmsr, 3)
         );
+    }
+    // Trait scores (PS-112).
+    if let Some(rxx) = r.number("theta.rxx") {
+        text += &format!(" The marginal reliability of the EAP trait scores was {}.", no_leading_zero(rxx, 2));
     }
     Some(text)
 }
@@ -2629,6 +2660,27 @@ fn mixed_paragraph(r: &ResultBundle) -> Option<String> {
 }
 
 /// Yuen's tests and the robust one-way ANOVA of trimmed means.
+/// Robust regression (PS-199): the fit, how many cases were weighted down, and each predictor's coefficient.
+fn robust_regression_paragraph(r: &ResultBundle) -> Option<String> {
+    let df = r.number("df")?;
+    let level = r.number("level").unwrap_or(0.95);
+    let width = num(level * 100.0, 0);
+    let mut terms = Vec::new();
+    for k in 1.. {
+        let Some(name) = r.text(&format!("coef.{k}.name")) else { break };
+        let g = |f: &str| r.number(&format!("coef.{k}.{f}"));
+        terms.push(format!("{name}, *B* = {}, *SE* = {}, *t*({}) = {}, *p* {}, {width}% CI [{}, {}]", num(g("b")?, 2), num(g("se")?, 2), num(df, 0), num(g("t")?, 2), p_clause(g("p")?), num(g("lower")?, 2), num(g("upper")?, 2)));
+    }
+    let down = r.number("downweighted")? as usize;
+    Some(format!(
+        "A robust regression of {} by Huber M-estimation (*k* = 1.345), which weights down cases with large residuals, was fitted to {} cases; {down} case{} had residuals beyond 1.345 scale units and counted less than fully. {}",
+        r.text("y.label")?,
+        r.number("n")? as usize,
+        if down == 1 { "" } else { "s" },
+        if terms.is_empty() { String::new() } else { format!("Coefficients: {}.", terms.join("; ")) },
+    ))
+}
+
 fn trimmed_paragraph(r: &ResultBundle) -> Option<String> {
     let pct = num(r.number("trim")? * 100.0, 0);
     let sig = |pv: f64| if pv < 0.05 { "differed significantly" } else { "did not differ significantly" };
@@ -2765,8 +2817,40 @@ fn manova_paragraph(r: &ResultBundle) -> Option<String> {
         "roy" => ("roy", "Roy's largest root", "λ₁"),
         _ => ("pillai", "Pillai's trace", "*V*"),
     };
-    let (stat, f, d1, d2, pv) = (r.number(&format!("{key}.stat"))?, r.number(&format!("{key}.F"))?, r.number(&format!("{key}.df1"))?, r.number(&format!("{key}.df2"))?, r.number(&format!("{key}.p"))?);
     let fmt_df = |d: f64| if d.fract() == 0.0 { df(d) } else { num(d, 2) };
+    // A factorial MANOVA (PS-86): each effect in turn.
+    if r.number("factors").unwrap_or(1.0) > 1.0 {
+        let mut parts = Vec::new();
+        let mut e = 1;
+        while let Some(label) = r.text(&format!("effect.{e}.label")) {
+            let g = |k: &str| r.number(&format!("effect.{e}.{key}.{k}"));
+            let (stat, f, d1, d2, pv, pes) = (g("stat")?, g("F")?, g("df1")?, g("df2")?, g("p")?, g("pes")?);
+            parts.push(format!(
+                "{} {} ({sym} = {}, *F*({}, {}) = {}, *p* {}, η²<sub>p</sub> = {})",
+                if label.contains('×') { format!("the {label} interaction") } else { format!("the effect of {label}") },
+                if pv < alpha(r) { "was significant" } else { "was not significant" },
+                num(stat, 2),
+                fmt_df(d1),
+                fmt_df(d2),
+                num(f, 2),
+                p_clause(pv),
+                no_leading_zero(pes, 2)
+            ));
+            e += 1;
+        }
+        let mut text = format!(
+            "A {}-way multivariate analysis of variance with type III sums of squares compared {} across {f_label} (*N* = {}). Using {name}, {}.",
+            r.number("factors")? as usize,
+            series(&dvs),
+            r.number("n")? as usize,
+            series(&parts)
+        );
+        if let (Some(chi), Some(d), Some(bp)) = (r.number("boxm.chi2"), r.number("boxm.df"), r.number("boxm.p")) {
+            text += &format!(" Box's test of equal covariance matrices across the cells gave χ²({}) = {}, *p* {}.", df(d), num(chi, 2), p_clause(bp));
+        }
+        return Some(text);
+    }
+    let (stat, f, d1, d2, pv) = (r.number(&format!("{key}.stat"))?, r.number(&format!("{key}.F"))?, r.number(&format!("{key}.df1"))?, r.number(&format!("{key}.df2"))?, r.number(&format!("{key}.p"))?);
     let mut text = format!(
         "A one-way multivariate analysis of variance compared {} across the groups of {f_label} (*N* = {}). Using {name}, the combined outcomes {} across the groups, {sym} = {}, *F*({}, {}) = {}, *p* {}, η²<sub>p</sub> = {}.",
         series(&dvs),
@@ -2790,6 +2874,35 @@ fn manova_paragraph(r: &ResultBundle) -> Option<String> {
     }
     if !uni.is_empty() {
         text += &format!(" Univariate tests, not adjusted for the number of outcomes: {}.", series(&uni));
+    }
+    Some(text)
+}
+
+fn discriminant_paragraph(r: &ResultBundle) -> Option<String> {
+    let g = r.text("group.label")?;
+    let p_n = r.number("p")? as usize;
+    let vars: Vec<String> = (1..=p_n).filter_map(|j| r.text(&format!("var.{j}.label")).map(str::to_string)).collect();
+    let (lam, chi, d, pv) = (r.number("fn.1.lambda")?, r.number("fn.1.chi2")?, r.number("fn.1.df")?, r.number("fn.1.p")?);
+    let mut text = format!(
+        "A linear discriminant analysis predicted {g} from {} (*N* = {}). The first discriminant function (eigenvalue = {}, {}% of the between-group variance, canonical *R* = {}) {} the groups, Wilks' Λ = {}, χ²({}) = {}, *p* {}.",
+        series(&vars),
+        r.number("n")? as usize,
+        num(r.number("fn.1.eigen")?, 2),
+        num(r.number("fn.1.pct")?, 1),
+        no_leading_zero(r.number("fn.1.cancor")?, 2),
+        if pv < alpha(r) { "separated" } else { "did not significantly separate" },
+        no_leading_zero(lam, 2),
+        df(d),
+        num(chi, 2),
+        p_clause(pv)
+    );
+    if let (Some(l2), Some(c2), Some(d2), Some(p2)) = (r.number("fn.2.lambda"), r.number("fn.2.chi2"), r.number("fn.2.df"), r.number("fn.2.p")) {
+        text += &format!(" After removing the first function, the rest {}, Λ = {}, χ²({}) = {}, *p* {}.", if p2 < alpha(r) { "still separated the groups" } else { "did not separate the groups significantly" }, no_leading_zero(l2, 2), df(d2), num(c2, 2), p_clause(p2));
+    }
+    text += &format!(" The functions classified {}% of the cases correctly", num(100.0 * r.number("correct")?, 1));
+    match r.number("cv.correct") {
+        Some(cv) => text += &format!(" ({}% with leave-one-out classification).", num(100.0 * cv, 1)),
+        None => text += ".",
     }
     Some(text)
 }
@@ -3086,7 +3199,9 @@ fn canonical_paragraph(r: &ResultBundle) -> Option<String> {
     let s1: Vec<String> = r.text("set1")?.split('\u{1f}').map(str::to_string).collect();
     let s2: Vec<String> = r.text("set2")?.split('\u{1f}').map(str::to_string).collect();
     let k = r.number("functions")? as usize;
-    let mut text = format!("A canonical correlation analysis examined the relationship between {} and {} (*N* = {}), giving {} canonical function{}.", series(&s1), series(&s2), r.number("n")? as usize, count_words(k), if k == 1 { "" } else { "s" });
+    // A named set reads "study habits (hours, notes and sleep)".
+    let set = |name: Option<&str>, vars: &[String]| match name { Some(n) => format!("{n} ({})", series(vars)), None => series(vars) };
+    let mut text = format!("A canonical correlation analysis examined the relationship between {} and {} (*N* = {}), giving {} canonical function{}.", set(r.text("name1"), &s1), set(r.text("name2"), &s2), r.number("n")? as usize, count_words(k), if k == 1 { "" } else { "s" });
     for i in 1..=k {
         let key = format!("fn.{i}");
         let (rc, lam, fv, d1, d2, p) = (r.number(&format!("{key}.r"))?, r.number(&format!("{key}.lambda"))?, r.number(&format!("{key}.F"))?, r.number(&format!("{key}.df1"))?, r.number(&format!("{key}.df2"))?, r.number(&format!("{key}.p"))?);
@@ -3117,9 +3232,9 @@ fn power_paragraph(r: &ResultBundle) -> Option<String> {
     let groups = r.number("groups")? as usize;
     let effect = format!("*{sym}* = {}", if sym == "r" { no_leading_zero(es, 2) } else { num(es, 2) });
     let alpha_text = no_leading_zero(alpha, 3).trim_end_matches('0').to_string();
-    // An F test has no sides; every other planned test here is two-sided.
-    let sided = if test.contains("analysis of variance") { "" } else { "two-sided " };
-    let sample = if groups > 2 { format!("{n} participants per group ({} groups, *N* = {total})", groups) } else if groups == 2 { format!("{n} participants per group (*N* = {total})") } else if test.starts_with("paired") { format!("{total} pairs") } else { format!("{total} participants") };
+    // An F test has no sides; the others are two-sided unless one-sided was chosen (PS-42).
+    let sided = if test.contains("analysis of variance") { "" } else if r.text("sides") == Some("one-sided") { "one-sided " } else { "two-sided " };
+    let sample = if let Some(n2) = r.number("n2") { format!("{n} and {} participants in the two groups (*N* = {total})", n2 as usize) } else if groups > 2 { format!("{n} participants per group ({} groups, *N* = {total})", groups) } else if groups == 2 { format!("{n} participants per group (*N* = {total})") } else if test.starts_with("paired") { format!("{total} pairs") } else { format!("{total} participants") };
     if r.text("solve_for")? == "effect" {
         return Some(format!(
             "A sensitivity power analysis for a {sided}{test} showed that {sample} gave {}% power to detect effects of {effect} or larger at α = {alpha_text}.",

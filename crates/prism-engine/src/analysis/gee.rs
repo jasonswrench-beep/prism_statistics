@@ -316,7 +316,7 @@ fn cluster_keys(ds: &Dataset, name: &str) -> Result<Vec<Option<String>>> {
 
 pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     check_level(spec.level)?;
-    let reg = regression::Spec { dependent: spec.dependent.clone(), covariates: spec.covariates.clone(), factors: spec.factors.clone(), level: spec.level, blocks: Vec::new(), interactions: Vec::new(), center: false, plots: false, robust: Default::default(), bayes: Default::default(), prior_scale: Default::default() };
+    let reg = regression::Spec { dependent: spec.dependent.clone(), covariates: spec.covariates.clone(), factors: spec.factors.clone(), level: spec.level, blocks: Vec::new(), interactions: Vec::new(), center: false, plots: false, robust: Default::default(), bayes: Default::default(), prior_scale: Default::default(), leave_out: Vec::new() };
     let mut pr = regression::prepare(ds, &reg)?;
     let keys = cluster_keys(ds, &spec.cluster)?;
     let waves: Option<Vec<Slot<f64>>> = spec.wave.as_ref().map(|w| numeric(ds, w)).transpose()?;

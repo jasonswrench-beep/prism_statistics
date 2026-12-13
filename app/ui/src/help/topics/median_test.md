@@ -11,7 +11,7 @@ Tests whether two or more independent groups share the same median, by counting 
 Choose **Analyze › Nonparametric Tests › Median Test (k independent samples)**. Put outcomes in **Test Variables** (one result each) and the group variable in **Grouping Variable**.
 
 ## Options
-This dialog has no options.
+- **Values equal to the median**: **Count with the values below (default)**, **Count with the values above**, or **Leave out**. When several values sit exactly at the median, where they go can change the result; Checks says how many there were and where they went.
 
 ## What you get
 - **Cases above and at or below the median**: a table of each group's count above the pooled median and at or below it. A group with most of its cases above the median tends to score higher.
@@ -20,4 +20,4 @@ This dialog has no options.
 A small p value says the groups don't all share the same median. Cases are used when both the outcome and the group are valid.
 
 ## Checked against
-R's `chisq.test()` (without the continuity correction) on the above/at-or-below table, and `fisher.test()` for two groups.
+R's `chisq.test()` (without the continuity correction) on the above/at-or-below table, the at-or-above/below table and the table without the tied values, and `fisher.test()` for two groups.

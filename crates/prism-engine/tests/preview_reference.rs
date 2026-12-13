@@ -337,7 +337,7 @@ fn rank_tests() {
         &rank_tests::MannWhitneySpec {
             test_variables: vec!["score".into()],
             grouping_variable: "sex".into(),
-            groups: (1.0, 2.0), alternative: Default::default(), },
+            groups: (1.0, 2.0), alternative: Default::default(), p_method: Default::default(), continuity: true, },
     )
     .unwrap()[0];
     close(f(m, "g1.n"), &r["mw.n1"], 0.0);
@@ -352,7 +352,7 @@ fn rank_tests() {
     let w = &rank_tests::wilcoxon(
         &ds,
         &rank_tests::WilcoxonSpec {
-            pairs: vec![("pre".into(), "post".into())], alternative: Default::default(), },
+            pairs: vec![("pre".into(), "post".into())], alternative: Default::default(), p_method: Default::default(), continuity: true, pratt: false, },
     )
     .unwrap()[0];
     close(f(w, "V"), &r["wx.V"], TOL);
@@ -400,7 +400,7 @@ fn linear_regression() {
         blocks: vec![],
         interactions: vec![],
         center: false,
-        plots: false, robust: Default::default(), bayes: Default::default(), prior_scale: Default::default(), };
+        plots: false, robust: Default::default(), bayes: Default::default(), prior_scale: Default::default(), leave_out: Vec::new() };
     let b = regression::run(&dataset(), &spec).unwrap();
     assert_eq!(b.status, Status::Ok);
     close(f(&b, "n"), &r["reg.n"], 0.0);

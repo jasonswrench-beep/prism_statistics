@@ -81,6 +81,32 @@ pub struct Spec {
     /// hoc power) is only a restatement of its p value, so the Checks say so.
     #[serde(default)]
     pub effect_source: EffectSource,
+    /// A one-sided test in the direction of the effect (not for ANOVA, whose F test has one tail already) (PS-42).
+    #[serde(default)]
+    pub one_sided: bool,
+    /// Independent t test and two proportions: the second group's size over the first's (1 for equal groups). The
+    /// first group's size is what is solved for or given; the second is it times the ratio, rounded up (PS-42).
+    #[serde(default = "one")]
+    pub ratio: f64,
+}
+
+fn one() -> f64 {
+    1.0
+}
+
+/// The test's settings that every power computation shares.
+#[derive(Clone, Copy)]
+struct Opts {
+    alpha: f64,
+    one_sided: bool,
+    ratio: f64,
+}
+
+impl Opts {
+    /// The second group's size for a first group of `n`.
+    fn second(&self, n: usize) -> usize {
+        ((n as f64 * self.ratio) - 1e-9).ceil().max(1.0) as usize
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -235,35 +261,43 @@ fn f_quantile(p: f64, d1: f64, d2: f64) -> f64 {
 
 /// Everything about one sample size.
 struct Point {
-    /// Per group where there are groups, otherwise the cases (or pairs).
+    /// Per group where there are groups (the first group's, when they differ), otherwise the cases (or pairs).
     n: usize,
+    /// The second group's size, where there are two groups.
+    n2: Option<usize>,
     total: usize,
     power: f64,
     df: Option<(f64, f64)>,
 }
 
 /// The power of `test` with `n` (per group where there are groups), effect `es` and `k` groups.
-fn power_at(test: Test, n: usize, es: f64, alpha: f64, k: usize) -> Option<Point> {
+fn power_at(test: Test, n: usize, es: f64, o: Opts, k: usize) -> Option<Point> {
+    let alpha = o.alpha;
     let nf = n as f64;
+    // One-sided: the whole α in the effect's tail (as R's power.t.test and pwr with alternative "greater").
+    let tail = if o.one_sided { alpha } else { alpha / 2.0 };
     let two_sided_t = |df: f64, ncp: f64| {
-        let crit = t_quantile(1.0 - alpha / 2.0, df);
-        1.0 - t_cdf_noncentral(crit, df, ncp) + t_cdf_noncentral(-crit, df, ncp)
+        let crit = t_quantile(1.0 - tail, df);
+        1.0 - t_cdf_noncentral(crit, df, ncp) + if o.one_sided { 0.0 } else { t_cdf_noncentral(-crit, df, ncp) }
     };
-    let z = norm_quantile(1.0 - alpha / 2.0);
+    let z = norm_quantile(1.0 - tail);
+    let n2 = o.second(n);
+    let n2f = n2 as f64;
     Some(match test {
         Test::OneSample | Test::Paired => {
             if n < 2 {
                 return None;
             }
             let df = nf - 1.0;
-            Point { n, total: n, power: two_sided_t(df, es * nf.sqrt()), df: Some((df, f64::NAN)) }
+            Point { n, n2: None, total: n, power: two_sided_t(df, es * nf.sqrt()), df: Some((df, f64::NAN)) }
         }
         Test::Independent => {
             if n < 2 {
                 return None;
             }
-            let df = 2.0 * nf - 2.0;
-            Point { n, total: 2 * n, power: two_sided_t(df, es * (nf / 2.0).sqrt()), df: Some((df, f64::NAN)) }
+            // As pwr.t2n.test: ncp = d √(n₁n₂/(n₁ + n₂)), df = n₁ + n₂ − 2.
+            let df = nf + n2f - 2.0;
+            Point { n, n2: Some(n2), total: n + n2, power: two_sided_t(df, es * (nf * n2f / (nf + n2f)).sqrt()), df: Some((df, f64::NAN)) }
         }
         Test::Anova => {
             if n < 2 {
@@ -272,7 +306,7 @@ fn power_at(test: Test, n: usize, es: f64, alpha: f64, k: usize) -> Option<Point
             let (d1, d2) = ((k - 1) as f64, (k * (n - 1)) as f64);
             let crit = f_quantile(1.0 - alpha, d1, d2);
             let lambda = es * es * (k * n) as f64;
-            Point { n, total: k * n, power: 1.0 - f_cdf_noncentral(crit, d1, d2, lambda), df: Some((d1, d2)) }
+            Point { n, n2: None, total: k * n, power: 1.0 - f_cdf_noncentral(crit, d1, d2, lambda), df: Some((d1, d2)) }
         }
         Test::Correlation => {
             if n < 4 {
@@ -280,38 +314,39 @@ fn power_at(test: Test, n: usize, es: f64, alpha: f64, k: usize) -> Option<Point
             }
             // pwr.r.test: the critical r from t, then Fisher's z with the small-sample bias term.
             let df = nf - 2.0;
-            let t = t_quantile(1.0 - alpha / 2.0, df);
+            let t = t_quantile(1.0 - tail, df);
             let rc = (t * t / (t * t + df)).sqrt();
             let zr = es.atanh() + es / (2.0 * (nf - 1.0));
             let zrc = rc.atanh();
             let s = (nf - 3.0).sqrt();
-            Point { n, total: n, power: norm_cdf((zr - zrc) * s) + norm_cdf((-zr - zrc) * s), df: Some((df, f64::NAN)) }
+            Point { n, n2: None, total: n, power: norm_cdf((zr - zrc) * s) + if o.one_sided { 0.0 } else { norm_cdf((-zr - zrc) * s) }, df: Some((df, f64::NAN)) }
         }
         Test::OneProportion => {
             if n < 1 {
                 return None;
             }
             let h = es.abs() * nf.sqrt();
-            Point { n, total: n, power: norm_cdf(h - z) + norm_cdf(-h - z), df: None }
+            Point { n, n2: None, total: n, power: norm_cdf(h - z) + if o.one_sided { 0.0 } else { norm_cdf(-h - z) }, df: None }
         }
         Test::TwoProportions => {
             if n < 1 {
                 return None;
             }
-            let h = es.abs() * (nf / 2.0).sqrt();
-            Point { n, total: 2 * n, power: norm_cdf(h - z) + norm_cdf(-h - z), df: None }
+            // As pwr.2p2n.test: h √(n₁n₂/(n₁ + n₂)).
+            let h = es.abs() * (nf * n2f / (nf + n2f)).sqrt();
+            Point { n, n2: Some(n2), total: n + n2, power: norm_cdf(h - z) + if o.one_sided { 0.0 } else { norm_cdf(-h - z) }, df: None }
         }
     })
 }
 
 /// The smallest n (per group where there are groups) with at least the power asked for.
-fn solve_n(test: Test, es: f64, alpha: f64, power: f64, k: usize) -> Option<Point> {
+fn solve_n(test: Test, es: f64, o: Opts, power: f64, k: usize) -> Option<Point> {
     let start = match test {
         Test::Correlation => 4,
         Test::OneProportion | Test::TwoProportions => 1,
         _ => 2,
     };
-    let ok = |n: usize| power_at(test, n, es, alpha, k).is_some_and(|p| p.power >= power);
+    let ok = |n: usize| power_at(test, n, es, o, k).is_some_and(|p| p.power >= power);
     let mut hi = start;
     while !ok(hi) {
         hi *= 2;
@@ -321,7 +356,7 @@ fn solve_n(test: Test, es: f64, alpha: f64, power: f64, k: usize) -> Option<Poin
     }
     let mut lo = (hi / 2).max(start);
     if ok(lo) {
-        return power_at(test, lo, es, alpha, k);
+        return power_at(test, lo, es, o, k);
     }
     while hi - lo > 1 {
         let mid = (lo + hi) / 2;
@@ -331,7 +366,7 @@ fn solve_n(test: Test, es: f64, alpha: f64, power: f64, k: usize) -> Option<Poin
             lo = mid;
         }
     }
-    power_at(test, hi, es, alpha, k)
+    power_at(test, hi, es, o, k)
 }
 
 fn test_name(t: Test) -> &'static str {
@@ -363,13 +398,13 @@ fn symbol(t: Test) -> &'static str {
 
 /// Sensitivity: the smallest standardized effect that `n` (per group where there are groups) detects with `target`
 /// power, by bisection (power rises with the effect).
-fn solve_effect(test: Test, n: usize, alpha: f64, target: f64, k: usize) -> Option<f64> {
+fn solve_effect(test: Test, n: usize, o: Opts, target: f64, k: usize) -> Option<f64> {
     let top = match test {
         Test::Correlation => 0.9999,
         Test::OneProportion | Test::TwoProportions => std::f64::consts::PI,
         _ => 20.0,
     };
-    let pw = |e: f64| power_at(test, n, e, alpha, k).map(|p| p.power);
+    let pw = |e: f64| power_at(test, n, e, o, k).map(|p| p.power);
     if pw(top)? < target {
         return None;
     }
@@ -396,6 +431,15 @@ pub fn run(spec: &Spec) -> Result<ResultBundle> {
     if matches!(spec.solve_for, Solve::N | Solve::Effect) && !(spec.power > spec.alpha && spec.power < 1.0) {
         return bad("The power asked for must be above alpha and below 1.");
     }
+    if spec.one_sided && spec.test == Test::Anova {
+        return bad("The ANOVA F test has no one-sided form; leave One-sided off.");
+    }
+    if !(spec.ratio.is_finite() && spec.ratio > 0.0 && spec.ratio <= 100.0) {
+        return bad("The allocation ratio must be above 0 and at most 100.");
+    }
+    let two_groups = matches!(spec.test, Test::Independent | Test::TwoProportions);
+    let o = Opts { alpha: spec.alpha, one_sided: spec.one_sided, ratio: if two_groups { spec.ratio } else { 1.0 } };
+    let unequal = two_groups && (o.ratio - 1.0).abs() > 1e-12;
     let mut k = 2;
     let grouped = matches!(spec.test, Test::Independent | Test::Anova | Test::TwoProportions);
     // The standardized effect, and how it was given (or, in a sensitivity analysis, found).
@@ -407,7 +451,7 @@ pub fn run(spec: &Spec) -> Result<ResultBundle> {
             }
         }
         let n = spec.n.ok_or(Error::Invalid(format!("Give the sample size{}.", if grouped { " per group" } else { "" })))?;
-        let e = solve_effect(spec.test, n, spec.alpha, spec.power, k).ok_or(Error::Invalid("That sample size is too small for this test to reach that power with any effect.".into()))?;
+        let e = solve_effect(spec.test, n, o, spec.power, k).ok_or(Error::Invalid("That sample size is too small for this test to reach that power with any effect.".into()))?;
         (e, format!("by solving for the smallest Cohen's {} that {} {} detect with the power asked for", symbol(spec.test), n, if grouped { "cases per group" } else { "cases" }))
     } else { match (spec.test, spec.effect_size) {
         (Test::Anova, _) => {
@@ -455,16 +499,16 @@ pub fn run(spec: &Spec) -> Result<ResultBundle> {
     }
     let es_abs = es.abs();
     let point = match spec.solve_for {
-        Solve::N => solve_n(spec.test, es_abs, spec.alpha, spec.power, k).ok_or(Error::Invalid("No sample size up to 100 million reaches that power; the effect is too small.".into()))?,
+        Solve::N => solve_n(spec.test, es_abs, o, spec.power, k).ok_or(Error::Invalid("No sample size up to 100 million reaches that power; the effect is too small.".into()))?,
         Solve::Power | Solve::Effect => {
             let n = spec.n.ok_or(Error::Invalid(format!("Give the sample size{}.", if grouped { " per group" } else { "" })))?;
-            power_at(spec.test, n, es_abs, spec.alpha, k).ok_or(Error::Invalid("That sample size is too small for this test.".into()))?
+            power_at(spec.test, n, es_abs, o, k).ok_or(Error::Invalid("That sample size is too small for this test.".into()))?
         }
     };
     let sym = symbol(spec.test);
     let note = format!(
-        "Power analysis for {}{} at α = {}, with the effect given {given}. {}Equal group sizes. Computed by PrismStatistics.",
-        if spec.test == Test::Anova { "" } else { "a two-sided " },
+        "Power analysis for {}{} at α = {}, with the effect given {given}. {}{} Computed by PrismStatistics.",
+        if spec.test == Test::Anova { "" } else if spec.one_sided { "a one-sided " } else { "a two-sided " },
         if spec.test == Test::Anova { with_article(test_name(spec.test)) } else { test_name(spec.test).to_string() },
         apa::no_leading_zero(spec.alpha, 3).trim_end_matches('0').trim_end_matches('.'),
         match spec.test {
@@ -472,7 +516,8 @@ pub fn run(spec: &Spec) -> Result<ResultBundle> {
             Test::Anova => "Power from the noncentral F distribution with λ = f² × N. ",
             Test::Correlation => "Power from Fisher's z approximation with the critical r taken from the t distribution (as R's pwr.r.test). ",
             _ => "Power from the normal approximation on the arcsine scale (as R's pwr). ",
-        }
+        },
+        if unequal { format!("The second group is {} times the first (rounded up).", apa::plain(o.ratio)) } else { "Equal group sizes.".to_string() }
     );
     let title = match spec.solve_for {
         Solve::N => format!("Power Analysis: sample size for {}", with_article(test_name(spec.test))),
@@ -490,8 +535,9 @@ pub fn run(spec: &Spec) -> Result<ResultBundle> {
     set(&mut b, "total", point.total as f64);
     set(&mut b, "power", point.power);
     set(&mut b, "groups", if grouped { k as f64 } else { 1.0 });
+    set_text(&mut b, "sides", if spec.one_sided { "one-sided" } else { "two-sided" });
     let mut rows = vec![
-        vec![text("Test"), text(if spec.test == Test::Anova { test_name(spec.test).to_string() } else { format!("{} (two-sided)", test_name(spec.test)) })],
+        vec![text("Test"), text(if spec.test == Test::Anova { test_name(spec.test).to_string() } else { format!("{} ({})", test_name(spec.test), if spec.one_sided { "one-sided" } else { "two-sided" }) })],
         vec![text(format!("Effect size ({sym})")), num(es, 3)],
         vec![text("α"), num(spec.alpha, 3)],
     ];
@@ -501,7 +547,11 @@ pub fn run(spec: &Spec) -> Result<ResultBundle> {
     if spec.solve_for != Solve::Power {
         rows.push(vec![text("Power asked for"), num(spec.power, 3)]);
     }
-    if grouped {
+    if let (true, Some(n2)) = (unequal, point.n2) {
+        rows.push(vec![text("N in group 1"), count(point.n)]);
+        rows.push(vec![text("N in group 2"), count(n2)]);
+        set(&mut b, "n2", n2 as f64);
+    } else if grouped {
         rows.push(vec![text("N per group"), count(point.n)]);
     }
     rows.push(vec![text(if matches!(spec.test, Test::Paired) { "Pairs" } else { "Total N" }), count(point.total)]);
@@ -520,11 +570,11 @@ pub fn run(spec: &Spec) -> Result<ResultBundle> {
             continue;
         }
         seen.push(n);
-        if let Some(pt) = power_at(spec.test, n, es_abs, spec.alpha, k) {
+        if let Some(pt) = power_at(spec.test, n, es_abs, o, k) {
             curve.push(vec![count(pt.n), count(pt.total), num(pt.power, 3)]);
         }
     }
-    b.tables.push(Table { id: "curve".into(), title: "Power at other sample sizes".into(), columns: vec![if grouped { "N per group".into() } else { "N".into() }, "Total N".into(), "Power".into()], rows: curve, footnotes: Vec::new() });
+    b.tables.push(Table { id: "curve".into(), title: "Power at other sample sizes".into(), columns: vec![if unequal { "N in group 1".into() } else if grouped { "N per group".into() } else { "N".into() }, "Total N".into(), "Power".into()], rows: curve, footnotes: Vec::new() });
     match (spec.effect_source, spec.solve_for) {
         (EffectSource::ThisStudy, Solve::Power) => b.diagnostics.push(Diagnostic {
             id: "observed_power".into(),

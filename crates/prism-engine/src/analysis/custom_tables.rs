@@ -6,7 +6,9 @@
 //!
 //! Cases are left out block by block: a block (a row variable, or nested pair, against one column variable) uses the
 //! cases with valid values on its own variables, and, for a numeric variable, on that variable too. The total column
-//! uses every case valid on the row variables. Each table's footnote gives its cases.
+//! uses every case valid on the row variables, or, with a single column variable, the cases valid on it too, so the
+//! total is the sum of the columns and row percentages agree with it (PS-38). Each table's footnote gives its cases.
+//! Without column variables, numeric summaries run across the table, one column per statistic.
 
 use serde::{Deserialize, Serialize};
 
@@ -285,7 +287,14 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
             col_block_of.push(None);
         }
         // Whether a case is valid for a column's block: its row and that block's column variable.
-        let valid_in = |i: usize, block: Option<usize>| rb.of_case[i].is_some() && block.is_none_or(|b| cols[b].of_case[i].is_some());
+        // The total column of a single column variable uses its cases too, so it is the sum of the columns.
+        let valid_in = |i: usize, block: Option<usize>| {
+            rb.of_case[i].is_some()
+                && match block {
+                    Some(b) => cols[b].of_case[i].is_some(),
+                    None => cols.len() != 1 || cols[0].of_case[i].is_some(),
+                }
+        };
         let nr = rb.labels.len();
         let mut lead: Vec<String> = rb.title.clone();
         if lead.is_empty() {
@@ -343,6 +352,27 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
                     }
                 }
             }
+        } else if cols.is_empty() {
+            // No column variables: one line per category, a column per variable and statistic.
+            for r in 0..=nr {
+                if r == nr && !spec.totals {
+                    continue;
+                }
+                let mut row = label_cells((r < nr).then_some(r), "");
+                row.pop();
+                for (sname, _, sv) in &scales {
+                    let vals: Vec<f64> = (0..n_cases).filter(|&i| valid_in(i, None) && (r == nr || rb.of_case[i] == Some(r))).filter_map(|i| sv[i].value()).collect();
+                    for i in (0..n_cases).filter(|&i| valid_in(i, None) && (r == nr || rb.of_case[i] == Some(r)) && sv[i].value().is_some()) {
+                        used[i] = true;
+                    }
+                    for &stat in &spec.stats {
+                        let v = scale_value(stat, &vals);
+                        fields.push((format!("{sname}.{}.{}.{}", scale_key(stat), in_layer(if r < nr { rb.keys[r].as_str() } else { "total" }), col_keys[0]), v));
+                        row.push(if stat == ScaleStat::N { count(v as usize) } else if v.is_finite() { num(v, 2) } else { text("") });
+                    }
+                }
+                rows.push(row);
+            }
         } else {
             for r in 0..=nr {
                 if r == nr && !spec.totals {
@@ -377,12 +407,26 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
             }
         }
         let mut columns = lead.clone();
-        columns.push(String::new());
-        columns.extend(col_heads);
+        if cols.is_empty() && !scales.is_empty() {
+            let one = scales.len() == 1;
+            for (_, slabel, _) in &scales {
+                for &stat in &spec.stats {
+                    columns.push(if one { scale_name(stat).to_string() } else { format!("{slabel}: {}", scale_name(stat)) });
+                }
+            }
+        } else {
+            columns.push(String::new());
+            columns.extend(col_heads);
+        }
         let n_valid = (0..n_cases).filter(|&i| rb.of_case[i].is_some()).count();
         let mut foot = vec![format!("{n_valid} cases have valid values on the row variable{}.", if set.len() == 1 { "" } else { "s" })];
-        if !cols.is_empty() {
+        if cols.len() == 1 {
+            foot.push(format!("The columns and the total use the cases valid on {} too.", cols[0].title));
+        } else if !cols.is_empty() {
             foot.push("Each column variable's categories use the cases valid on it too; the total column uses every case valid on the rows.".into());
+        }
+        if cols.is_empty() && scales.len() == 1 {
+            foot.push(format!("The statistics are of {}.", scales[0].1));
         }
         if !scales.is_empty() {
             foot.push("Each numeric variable uses the cases with a valid value on it. SD is the sample standard deviation (n − 1).".into());

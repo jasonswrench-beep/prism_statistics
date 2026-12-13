@@ -439,8 +439,8 @@ fn run_one(ds: &Dataset, spec: &Spec, name: &str) -> Result<ResultBundle> {
         columns: vec!["Measure".into(), "Estimate".into(), format!("{lv} CI lower"), format!("{lv} CI upper")],
         // A negative ω² estimates an effect of zero: it is reported as 0, in the table and the paragraph alike (PS-76).
         rows: vec![
-            vec![text("Omega squared (ω²)"), num(a.omega_squared.max(0.0), 3), num(omega(lam_lo), 3), num(omega(lam_hi), 3)],
-            vec![text("Eta squared (η²)"), num(a.eta_squared, 3), num(eta(lam_lo), 3), num(eta(lam_hi), 3)],
+            vec![text("Omega squared (ω²)"), bare(a.omega_squared.max(0.0), 3), bare(omega(lam_lo), 3), bare(omega(lam_hi), 3)],
+            vec![text("Eta squared (η²)"), bare(a.eta_squared, 3), bare(eta(lam_lo), 3), bare(eta(lam_hi), 3)],
         ],
         footnotes: {
             let mut f = vec!["Both come from the conventional sums of squares. The intervals come from the noncentral F distribution (Steiger's method), each bound of the noncentrality turned into ω² or η² as the estimate is.".to_string()];
@@ -552,7 +552,7 @@ fn run_one(ds: &Dataset, spec: &Spec, name: &str) -> Result<ResultBundle> {
 use crate::result::Cell;
 
 impl PostHoc {
-    fn into_stats(self) -> Option<prismqda_stats::anova::PostHoc> {
+    pub(crate) fn into_stats(self) -> Option<prismqda_stats::anova::PostHoc> {
         match self {
             PostHoc::None => None,
             PostHoc::Tukey => Some(prismqda_stats::anova::PostHoc::Tukey),

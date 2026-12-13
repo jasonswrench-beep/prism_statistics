@@ -24,7 +24,7 @@ export interface Explanation {
   cautions: string[];
 }
 
-const numberOf = (c: ResultCell | undefined): number | null => (c && (c.kind === 'number' || c.kind === 'p' || c.kind === 'count') && Number.isFinite(c.value) ? c.value : null);
+const numberOf = (c: ResultCell | undefined): number | null => (c && (c.kind === 'number' || c.kind === 'bare' || c.kind === 'p' || c.kind === 'count') && Number.isFinite(c.value) ? c.value : null);
 const textOf = (c: ResultCell | undefined): string | null => (c && c.kind === 'text' && c.text.trim() ? c.text.trim() : null);
 
 /** The level named in a heading such as "95% CI lower". */

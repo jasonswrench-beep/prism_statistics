@@ -264,6 +264,16 @@ pub fn num(value: f64, decimals: u8) -> Cell {
     }
 }
 
+/// A proportion with `decimals` places, written without a leading zero (APA), or an empty cell when it couldn't be
+/// computed.
+pub fn bare(value: f64, decimals: u8) -> Cell {
+    if value.is_finite() {
+        Cell::Bare { value, decimals }
+    } else {
+        Cell::Empty
+    }
+}
+
 /// An interval bound: a number, or ∞ for the open end of a one-sided interval.
 pub fn bound(value: f64, decimals: u8) -> Cell {
     if value.is_infinite() {

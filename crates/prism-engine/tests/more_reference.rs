@@ -317,7 +317,7 @@ fn logistic_regression() {
 #[test]
 fn canonical_correlation() {
     let r = r();
-    let b = canonical::run(&preview(), &canonical::Spec { set1: vec!["pre".into(), "post".into()], set2: vec!["hours".into(), "score".into(), "sex".into()] }).unwrap();
+    let b = canonical::run(&preview(), &canonical::Spec { set1: vec!["pre".into(), "post".into()], set2: vec!["hours".into(), "score".into(), "sex".into()], name1: None, name2: None, redundancy: true }).unwrap();
     assert!(b.is_ok(), "{:?}", b.status);
     close(f(&b, "n"), &r["cc.n"], 0.0);
     close(f(&b, "functions"), &serde_json::json!(2), 0.0);
@@ -334,14 +334,22 @@ fn canonical_correlation() {
     }
     let text = paragraph(&b).unwrap();
     assert!(text.contains("The first canonical correlation was *r*<sub>c</sub> = .16. The full model (all functions together) was not significant, Wilks' λ = .97, *F*(6, 102) = 0.24, *p* = .962."), "{text}");
-    assert!(canonical::run(&preview(), &canonical::Spec { set1: vec!["pre".into()], set2: vec!["post".into()] }).is_err());
+    // Variance explained and redundancy (PS-80), as mean squared structure coefficients from R's cancor, times r².
+    for (key, want) in [("fn.1.own1", 0.144729407378592), ("fn.1.red1", 0.00389477086602359), ("fn.1.own2", 0.368131436286375), ("fn.1.red2", 0.00990667770209964), ("fn.2.own1", 0.855270592621407), ("fn.2.red2", 0.000173874011006076)] {
+        close(f(&b, key), &serde_json::json!(want), 1e-9);
+    }
+    // Named sets name the tables and the paragraph.
+    let named = canonical::run(&preview(), &canonical::Spec { set1: vec!["pre".into(), "post".into()], set2: vec!["hours".into(), "score".into(), "sex".into()], name1: Some("Test scores".into()), name2: Some("Background".into()), redundancy: true }).unwrap();
+    assert!(named.tables.iter().any(|t| t.title == "Standardized canonical coefficients: Test scores"));
+    assert!(paragraph(&named).unwrap().contains("between Test scores ("), "{:?}", paragraph(&named));
+    assert!(canonical::run(&preview(), &canonical::Spec { set1: vec!["pre".into()], set2: vec!["post".into()], name1: None, name2: None, redundancy: true }).is_err());
 }
 
 #[test]
 fn power_and_sample_size() {
     use power::{Solve, Spec, Test};
     let r = r();
-    let spec = |test: Test, es: f64| Spec { test, solve_for: Solve::N, effect_size: Some(es), mean_difference: None, sd: None, means: None, groups: None, p1: None, p2: None, alpha: 0.05, power: 0.80, n: None, effect_source: Default::default() };
+    let spec = |test: Test, es: f64| Spec { test, solve_for: Solve::N, effect_size: Some(es), mean_difference: None, sd: None, means: None, groups: None, p1: None, p2: None, alpha: 0.05, power: 0.80, n: None, effect_source: Default::default(), one_sided: false, ratio: 1.0 };
     let check = |s: &Spec, n: &str, pw: &str| {
         let b = power::run(s).unwrap();
         close(f(&b, "n"), &r[n], 0.0);
@@ -382,6 +390,27 @@ fn power_and_sample_size() {
     // Observed power is flagged when the effect is the study's own.
     let obs = power::run(&Spec { solve_for: Solve::Power, n: Some(50), effect_source: power::EffectSource::ThisStudy, ..spec(Test::Independent, 0.4) }).unwrap();
     assert!(obs.diagnostics.iter().any(|d| d.id == "observed_power" && d.state == prism_engine::result::DiagnosticState::ReviewNeeded));
+    // One-sided tests and unequal groups (PS-42), against R's power.t.test and pwr 1.3 (alternative "greater").
+    let pw = |s: Spec| f(&power::run(&s).unwrap(), "power");
+    let os = |test: Test, es: f64, n: usize, ratio: f64| Spec { solve_for: Solve::Power, n: Some(n), one_sided: true, ratio, ..spec(test, es) };
+    let near = |got: f64, want: f64| assert!((got - want).abs() < 1e-7, "{got} vs {want}");
+    near(pw(os(Test::Independent, 0.5, 30, 1.0)), 0.606025327886807);
+    near(pw(os(Test::OneSample, 0.5, 20, 1.0)), 0.695149338244658);
+    near(pw(os(Test::Correlation, 0.3, 50, 1.0)), 0.691139485379656);
+    near(pw(os(Test::OneProportion, 0.3, 50, 1.0)), 0.683129043080007);
+    near(pw(os(Test::TwoProportions, 0.3, 50, 1.0)), 0.442413220250123);
+    near(pw(os(Test::Independent, 0.5, 30, 2.0)), 0.717006084865331);
+    near(pw(Spec { one_sided: false, ..os(Test::Independent, 0.5, 30, 2.0) }), 0.599361091036307);
+    near(pw(os(Test::TwoProportions, 0.4, 40, 2.0)), 0.663026609355368);
+    near(pw(Spec { one_sided: false, ..os(Test::TwoProportions, 0.4, 40, 2.0) }), 0.542089322630643);
+    // power.t.test(delta = .5, sd = 1, power = .8, alternative = "one.sided")$n = 50.15, so 51 per group.
+    let need = power::run(&Spec { one_sided: true, ..spec(Test::Independent, 0.5) }).unwrap();
+    assert_eq!(f(&need, "n"), 51.0);
+    assert!(paragraph(&need).unwrap().contains("a one-sided independent-samples t test"), "{:?}", paragraph(&need));
+    let uneq = power::run(&Spec { solve_for: Solve::Power, n: Some(30), ratio: 2.0, ..spec(Test::Independent, 0.5) }).unwrap();
+    assert_eq!((f(&uneq, "n2"), f(&uneq, "total")), (60.0, 90.0));
+    assert!(paragraph(&uneq).unwrap().contains("30 and 60 participants in the two groups (*N* = 90)"), "{:?}", paragraph(&uneq));
+    assert!(power::run(&Spec { one_sided: true, groups: Some(3), ..spec(Test::Anova, 0.25) }).is_err());
 }
 
 #[test]
@@ -425,9 +454,18 @@ fn classic_nonparametric_tests() {
     close(f(s, "pos"), &r["sign.pos"], 0.0);
     close(f(s, "p"), &r["sign.p"], 1e-9);
 
-    let m = &classic_np::median_test(&ds, &classic_np::GroupsSpec { dependent: vec!["score".into()], factor: "cond".into() }).unwrap()[0];
+    let m = &classic_np::median_test(&ds, &classic_np::GroupsSpec { dependent: vec!["score".into()], factor: "cond".into(), ties: Default::default() }).unwrap()[0];
     close(f(m, "chi2"), &r["med.chi2"], TOL);
     close(f(m, "p"), &r["med.p"], 1e-9);
+    // One score equals the median: Checks say where it went, and the options count it above or leave it out, as
+    // chisq.test(table(score >= med, cond)) and the same without the tied score give (PS-140).
+    assert_eq!(f(m, "tied"), 1.0);
+    assert!(m.diagnostics.iter().any(|d| d.id == "ties" && d.message.contains("counted with the values below")));
+    let above = &classic_np::median_test(&ds, &classic_np::GroupsSpec { dependent: vec!["score".into()], factor: "cond".into(), ties: classic_np::MedianTies::Above }).unwrap()[0];
+    assert!((f(above, "chi2") - 9.21453201970443).abs() < 1e-10 && (f(above, "p") - 0.00997906370841204).abs() < 1e-12);
+    assert_eq!(above.tables[0].columns[1], "At or above");
+    let drop = &classic_np::median_test(&ds, &classic_np::GroupsSpec { dependent: vec!["score".into()], factor: "cond".into(), ties: classic_np::MedianTies::Drop }).unwrap()[0];
+    assert!((f(drop, "chi2") - 8.97777777777778).abs() < 1e-10 && (f(drop, "p") - 0.0112331181204891).abs() < 1e-12);
 
     let k = &classic_np::ks2(&ds, &classic_np::Ks2Spec { test_variables: vec!["score".into()], grouping_variable: "sex".into(), groups: (1.0, 2.0) }).unwrap()[0];
     close(f(k, "D"), &r["ks.D"], TOL);
@@ -590,7 +628,7 @@ fn hierarchical_regression_with_a_centered_interaction() {
         blocks: vec![regression::Block { covariates: vec![], factors: vec![regression::Factor { name: "cond".into(), reference: None }] }],
         interactions: vec![("hours".into(), "cond".into())],
         center: true,
-        plots: true, robust: Default::default(), bayes: Default::default(), prior_scale: Default::default(), };
+        plots: true, robust: Default::default(), bayes: Default::default(), prior_scale: Default::default(), leave_out: Vec::new() };
     let b = regression::run(&preview(), &spec).unwrap();
     assert!(b.is_ok(), "{:?}", b.status);
     close(f(&b, "blocks"), &serde_json::json!(3), 0.0);
@@ -1245,6 +1283,14 @@ fn ordinal_multinomial_and_count_regression() {
     close(f(&or, "term.2.brant.chi2"), &serde_json::json!(0.475126906663215), 1e-6);
     assert_eq!(or.diagnostics.iter().find(|d| d.id == "parallel").unwrap().state, prism_engine::result::DiagnosticState::NoConcernDetected);
     assert!(paragraph(&or).unwrap().contains("ordinal"));
+    // Predicted probabilities at typical profiles (PS-99): predict(polr, newdata, type = "probs") with hours at its
+    // mean, 1 SD below and above, and sex 2, and the same from multinom.
+    let want_or = [[0.436788898559200, 0.336838406707007, 0.226372694733793], [0.382089905622686, 0.349445186145707, 0.268464908231607], [0.493069948307660, 0.317756631142506, 0.189173420549834], [0.218733620006213, 0.333586773803481, 0.447679606190306]];
+    for (r, row) in want_or.iter().enumerate() {
+        for (j, v) in row.iter().enumerate() {
+            close(f(&or, &format!("prob.{}.{}", r + 1, j + 1)), &serde_json::json!(v), 1e-6);
+        }
+    }
     let mn = glm_more::multinomial(&ds, &spec(serde_json::json!({ "dependent": "cond", "covariates": ["hours"], "factors": [{ "name": "sex" }] }))).unwrap();
     // The checks (PS-99, PS-198): cases per category and no separation in this model.
     let size = mn.diagnostics.iter().find(|d| d.id == "size").unwrap();
@@ -1256,6 +1302,12 @@ fn ordinal_multinomial_and_count_regression() {
     close(f(&mn, "loglik"), &r["mn.ll"], 1e-9);
     close(f(&mn, "lr.1.chi2"), &r["mn.lr.hours"], 1e-6);
     assert!(paragraph(&mn).unwrap().contains("multinomial"));
+    let want_mn = [[0.417392795370527, 0.377796308082897, 0.204810896546576], [0.350154878390308, 0.416304830989313, 0.233540290620379], [0.487782642563595, 0.336124829669270, 0.176092527767135], [0.241594860236508, 0.288908195777986, 0.469496943985506]];
+    for (r, row) in want_mn.iter().enumerate() {
+        for (j, v) in row.iter().enumerate() {
+            close(f(&mn, &format!("prob.{}.{}", r + 1, j + 1)), &serde_json::json!(v), 1e-6);
+        }
+    }
     let mut cd = preview();
     prism_engine::data_ops::compute(&mut cd, "cnt", "round(hours)", None, false, None).unwrap();
     let po = glm_more::count(&cd, &spec(serde_json::json!({ "dependent": "cnt", "covariates": ["pre"], "factors": [{ "name": "sex" }] }))).unwrap();
@@ -1354,9 +1406,25 @@ fn linear_mixed_models() {
     close(f(&m2, "re.2.var"), &r["lmm2.tau11"], 1e-4);
     close(f(&m2, "re.cor.1.2"), &r["lmm2.cor"], 1e-3);
     close(f(&m2, "sigma2"), &r["lmm2.sigma2"], 1e-5);
+    // PS-157: a balanced growth model (made-up data: 40 people at four times, two groups, random intercepts and
+    // slopes). lmerTest gives Satterthwaite df 37.99976630 for the intercept and 37.99995635 for time; the derivatives
+    // are taken as lmerTest takes them, so they agree to about 1e-3 (38.04 before).
+    let (growth, _) = read_file(&reference_dir().join("growth_data.csv")).unwrap();
+    let g = mixed::run(&growth, &serde_json::from_value(serde_json::json!({ "dependent": "qual", "covariates": ["time", "pair", "time_pair"], "group": "id", "random_slopes": ["time"] })).unwrap()).unwrap();
+    assert!((f(&g, "b0.df") - 37.99976630).abs() < 1e-3, "{}", f(&g, "b0.df"));
+    assert!((f(&g, "term.1.df") - 37.99995635).abs() < 1e-3, "{}", f(&g, "term.1.df"));
+    assert!((f(&g, "term.1.se") - 0.5469704834).abs() < 1e-5, "{}", f(&g, "term.1.se"));
     let m3 = run(serde_json::json!({ "dependent": "Reaction", "covariates": ["Days"], "group": "Subject", "reml": false }));
     close(f(&m3, "deviance"), &r["lmm3.dev"], 1e-9);
     close(f(&m3, "re.1.var"), &r["lmm3.tau"], 1e-6);
+    // Likelihood-ratio tests by ML whatever the fit (PS-155): R's drop1(lmer(..., REML = FALSE), test = "Chisq") gives
+    // 116.4624150678 for Days with a random intercept and 23.53653747313 with a random slope of Days kept.
+    for m in [&m1, &m3] {
+        assert!((f(m, "lrt.1.chi2") - 116.4624150678).abs() < 1e-5, "{}", f(m, "lrt.1.chi2"));
+        assert_eq!(f(m, "lrt.1.df"), 1.0);
+    }
+    assert!((f(&m2, "lrt.1.chi2") - 23.53653747313).abs() < 1e-3, "{}", f(&m2, "lrt.1.chi2"));
+    assert!(m1.tables.iter().any(|t| t.id == "lrt" && t.footnotes[0].contains("estimates above are REML")));
     assert!(paragraph(&m2).unwrap().contains("mixed"));
     // The paragraph gives the slope's SD and its correlation with the intercept, as lme4's VarCorr prints them.
     let text = paragraph(&m2).unwrap();
@@ -1602,6 +1670,13 @@ fn survival_and_roc() {
     // Survival at chosen times, as summary(survfit(...), times = c(100, 365)): 0.863968967645244 with 196 at risk and
     // 31 events, then 0.409241624460064, 65 and 90.
     let at = survival::km(&lung, &serde_json::from_value(serde_json::json!({ "time": "time", "status": "status", "events": [2], "times": [100, 365] })).unwrap()).unwrap();
+    // Confidence bands (PS-167): one shaded outline per group, drawn before the curves, and said in the alt text.
+    let banded = survival::km(&lung, &serde_json::from_value(serde_json::json!({ "time": "time", "status": "status", "events": [2], "group": "sex", "bands": true })).unwrap()).unwrap();
+    let kmc = banded.charts.iter().find(|c| c.id == "km").unwrap();
+    assert_eq!(kmc.svg.matches("<polygon").count(), 2);
+    assert!(kmc.svg.find("<polygon").unwrap() < kmc.svg.find("<polyline").unwrap());
+    assert!(kmc.alt.contains("pointwise 95% confidence interval"), "{}", kmc.alt);
+    assert!(!km.charts[0].svg.contains("<polygon"));
     close(f(&at, "group.1.at.1.surv"), &serde_json::json!(0.863968967645244), 1e-12);
     close(f(&at, "group.1.at.2.surv"), &serde_json::json!(0.409241624460064), 1e-12);
     close(f(&at, "group.1.at.1.risk"), &serde_json::json!(196.0), 0.0);
@@ -1664,6 +1739,13 @@ fn time_series() {
     close(f(&hw, "alpha"), &r["hw.alpha"], 1e-3);
     close(f(&hw, "sse"), &r["hw.sse"], 1e-6);
     close(f(&hw, "level"), &r["hw.level"], 1e-4);
+    // Prediction intervals as R's predict(HoltWinters(Nile, beta = FALSE, gamma = FALSE), 2, prediction.interval = TRUE);
+    // α differs from R's in the fourth decimal, so the bounds agree to about 1e-4 (PS-185).
+    let rel = |got: f64, want: f64| assert!((got - want).abs() / want < 2e-4, "{got} vs {want}");
+    rel(f(&hw, "forecast.1.upper"), 1086.59652806984);
+    rel(f(&hw, "forecast.2.lower"), 515.049384691068);
+    assert_eq!(hw.tables.iter().find(|t| t.id == "forecast").unwrap().rows.len(), 2);
+    assert_eq!(a.tables[0].columns.len(), 5);
     let ar = timeseries::run_arima(&lh, &serde_json::from_value(serde_json::json!({ "variable": "level", "p": 1, "q": 1 })).unwrap()).unwrap();
     close(f(&ar, "ar1.est"), &r["ar.ar1"], 1e-5);
     close(f(&ar, "ma1.est"), &r["ar.ma1"], 1e-5);
@@ -1677,6 +1759,8 @@ fn time_series() {
     close(f(&a2, "sigma2"), &r["ar2.sigma2"], 1e-6);
     close(f(&a2, "forecast.1"), &r["ar2.f1"], 1e-6);
     close(f(&a2, "forecast.3.se"), &r["ar2.f3.se"], 1e-5);
+    assert!(a2.charts.iter().any(|c| c.id == "series" && c.alt.contains("3 forecasts")), "{:?}", a2.charts.iter().map(|c| &c.alt).collect::<Vec<_>>());
+    assert!(ar.charts.iter().any(|c| c.id == "series"));
     for b in [&a, &hw, &ar] {
         assert!(paragraph(b).is_some(), "{}", b.title);
     }

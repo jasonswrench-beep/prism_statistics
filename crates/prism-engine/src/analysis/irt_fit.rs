@@ -24,6 +24,10 @@ pub struct Model<'a> {
     pub k: &'a [usize],
     pub a: Vec<f64>,
     pub d: Vec<Vec<f64>>,
+    /// Each item's lower asymptote (0 but in the 3PL).
+    pub g: Vec<f64>,
+    /// Whether the lower asymptotes are estimated (the 3PL).
+    pub guessing: bool,
     pub var: f64,
     /// Whether the slopes are estimated (not in the Rasch model).
     pub slopes_estimated: bool,
@@ -44,17 +48,17 @@ fn sigmoid(x: f64) -> f64 {
     1.0 / (1.0 + (-x).exp())
 }
 
-/// Category probabilities of one item at θ.
-fn probs(a: f64, d: &[f64], t: f64) -> Vec<f64> {
+/// Category probabilities of one item at θ, with lower asymptote g.
+fn probs(a: f64, d: &[f64], g: f64, t: f64) -> Vec<f64> {
     let mut c = vec![1.0];
-    c.extend(d.iter().map(|dk| sigmoid(a * t + dk)));
+    c.extend(d.iter().map(|dk| g + (1.0 - g) * sigmoid(a * t + dk)));
     c.push(0.0);
     (0..c.len() - 1).map(|k| c[k] - c[k + 1]).collect()
 }
 
 impl Model<'_> {
     fn item_params(&self, j: usize) -> usize {
-        self.d[j].len() + usize::from(self.slopes_estimated)
+        self.d[j].len() + usize::from(self.slopes_estimated) + usize::from(self.guessing)
     }
 
     fn est_params(&self) -> usize {
@@ -65,8 +69,11 @@ impl Model<'_> {
     fn moments(&self, j: usize, shift: Option<(usize, f64)>, th: &[f64]) -> (Vec<f64>, Vec<f64>) {
         let mut a = self.a[j];
         let mut d = self.d[j].clone();
+        let mut g = self.g[j];
         if let Some((i, h)) = shift {
-            if self.slopes_estimated {
+            if self.guessing && i + 1 == self.item_params(j) {
+                g += h;
+            } else if self.slopes_estimated {
                 if i == 0 {
                     a += h;
                 } else {
@@ -78,7 +85,7 @@ impl Model<'_> {
         }
         th.iter()
             .map(|&t| {
-                let p = probs(a, &d, t);
+                let p = probs(a, &d, g, t);
                 let m1: f64 = p.iter().enumerate().map(|(k, pk)| k as f64 * pk).sum();
                 let m2: f64 = p.iter().enumerate().map(|(k, pk)| (k * k) as f64 * pk).sum();
                 (m1, m2)
@@ -321,7 +328,7 @@ pub fn m2(model: &Model, patterns: &[Vec<usize>], counts: &[f64]) -> Option<M2> 
                 .collect()
         })
         .collect();
-    let null = Model { k: model.k, a: vec![0.0; j], d: null_d, var: 1.0, slopes_estimated: false, group_params: 0 };
+    let null = Model { k: model.k, a: vec![0.0; j], d: null_d, g: vec![0.0; j], guessing: false, var: 1.0, slopes_estimated: false, group_params: 0 };
     let (ne, nxi, ndelta, _, _) = margins(&null, &th, &w);
     let null_m2 = quadratic(n, &obs, &ne, &nxi, &ndelta);
     let null_df = obs.len() as f64 - null.est_params() as f64;
@@ -361,7 +368,7 @@ pub fn s_x2(model: &Model, patterns: &[Vec<usize>], counts: &[f64]) -> Vec<Optio
     let j = model.k.len();
     let n: f64 = counts.iter().sum();
     let (th, w) = grid(model.var);
-    let cat: Vec<Vec<Vec<f64>>> = (0..j).map(|i| th.iter().map(|&t| probs(model.a[i], &model.d[i], t)).collect()).collect();
+    let cat: Vec<Vec<Vec<f64>>> = (0..j).map(|i| th.iter().map(|&t| probs(model.a[i], &model.d[i], model.g[i], t)).collect()).collect();
     let top: usize = model.k.iter().map(|k| k - 1).sum();
     let all: Vec<usize> = (0..j).collect();
     let l_all: Vec<Vec<f64>> = (0..QUAD).map(|q| lord_wingersky(&cat, &all, q)).collect();

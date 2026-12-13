@@ -721,6 +721,83 @@ fn curves_chart(points: &[(f64, f64)], draw_points: bool, curves: &[(String, Vec
     close(fr.out)
 }
 
+/// Names written beside points of a chart already drawn, placed by the scales the chart records (half-normal plots
+/// name their active effects, PS-178). A name that would crowd the one before moves down a line.
+pub fn label_points(svg: &str, labels: &[((f64, f64), String)]) -> String {
+    let scale = |axis: char| -> Option<[f64; 4]> {
+        let tag = format!("<!--scale:{axis} ");
+        let i = svg.find(&tag)? + tag.len();
+        let rest = &svg[i..svg[i..].find("-->")? + i];
+        let v: Vec<f64> = rest.split_whitespace().filter_map(|t| t.parse().ok()).collect();
+        (v.len() == 4).then(|| [v[0], v[1], v[2], v[3]])
+    };
+    let (Some(xs), Some(ys)) = (scale('x'), scale('y')) else { return svg.to_string() };
+    let at = |s: [f64; 4], v: f64| s[2] + (v - s[0]) / (s[1] - s[0]) * (s[3] - s[2]);
+    let mut spots: Vec<(f64, f64, &str)> = labels.iter().map(|((x, y), n)| (at(xs, *x), at(ys, *y), n.as_str())).collect();
+    spots.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let mut out = String::from("<g fill=\"#000\" font-size=\"11\" paint-order=\"stroke\" stroke=\"#FFFFFF\" stroke-width=\"3\" stroke-linejoin=\"round\">");
+    let mut last = f64::NEG_INFINITY;
+    for (x, y, name) in spots {
+        let ty = (y + 4.0).max(last + 12.0);
+        last = ty;
+        let right = x + 8.0 + 6.5 * name.chars().count() as f64 > xs[3];
+        let _ = write!(out, "<text x=\"{:.2}\" y=\"{ty:.2}\" text-anchor=\"{}\">{}</text>", if right { x - 7.0 } else { x + 7.0 }, if right { "end" } else { "start" }, esc(name));
+    }
+    out.push_str("</g>");
+    svg.replacen("</svg>", &format!("{out}</svg>"), 1)
+}
+
+/// Contour lines of a surface on a grid (`z[row][col]` at `ys[row]`, `xs[col]`), by marching squares, each level
+/// labeled once; `mark` puts a cross at a point (a stationary point) when it lies on the plot.
+pub fn contour(xs: &[f64], ys: &[f64], z: &[Vec<f64>], levels: &[f64], mark: Option<(f64, f64)>, xlabel: &str, ylabel: &str, alt: &str) -> String {
+    let xt = ticks(xs[0], xs[xs.len() - 1], 6);
+    let yt = ticks(ys[0], ys[ys.len() - 1], 6);
+    let mut fr = frame(alt, &xt, &yt, xlabel, ylabel);
+    let halo = "paint-order=\"stroke\" stroke=\"#FFFFFF\" stroke-width=\"3\" stroke-linejoin=\"round\"";
+    let mut labels = String::new();
+    for &lv in levels {
+        let mut segs: Vec<((f64, f64), (f64, f64))> = Vec::new();
+        for r in 0..ys.len() - 1 {
+            for c in 0..xs.len() - 1 {
+                // Corners in order around the cell, and the crossings on its four edges.
+                let corner = [(xs[c], ys[r], z[r][c]), (xs[c + 1], ys[r], z[r][c + 1]), (xs[c + 1], ys[r + 1], z[r + 1][c + 1]), (xs[c], ys[r + 1], z[r + 1][c])];
+                let mut cross = Vec::new();
+                for e in 0..4 {
+                    let (a, b) = (corner[e], corner[(e + 1) % 4]);
+                    if (a.2 - lv) * (b.2 - lv) < 0.0 {
+                        let t = (lv - a.2) / (b.2 - a.2);
+                        cross.push((a.0 + t * (b.0 - a.0), a.1 + t * (b.1 - a.1)));
+                    }
+                }
+                if cross.len() >= 2 {
+                    segs.push((cross[0], cross[1]));
+                }
+                if cross.len() == 4 {
+                    segs.push((cross[2], cross[3]));
+                }
+            }
+        }
+        if segs.is_empty() {
+            continue;
+        }
+        fr.out.push_str("<g stroke=\"#000\" stroke-width=\"1.25\">");
+        for (a, b) in &segs {
+            let _ = write!(fr.out, "<line x1=\"{:.2}\" y1=\"{:.2}\" x2=\"{:.2}\" y2=\"{:.2}\"/>", fr.x.at(a.0), fr.y.at(a.1), fr.x.at(b.0), fr.y.at(b.1));
+        }
+        fr.out.push_str("</g>");
+        let (a, b) = segs[segs.len() / 2];
+        let _ = write!(labels, "<text x=\"{:.2}\" y=\"{:.2}\" font-size=\"10\" text-anchor=\"middle\" fill=\"#000\" {halo}>{}</text>", fr.x.at((a.0 + b.0) / 2.0), fr.y.at((a.1 + b.1) / 2.0) + 3.0, crate::apa::plain(lv));
+    }
+    fr.out.push_str(&labels);
+    if let Some((mx, my)) = mark {
+        if mx >= xt[0] && mx <= xt[xt.len() - 1] && my >= yt[0] && my <= yt[yt.len() - 1] {
+            let (px, py) = (fr.x.at(mx), fr.y.at(my));
+            let _ = write!(fr.out, "<path d=\"M{:.2} {:.2}L{:.2} {:.2}M{:.2} {:.2}L{:.2} {:.2}\" stroke=\"#000\" stroke-width=\"2\"/>", px - 6.0, py - 6.0, px + 6.0, py + 6.0, px - 6.0, py + 6.0, px + 6.0, py - 6.0);
+        }
+    }
+    close(fr.out)
+}
+
 /// A line through points, with an optional diagonal from (0, 0) to (1, 1) (an ROC curve).
 pub fn line_xy(points: &[(f64, f64)], diagonal: bool, xlabel: &str, ylabel: &str, alt: &str) -> String {
     let (x0, x1) = bounds(points.iter().map(|p| p.0)).unwrap_or((0.0, 1.0));
@@ -1508,6 +1585,29 @@ pub fn add_ticks(svg: &str, points: &[(f64, f64)]) -> String {
     }
 }
 
+/// Shaded bands on a chart already drawn with numeric axes, such as a survival curve's pointwise confidence interval
+/// (PS-167): each band is an outline of (x, y) points, filled light gray and see-through so curves still show.
+pub fn add_bands(svg: &str, bands: &[Vec<(f64, f64)>]) -> String {
+    let scale = |axis: &str| -> Option<Scale> {
+        let tag = format!("<!--scale:{axis} ");
+        let i = svg.find(&tag)? + tag.len();
+        let v: Vec<f64> = svg[i..svg[i..].find("-->")? + i].split_whitespace().filter_map(|x| x.parse().ok()).collect();
+        (v.len() == 4).then(|| Scale { d0: v[0], d1: v[1], p0: v[2], p1: v[3] })
+    };
+    let (Some(xs), Some(ys)) = (scale("x"), scale("y")) else { return svg.to_string() };
+    let mut g = String::from("<g fill=\"#808080\" fill-opacity=\"0.2\" stroke=\"none\">");
+    for band in bands.iter().filter(|b| b.len() >= 3) {
+        let pts: Vec<String> = band.iter().filter(|p| p.0.is_finite() && p.1.is_finite()).map(|(x, y)| format!("{:.2},{:.2}", xs.at(*x), ys.at(*y))).collect();
+        let _ = write!(g, "<polygon points=\"{}\"/>", pts.join(" "));
+    }
+    g.push_str("</g>");
+    // Behind the curves: just after the axes' scale notes, which come before anything is drawn in the plot.
+    match svg.find("<!--scale:x ").or_else(|| svg.find("<!--scale:y ")).and_then(|i| svg[i..].find("-->").map(|j| i + j + 3)) {
+        Some(at) => format!("{}{g}{}", &svg[..at], &svg[at..]),
+        None => svg.replacen("</svg>", &format!("{g}</svg>"), 1),
+    }
+}
+
 /// One path of a mediation diagram: its coefficient and p value.
 pub struct PathCoef {
     pub b: f64,
@@ -1566,8 +1666,13 @@ pub fn mediation_diagram(x: &str, mediators: &[(String, PathCoef, PathCoef)], y:
 }
 
 /// A line through the mean at each category, in order, with a marker at each and optional error bars (lower, upper).
-pub fn means_line(cats: &[(String, f64)], errors: Option<&[(f64, f64)]>, xlabel: &str, ylabel: &str, alt: &str) -> String {
+/// `observed` is the lowest and highest value the means come from: error bars that pass it are cut at the axis, so a
+/// 0–10 rating isn't drawn on an axis running to 12 (PS-24).
+pub fn means_line(cats: &[(String, f64)], errors: Option<&[(f64, f64)]>, observed: Option<(f64, f64)>, xlabel: &str, ylabel: &str, alt: &str) -> String {
     let (lo, hi) = bounds(cats.iter().map(|c| c.1).chain(errors.into_iter().flatten().flat_map(|e| [e.0, e.1]))).unwrap_or((0.0, 1.0));
+    let (lo, hi) = observed.map_or((lo, hi), |(a, b)| (lo.max(a), hi.min(b)));
+    let errors: Option<Vec<(f64, f64)>> = errors.map(|e| e.iter().map(|(a, b)| (a.max(lo), b.min(hi))).collect());
+    let errors = errors.as_deref();
     let yt = ticks(lo, hi, 6);
     let ys = Scale { d0: yt[0], d1: yt[yt.len() - 1], p0: HEIGHT - BOTTOM, p1: TOP };
     let mut out = open(alt);

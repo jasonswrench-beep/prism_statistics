@@ -30,7 +30,7 @@ The note under the chart begins with why it was chosen. A mix that fits none of 
 - **Correlation heatmap**: the Pearson correlation of every pair, each from the cases with both values. A cell's shade grows with the size of r, and r is written in every cell, so the shade is never the only sign of it.
 
 ## Options
-- **Error bars** (bar and line charts of means): **Confidence intervals (default)** at the **Confidence interval (%)** you set, **±1 standard error**, **±1 standard deviation**, or **None**. The note, the table and the description all say which.
+- **Error bars** (bar and line charts of means): **Confidence intervals (default)** at the **Confidence interval (%)** you set, **±1 standard error**, **±1 standard deviation**, or **None**. The note, the table and the description all say which. On a line chart the vertical axis stays within the values observed: an error bar that passes the lowest or highest value is cut at the axis, and the chart's description and the table say so and give it whole.
 - **Normal curve** (histogram) and **Fit line** (scatterplot).
 - **Title**, **Horizontal axis title** and **Vertical axis title**: your own, in place of the ones made from the variable labels.
 

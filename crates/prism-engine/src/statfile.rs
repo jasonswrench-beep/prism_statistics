@@ -73,6 +73,9 @@ impl Notes {
 fn assemble(name: &str, cols: Vec<Incoming>, notes: Notes) -> Result<(Dataset, ImportReport)> {
     let mut report = ImportReport::default();
     let mut ds = Dataset::new(name);
+    // Variables the file gives no measurement level (PS-18): as with a text file, an identifier becomes nominal and
+    // columns of a few codes stay scale but are named, so Data Health can change them.
+    let (mut nominal, mut codes) = (Vec::new(), Vec::new());
     for (i, c) in cols.into_iter().enumerate() {
         let used = unique_name(&ds, &c.name, i);
         if used != c.name {
@@ -102,7 +105,27 @@ fn assemble(name: &str, cols: Vec<Incoming>, notes: Notes) -> Result<(Dataset, I
         v.notes = c.notes;
         if let Some(m) = c.measure {
             v.measure = m;
+        } else if let Some(Column::Numeric(col)) = ds.find(&used).map(|j| &ds.columns[j]) {
+            let vals: Vec<f64> = col.iter().flatten().copied().collect();
+            if crate::health::looks_like_identifier(&used, &vals) {
+                nominal.push(used.clone());
+            } else if crate::health::two_codes(&vals) || crate::health::few_codes(&vals) {
+                codes.push(used.clone());
+            }
         }
+    }
+    for n in &nominal {
+        ds.variable_mut(n)?.measure = Measure::Nominal;
+    }
+    let first = |names: &[String]| {
+        let (shown, rest) = names.split_at(names.len().min(6));
+        format!("{}{}", shown.join(", "), if rest.is_empty() { String::new() } else { format!(" and {} more", rest.len()) })
+    };
+    if !nominal.is_empty() {
+        report.notes.push(format!("The file saves no measurement level for some variables. Measured as nominal (identifiers): {}.", first(&nominal)));
+    }
+    if !codes.is_empty() {
+        report.notes.push(format!("The file saves no measurement level for some variables, so they are measured as scale; these hold only a few codes: {}. If they are categories or ratings, Data Health can set that (Chart Builder and some analyses use it).", first(&codes)));
     }
     report.rows = ds.n_rows();
     report.variables = ds.variables.len();

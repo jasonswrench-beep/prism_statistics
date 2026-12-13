@@ -290,6 +290,56 @@ fn invariance_paragraph_names_the_group_variable() {
 }
 
 #[test]
+fn modification_indices_under_fiml() {
+    // PS-150: lavaan's modindices() with missing = "ml" (reference/make_fiml_mi_reference.R), every index of at least
+    // 3.84, for a factor model and for one with an observed predictor (whose missing cases are dropped, as fixed.x does).
+    let hm = data("holzinger_missing.csv");
+    let r: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&std::fs::read_to_string(reference_dir().join("fiml_mi_reference.json")).unwrap()).unwrap();
+    for (key, model) in [("cfa", HS), ("pred", "visual =~ x1 + x2 + x3\ntextual =~ x4 + x5 + x6\ntextual ~ visual + x7")] {
+        let b = fit(&hm, serde_json::json!({ "model": model, "missing": "fiml" }));
+        assert!(b.tables.iter().any(|t| t.id == "modindices"), "{key}: no table");
+        let n = b.number("mi.count").unwrap() as usize;
+        let got: std::collections::HashMap<String, (f64, f64)> = (1..=n).map(|k| (b.text(&format!("mi.{k}.label")).unwrap().replace(' ', ""), (b.number(&format!("mi.{k}.mi")).unwrap(), b.number(&format!("mi.{k}.epc")).unwrap()))).collect();
+        let mut count = 0;
+        for (k, want) in r.iter().filter(|(k, _)| k.starts_with(&format!("{key}.")) && k.ends_with(".mi")) {
+            let label = &k[key.len() + 1..k.len() - 3];
+            let (mi, epc) = got.get(label).unwrap_or_else(|| panic!("{key}: no index for {label}"));
+            let (wmi, wepc) = (want.as_f64().unwrap(), r[&format!("{key}.{label}.epc")].as_f64().unwrap());
+            assert!((mi - wmi).abs() <= 1e-4 * wmi.max(1.0), "{key} {label}: MI {mi} vs lavaan {wmi}");
+            assert!((epc - wepc).abs() <= 1e-4 * wepc.abs().max(1.0), "{key} {label}: EPC {epc} vs lavaan {wepc}");
+            count += 1;
+        }
+        assert!(count >= 3, "{key}: {count}");
+    }
+}
+
+#[test]
+fn invariance_score_tests_and_latent_means() {
+    // PS-150: lavTestScore's univariate tests of the metric and scalar constraints, and the scalar model's latent means
+    // (reference/make_invariance_more_reference.R).
+    let hs = data("holzinger.csv");
+    let b = sem::invariance::run(&hs, &serde_json::from_value(serde_json::json!({ "model": HS, "group": "school" })).unwrap()).unwrap();
+    let r: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&std::fs::read_to_string(reference_dir().join("invariance_more_reference.json")).unwrap()).unwrap();
+    let mut n = 0;
+    for (key, want) in r.iter().filter(|(k, _)| k.starts_with("score.")) {
+        let got = b.number(key).unwrap_or_else(|| panic!("no {key}"));
+        let want = want.as_f64().unwrap();
+        // A score statistic is a squared gradient at the constrained optimum, so it carries both programs' convergence
+        // error magnified; 1e-4 covers lavaan's stopping rule (its values agree here to four or five digits).
+        assert!((got - want).abs() <= 1e-4 * want.abs().max(1.0), "{key}: {got} vs lavaan {want}");
+        n += 1;
+    }
+    assert_eq!(n, 21);
+    for f in ["visual", "textual", "speed"] {
+        for k in ["est", "se"] {
+            let (got, want) = (b.number(&format!("lmean.{f}.Grant-White.{k}")).unwrap(), r[&format!("lmean.{f}.{k}")].as_f64().unwrap());
+            assert!((got - want).abs() <= 1e-5 * want.abs().max(1.0), "{f} {k}: {got} vs lavaan {want}");
+        }
+    }
+    assert!(b.tables.iter().any(|t| t.id == "latent_means") && b.tables.iter().any(|t| t.id == "score_scalar"));
+}
+
+#[test]
 fn measurement_invariance() {
     let hs = data("holzinger.csv");
     let run = |est: &str| sem::invariance::run(&hs, &serde_json::from_value(serde_json::json!({ "model": HS, "group": "school", "estimator": est })).unwrap()).unwrap();
@@ -529,6 +579,32 @@ fn two_level_predictor_at_both_levels() {
             }
         }
     }
+}
+
+#[test]
+fn two_level_defined_parameters_and_constraints() {
+    // PS-150: a contextual effect (between slope less within slope) and the same slope at both levels, by a shared
+    // label or by b1 == b2 (reference/make_twolevel_fixedx_reference.R).
+    let d = data("twolevel.csv");
+    let r: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&std::fs::read_to_string(reference_dir().join("twolevel_fixedx_reference.json")).unwrap()).unwrap();
+    let want = |k: &str| r[k].as_f64().unwrap();
+    let b = fit(&d, serde_json::json!({ "model": "level: 1\n  y2 ~ bw*y1\nlevel: 2\n  y2 ~ bb*y1 + w1\n  ctx := bb - bw", "cluster": "cluster" }));
+    assert!((b.number("def.ctx.est").unwrap() - want("ctx.est")).abs() < 1e-4, "{:?}", b.number("def.ctx.est"));
+    assert!((b.number("def.ctx.se").unwrap() - want("ctx.se")).abs() < 2e-3 * want("ctx.se"), "{:?}", b.number("def.ctx.se"));
+    assert!(b.tables.iter().any(|t| t.id == "defined"));
+    for m in ["level: 1\n  y2 ~ b*y1\nlevel: 2\n  y2 ~ b*y1 + w1", "level: 1\n  y2 ~ b1*y1\nlevel: 2\n  y2 ~ b2*y1 + w1\n  b1 == b2"] {
+        let b = fit(&d, serde_json::json!({ "model": m, "cluster": "cluster" }));
+        assert_eq!(b.number("fit.df"), Some(want("eq.fit.df")), "{m}");
+        assert!((b.number("fit.chisq").unwrap() - want("eq.fit.chisq")).abs() < 1e-4 * want("eq.fit.chisq"), "{m}: {:?}", b.number("fit.chisq"));
+        let n = b.number("par.count").unwrap() as usize;
+        for level in ["within", "between"] {
+            let k = (1..=n).find(|&k| b.text(&format!("par.{k}.label")).unwrap().replace(' ', "") == "y2~y1" && b.text(&format!("par.{k}.group")).as_deref() == Some(level)).unwrap();
+            assert!((b.number(&format!("par.{k}.est")).unwrap() - want("eq.b.est")).abs() < 1e-4, "{m} {level}");
+            assert!((b.number(&format!("par.{k}.se")).unwrap() - want("eq.b.se")).abs() < 2e-3 * want("eq.b.se"), "{m} {level}");
+        }
+    }
+    let err = sem::run(&d, &serde_json::from_value(serde_json::json!({ "model": "level: 1\n  y2 ~ y1\nlevel: 2\n  y2 ~ y1\n  q := nope * 2", "cluster": "cluster" })).unwrap()).unwrap_err().to_string();
+    assert!(err.contains("nope"), "{err}");
 }
 
 #[test]

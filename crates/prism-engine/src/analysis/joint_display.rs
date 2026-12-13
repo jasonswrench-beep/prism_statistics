@@ -164,7 +164,9 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     let analyzed = with_docs_any.iter().filter(|x| **x).count();
     let mut tally = Tally::default();
     for _ in 0..(n - analyzed) {
-        tally.add("no documents in the qualitative project (the code variables are empty)");
+        // The case table leaves the code variables empty for a case with no document, whether it was never
+        // interviewed or its interview isn't transcribed yet; nothing in it tells the two apart (PS-180, CORE-REQUESTS R13).
+        tally.add("no document in the qualitative project yet (not interviewed, or not yet transcribed; the case table doesn't say which)");
     }
     let from = match &spec.source {
         Some(s) => format!(

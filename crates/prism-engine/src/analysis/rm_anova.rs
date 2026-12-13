@@ -339,7 +339,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
                 num(e.ss / d1, 3),
                 num(f, 3),
                 p_cell(pv),
-                if vi == 0 { num(pes, 3) } else { Cell::Empty },
+                if vi == 0 { bare(pes, 3) } else { Cell::Empty },
                 if vi == 0 { num(ges, 3) } else { Cell::Empty },
             ]);
         }
@@ -473,7 +473,7 @@ fn simple_effects(b: &mut ResultBundle, y: &[Vec<f64>], group: &[usize], g: usiz
         for (f, v) in [("F", *fv), ("p", *pv), ("p.adjusted", *pa), ("eta2", *eta)] {
             set(b, format!("{key}.{f}"), v);
         }
-        rows.push(vec![text(&labels[j]), num(*fv, 3), num(df1, 0), num(df2, 0), p_cell(*pv), p_cell(*pa), num(*eta, 3)]);
+        rows.push(vec![text(&labels[j]), num(*fv, 3), num(df1, 0), num(df2, 0), p_cell(*pv), p_cell(*pa), bare(*eta, 3)]);
     }
     b.tables.push(Table {
         id: "simple".into(),

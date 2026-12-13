@@ -227,7 +227,8 @@ pub fn apply(svg: &str, a: &Appearance, categories: &[String]) -> (String, Strin
                 let (x0, x1) = xs.map_or((78.0, w - 24.0), |x| (x[2], x[3]));
                 marks += &format!("<line x1=\"{x0:.2}\" y1=\"{p:.2}\" x2=\"{x1:.2}\" y2=\"{p:.2}\" stroke=\"#000\" stroke-width=\"1\" stroke-dasharray=\"5 4\"/>");
                 if !l.label.trim().is_empty() {
-                    marks += &format!("<text x=\"{:.2}\" y=\"{:.2}\" text-anchor=\"end\" fill=\"#000\">{}</text>", x1 - 2.0, p - 5.0, esc(l.label.trim()));
+                    // A white halo keeps the label readable where it crosses a bar (PS-24).
+                    marks += &format!("<text x=\"{:.2}\" y=\"{:.2}\" text-anchor=\"end\" fill=\"#000\" paint-order=\"stroke\" stroke=\"#FFFFFF\" stroke-width=\"4\" stroke-linejoin=\"round\">{}</text>", x1 - 2.0, p - 5.0, esc(l.label.trim()));
                 }
                 said.push(format!("A dashed reference line marks {} on the vertical axis{label}.", crate::apa::plain(l.value)));
             }
@@ -236,7 +237,7 @@ pub fn apply(svg: &str, a: &Appearance, categories: &[String]) -> (String, Strin
                 let (y0, y1) = ys.map_or((20.0, 356.0), |y| (y[3], y[2]));
                 marks += &format!("<line x1=\"{p:.2}\" y1=\"{y0:.2}\" x2=\"{p:.2}\" y2=\"{y1:.2}\" stroke=\"#000\" stroke-width=\"1\" stroke-dasharray=\"5 4\"/>");
                 if !l.label.trim().is_empty() {
-                    marks += &format!("<text x=\"{:.2}\" y=\"{:.2}\" fill=\"#000\">{}</text>", p + 4.0, y0 + 12.0, esc(l.label.trim()));
+                    marks += &format!("<text x=\"{:.2}\" y=\"{:.2}\" fill=\"#000\" paint-order=\"stroke\" stroke=\"#FFFFFF\" stroke-width=\"4\" stroke-linejoin=\"round\">{}</text>", p + 4.0, y0 + 12.0, esc(l.label.trim()));
                 }
                 said.push(format!("A dashed reference line marks {} on the horizontal axis{label}.", crate::apa::plain(l.value)));
             }

@@ -62,6 +62,32 @@ The fixes below came from working through every lesson of the book with the prog
 - **Charts**: large tick values have thousands separators (1,200,000), the last x-axis label stays inside the chart, long y-axis labels shrink rather than run into the axis title, and histograms count in whole numbers whatever the axis is called.
 - **Data View** shows numbers to four decimals at most, with the whole value in the tooltip and the editor.
 - **Power Analysis: sensitivity and observed power.** It can find the smallest effect a sample size detects (checked against R's `power.t.test`), and asks where the effect size comes from: power computed from a finished study's own effect is flagged in Checks as observed power.
+- **Chart Builder**: a line chart of means keeps its axis within the values observed (error bars past them are cut at the axis and said so); reference-line labels stay readable over bars; a typed title opens the chart's description.
+- **Time series**: ARIMA draws the series, fitted values and forecasts with their interval; the ACF table marks the ACF and PACF separately; exponential smoothing gives its forecasts prediction intervals.
+- **Experiments**: Response Surface draws a contour plot and can give the stationary point in natural units; the half-normal plot names the active effects and draws the SME line.
+- **Kaplan-Meier**: an option shades each survival curve's pointwise confidence interval.
+- **Power Analysis**: one-sided tests and an allocation ratio for unequal groups, checked against R.
+- **Canonical correlation**: name the two sets, and see each set's variance explained and redundancy.
+- **ANOVA tables** write η², partial η² and ω² without a leading zero, as APA style has it.
+- **Analysis plans** label an analysis named in the Prediction but left out of the plan as "named in the Prediction".
+- **Custom Tables**: the total column uses the cases valid on the column variable, and numeric summaries without a column variable put the statistics across the columns.
+- **Mann-Whitney and Wilcoxon**: choose exact or normal p values and the continuity correction; Wilcoxon offers Pratt's handling of zero differences. The **median test** lets you choose where values equal to the median go.
+- **Mixed models and GLMM** show likelihood-ratio tests for each predictor and for the model against the null model.
+- **Count Regression** fits zero-inflated and hurdle models. **Ordinal and multinomial regression** show predicted probabilities. All three can save their predictions to the data.
+- **MANOVA** takes two or more crossed factors (type III tests), offers pairwise comparisons of the groups on each outcome, and shows Box's M as a table.
+- **Discriminant Analysis** (Analyze › Classify): discriminant functions with their tests, standardized and structure coefficients, group centroids, and classification with leave-one-out accuracy.
+- **Item Response Theory** fits the 3PL, draws each item's information curve, and gives each case's trait score (EAP θ) with its standard error and the marginal reliability; Save values adds the scores to the data. When M2* can't be computed, the check says why.
+- **Linear Mixed Model**: Satterthwaite degrees of freedom match lmerTest more closely (38.00, not 38.04, for a balanced growth model), and models with random slopes fit much faster.
+- **Survey Regression** fits logistic models for 0/1 outcomes, adds an overall Wald test and the weighted R², and accepts any number of strata and clusters; a strata or cluster variable can also be a predictor. **Survey Estimates** gives the design effect of each estimate.
+- **Sensitivity…** after a regression with an influential case offers the same regression without it, and a new **Robust Regression (Huber M)** (Analyze › Regression), checked against R's MASS::rlm.
+- Opening a data file that saves no measurement levels: identifier columns open as nominal, and columns with only a few codes are named in the opening message. Variable lists mark a scale variable that has value labels with a "?".
+- **Item Analysis** subscores accept a shorthand: `Anxiety * 5` assigns the next five items.
+- **Latent Profile Analysis** runs much faster (several models at once) with the same results.
+- **PLS-SEM** gives each indicator's VIF, the indirect effects, HTMT with bootstrap intervals, and the MICOM invariance test with groups.
+- **Bayesian SEM** priors can be changed; results add R² with intervals and trace plots, and the paragraph names the seed.
+- **Two-level SEM** accepts defined parameters (such as a contextual effect) and equality constraints across levels. **Measurement Invariance** adds score tests of each constraint and the latent means.
+- **Explore** splits its descriptives into two tables and **Bootstrap** drops a column that repeated the number of resamples, so both fit a 1360-pixel window.
+- **Modification indices under FIML** are checked against lavaan, also for models with an observed predictor.
 - **Yuen's test gives a robust d** (Algina, Keselman and Penfield, as WRS2::akp.effect), and Yuen, Paired Yuen, Robust ANOVA and the permutation tests have Checks (group sizes, shape, exchangeability).
 - **Permutation ANOVA** lists each group's N, mean and SD and gives the F's degrees of freedom and η², in the table and the paragraph.
 - **Spearman and Kendall correlations have confidence intervals** (Fisher's z with Bonett and Wright's standard errors), in the table and the paragraph.

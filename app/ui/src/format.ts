@@ -71,6 +71,8 @@ export function cellText(c: ResultCell): string {
       return c.text;
     case 'number':
       return Number.isFinite(c.value) ? grouped(c.value, c.decimals) : '—';
+    case 'bare':
+      return Number.isFinite(c.value) ? num(c.value, c.decimals).replace(/^([-−]?)0\./, '$1.') : '—';
     case 'count':
       return grouped(c.value, 0);
     case 'p':

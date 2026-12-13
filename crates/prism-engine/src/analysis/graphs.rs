@@ -166,6 +166,11 @@ fn result(spec: &Spec, title: String, cases: crate::result::CaseAccounting, note
 
 /// A chart with the appearance asked for (CHART-02) applied; `categories` are the names of the marks it colors.
 fn chart(spec: &Spec, categories: &[String], id: &str, title: &str, alt: String, svg: String) -> Chart {
+    // A title the user typed is part of what the chart says (PS-24).
+    let alt = match spec.title.as_deref().map(str::trim) {
+        Some(t) if !t.is_empty() => format!("{t}. {alt}"),
+        _ => alt,
+    };
     if spec.appearance.is_default() {
         return Chart { id: id.into(), title: title.into(), alt, svg };
     }
@@ -920,7 +925,14 @@ fn line(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     }
     let alt = format!("Line chart of the mean {yl} at each of {} values of {xl}{}, from {} at {} to {} at {}.", cats.len(), if spec.error == ErrorBars::None { String::new() } else { format!(", with error bars of {long}") }, apa::num(cats[0].1, 2), cats[0].0, apa::num(cats[cats.len() - 1].1, 2), cats[cats.len() - 1].0);
     let bars = (spec.error != ErrorBars::None).then_some(errs.as_slice());
-    b.charts.push(chart(spec, &[], "line", &own(&spec.title, &format!("Mean {yl} by {xl}")), alt.clone(), chart::means_line(&cats, bars, &own(&spec.x_label, &xl), &own(&spec.y_label, &format!("Mean {yl}")), &alt)));
+    // The axis stays within the values observed; an error bar that passes them is cut at the axis and said so.
+    let observed = groups.iter().flatten().fold((f64::INFINITY, f64::NEG_INFINITY), |m, v| (m.0.min(*v), m.1.max(*v)));
+    let cut = bars.is_some_and(|e| e.iter().any(|(a, b)| *a < observed.0 || *b > observed.1));
+    let alt = if cut { format!("{alt} Error bars that pass the lowest or highest observed value ({} and {}) are cut at the axis.", apa::plain(observed.0), apa::plain(observed.1)) } else { alt };
+    if cut {
+        b.method_note += &format!(" Error bars that pass the lowest or highest observed value of {yl} are cut at the axis; the table gives them whole.");
+    }
+    b.charts.push(chart(spec, &[], "line", &own(&spec.title, &format!("Mean {yl} by {xl}")), alt.clone(), chart::means_line(&cats, bars, Some(observed), &own(&spec.x_label, &xl), &own(&spec.y_label, &format!("Mean {yl}")), &alt)));
     b.tables.push(means_table(&xl, rows, spec, &short));
     Ok(b)
 }

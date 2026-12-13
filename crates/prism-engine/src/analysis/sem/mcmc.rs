@@ -23,8 +23,8 @@ use crate::analysis::linalg::{cholesky, Mat};
 pub enum Kind {
     /// Loadings and regressions (prior sd 10), intercepts (prior sd 32 or 10).
     Normal(f64),
-    /// A variance: θ = exp(2u).
-    Var,
+    /// A variance: θ = exp(2u), with a gamma(1, rate) prior on its standard deviation.
+    Var(f64),
     /// A covariance between two variables: θ = tanh(u)·sd_a·sd_b, each sd from a free variance (its index) or fixed.
     Cov(Sd, Sd),
 }
@@ -35,15 +35,35 @@ pub enum Sd {
     Fixed(f64),
 }
 
-/// Each free parameter's kind, or None when the model has a parameter the sampler can't place.
+/// The priors' scales: normal sds on loadings and regressions and on intercepts (observed; latent means take the
+/// paths' sd), and the gamma(1, rate) rate on standard deviations. blavaan's defaults are 10, 32 and 0.5 (PS-173).
+#[derive(Debug, Clone, Copy)]
+pub struct Priors {
+    pub paths: f64,
+    pub intercepts: f64,
+    pub sd_rate: f64,
+}
+
+impl Default for Priors {
+    fn default() -> Self {
+        Priors { paths: 10.0, intercepts: 32.0, sd_rate: 0.5 }
+    }
+}
+
+/// Each free parameter's kind with blavaan's default priors, or None when the model has a parameter the sampler can't
+/// place.
 pub fn kinds(model: &Model) -> Option<Vec<Kind>> {
+    kinds_with(model, Priors::default())
+}
+
+pub fn kinds_with(model: &Model, pr: Priors) -> Option<Vec<Kind>> {
     let mut out = Vec::new();
     for k in 0..model.nfree {
         let p = model.params.iter().find(|p| p.free == Some(k))?;
         out.push(match p.mat {
-            Matrix::A => Kind::Normal(10.0),
-            Matrix::M => Kind::Normal(if p.i < model.p() { 32.0 } else { 10.0 }),
-            Matrix::S if p.i == p.j => Kind::Var,
+            Matrix::A => Kind::Normal(pr.paths),
+            Matrix::M => Kind::Normal(if p.i < model.p() { pr.intercepts } else { pr.paths }),
+            Matrix::S if p.i == p.j => Kind::Var(pr.sd_rate),
             Matrix::S => {
                 let sd = |v: usize| -> Option<Sd> {
                     let q = model.params.iter().find(|q| q.group == p.group && q.mat == Matrix::S && q.i == v && q.j == v)?;
@@ -73,7 +93,7 @@ impl Target<'_> {
         for (k, kind) in self.kinds.iter().enumerate() {
             th[k] = match kind {
                 Kind::Normal(_) => u[k],
-                Kind::Var => (2.0 * u[k]).exp(),
+                Kind::Var(_) => (2.0 * u[k]).exp(),
                 Kind::Cov(..) => 0.0,
             };
         }
@@ -98,8 +118,8 @@ impl Target<'_> {
         for (k, kind) in self.kinds.iter().enumerate() {
             u[k] = match kind {
                 Kind::Normal(_) => th[k],
-                Kind::Var if th[k] > 0.0 => 0.5 * th[k].ln(),
-                Kind::Var => return None,
+                Kind::Var(_) if th[k] > 0.0 => 0.5 * th[k].ln(),
+                Kind::Var(_) => return None,
                 Kind::Cov(..) => 0.0,
             };
         }
@@ -130,7 +150,7 @@ impl Target<'_> {
         for (k, kind) in self.kinds.iter().enumerate() {
             lp += match kind {
                 Kind::Normal(sd) => -u[k] * u[k] / (2.0 * sd * sd),
-                Kind::Var => -0.5 * u[k].exp() + u[k],
+                Kind::Var(rate) => -rate * u[k].exp() + u[k],
                 Kind::Cov(..) => (1.0 - u[k].tanh().powi(2)).max(1e-300).ln(),
             };
         }
@@ -143,7 +163,7 @@ impl Target<'_> {
         for (k, kind) in self.kinds.iter().enumerate() {
             match kind {
                 Kind::Normal(sd) => gu[k] += gth[k] - u[k] / (sd * sd),
-                Kind::Var => gu[k] += gth[k] * 2.0 * th[k] - 0.5 * u[k].exp() + 1.0,
+                Kind::Var(rate) => gu[k] += gth[k] * 2.0 * th[k] - rate * u[k].exp() + 1.0,
                 Kind::Cov(a, b) => {
                     let r = u[k].tanh();
                     let (sa, sb) = (self.sd(a, u), self.sd(b, u));
@@ -482,7 +502,7 @@ fn start_metric(kinds: &[Kind], th: &[f64], start: &[f64], v: &Mat) -> Vec<f64> 
         .map(|(k, kind)| {
             let d = match kind {
                 Kind::Normal(_) => 1.0,
-                Kind::Var => 2.0 * th[k],
+                Kind::Var(_) => 2.0 * th[k],
                 Kind::Cov(..) => {
                     let r = start[k].tanh();
                     (1.0 - r * r) * (th[k] / r.abs().max(1e-6)).abs().max(1e-6)
@@ -547,8 +567,17 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     let pr = prepare(ds, &ml)?;
     let n = estimate::total_n(&pr.blocks);
     let lv = level_text(spec.level);
+    let (pp, pi, pr_) = (spec.prior_paths.unwrap_or(10.0), spec.prior_intercepts.unwrap_or(32.0), spec.prior_sd_rate.unwrap_or(0.5));
+    let custom = spec.prior_paths.is_some() || spec.prior_intercepts.is_some() || spec.prior_sd_rate.is_some();
+    let prior_text = format!(
+        "{} priors (normal(0, {}) on loadings and paths, normal(0, {}) on intercepts, gamma(1, {}) on standard deviations, uniform on correlations)",
+        if custom { "these" } else { "blavaan's default" },
+        crate::apa::num(pp, 3).trim_end_matches('0').trim_end_matches('.'),
+        crate::apa::num(pi, 3).trim_end_matches('0').trim_end_matches('.'),
+        crate::apa::num(pr_, 3).trim_end_matches('0').trim_end_matches('.'),
+    );
     let note = format!(
-        "Bayesian SEM with blavaan's default priors (normal(0, 10) on loadings and paths, normal(0, 32) on intercepts, gamma(1, 0.5) on standard deviations, uniform on correlations), sampled by the No-U-Turn sampler: {} chains of {} draws after {} of warm-up (seed {}), started near the ML estimates. Posterior means, standard deviations and {lv} equal-tail intervals; PSRF is the split R-hat and ESS the effective sample size (bulk, as Stan's basic estimate). PPP is the posterior predictive p of the χ² discrepancy; DIC, WAIC and LOOIC as blavaan (LOOIC by Pareto-smoothed importance sampling as R's loo, with relative efficiencies from the chains). Computed by PrismStatistics.",
+        "Bayesian SEM with {prior_text}, sampled by the No-U-Turn sampler: {} chains of {} draws after {} of warm-up (seed {}), started near the ML estimates. Posterior means, standard deviations and {lv} equal-tail intervals; PSRF is the split R-hat and ESS the effective sample size (bulk, as Stan's basic estimate). PPP is the posterior predictive p of the χ² discrepancy; DIC, WAIC and LOOIC as blavaan (LOOIC by Pareto-smoothed importance sampling as R's loo, with relative efficiencies from the chains). Computed by PrismStatistics.",
         spec.chains, spec.samples, spec.burnin, spec.seed
     );
     let mut b = common::bundle(super::SEM, super::METHOD_VERSION, "Bayesian Structural Equation Model".into(), serde_json::to_value(spec).expect("a spec always serializes"), pr.tally.clone().accounting(pr.total, n as usize), note);
@@ -562,7 +591,11 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         }
     };
     let model = c.model;
-    let Some(kinds) = kinds(&model) else {
+    let priors = Priors { paths: spec.prior_paths.unwrap_or(10.0), intercepts: spec.prior_intercepts.unwrap_or(32.0), sd_rate: spec.prior_sd_rate.unwrap_or(0.5) };
+    if [priors.paths, priors.intercepts, priors.sd_rate].iter().any(|v| !(v.is_finite() && *v > 0.0)) {
+        return Err(Error::Invalid("Prior scales must be numbers above zero.".into()));
+    }
+    let Some(kinds) = kinds_with(&model, priors) else {
         fail(&mut b, "The model has a parameter the sampler can't place (such as a threshold).");
         return Ok(b);
     };
@@ -783,6 +816,46 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         rows,
         footnotes: vec!["Parameters without a standard deviation are fixed.".into()],
     });
+    // R² of each endogenous variable, draw by draw: its posterior mean and interval (PS-173).
+    let mut r2_rows = Vec::new();
+    for i in 0..model.t() {
+        if !model.params.iter().any(|p| p.group == 0 && p.mat == Matrix::A && p.i == i) {
+            continue;
+        }
+        let mut v: Vec<f64> = draws.iter().filter_map(|t| model.implied_full(0, t).map(|im| 1.0 - im.s[i][i] / im.full[i][i])).filter(|x| x.is_finite()).collect();
+        if v.len() < 2 {
+            continue;
+        }
+        v.sort_by(f64::total_cmp);
+        let mean = v.iter().sum::<f64>() / v.len() as f64;
+        let (lo, hi) = (quantile(&v, (1.0 - spec.level) / 2.0), quantile(&v, (1.0 + spec.level) / 2.0));
+        let name = model.name_of(i);
+        for (f, x) in [("", mean), (".lower", lo), (".upper", hi)] {
+            set(&mut b, format!("r2.{name}{f}"), x);
+        }
+        r2_rows.push(vec![text(name), num(mean, 3), num(lo, 3), num(hi, 3)]);
+    }
+    if !r2_rows.is_empty() {
+        b.tables.push(Table { id: "r2".into(), title: "Variance explained (R²)".into(), columns: vec!["Variable".into(), "Posterior mean".into(), format!("{lv} interval lower"), format!("{lv} interval upper")], rows: r2_rows, footnotes: vec!["R² computed from the model-implied variances in each draw, so it has a posterior distribution like any parameter.".into()] });
+    }
+    // Trace plots of the first free parameters, a line per chain (PS-173): chains that wander apart, or drift, haven't
+    // converged.
+    let traced: Vec<usize> = model.params.iter().enumerate().filter(|(_, p)| p.free.is_some()).map(|(j, _)| j).take(6).collect();
+    for &j in &traced {
+        let step = (spec.samples / 250).max(1);
+        let curves: Vec<(String, Vec<(f64, f64)>)> = chains
+            .iter()
+            .enumerate()
+            .map(|(c, ch)| (format!("Chain {}", c + 1), ch.iter().enumerate().step_by(step).map(|(d, t)| ((d + 1) as f64, super::unstandardized(&model, t)[j])).collect()))
+            .collect();
+        let ys: Vec<f64> = curves.iter().flat_map(|(_, p)| p.iter().map(|q| q.1)).collect();
+        let (ymin, ymax) = (ys.iter().copied().fold(f64::INFINITY, f64::min), ys.iter().copied().fold(f64::NEG_INFINITY, f64::max));
+        if !(ymin.is_finite() && ymax > ymin) {
+            continue;
+        }
+        let alt = format!("Trace plot of {} across the {} sampled draws of each of {} chains.", names[j], spec.samples, chains.len());
+        b.charts.push(crate::chart::Chart { id: format!("trace.{}", j + 1), title: format!("Trace: {}", names[j]), alt: alt.clone(), svg: crate::chart::curves_in(&[(0.0, ymin), (spec.samples as f64, ymax)], &curves, "Draw", &names[j], &alt) });
+    }
     // R̂ alone can look fine for short chains; the effective sample size says whether there are enough independent
     // draws (Vehtari et al., 2021: at least 100 per chain).
     let ess_ok = min_ess >= 100.0 * spec.chains as f64;

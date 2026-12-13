@@ -17,7 +17,7 @@ Choose **Analyze › Design of Experiments › Factorial Effects**. Move the mea
 ## What you get
 - An effects table: each effect (twice the regression coefficient on the coded factor, so it is the change from low to high), with Lenth's test. When the design leaves residual degrees of freedom, t tests too.
 - Lenth's pseudo standard error (PSE), margin of error (ME) and simultaneous margin of error (SME). Effects beyond the ME are likely real; beyond the SME, very likely even after allowing for many effects.
-- A half-normal plot of the absolute effects. Most effects fall on a line near zero; the ones that stand off it are the active effects.
+- A half-normal plot of the absolute effects, with lines at Lenth's margin of error (ME) and simultaneous margin of error (SME). Most effects fall on a line near zero; the ones that stand off it are the active effects, and those beyond the ME are named beside their points.
 - The intercept (grand mean). A term aliased with an earlier one (it can't be told apart from it in this design) is left out.
 
 ## Checked against

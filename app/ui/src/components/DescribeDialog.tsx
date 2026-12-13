@@ -5,7 +5,7 @@ import { HelpButton } from './HelpDialog';
 import { useMemo, useState } from 'react';
 import { call } from '../bridge';
 import type { DatasetInfo, OutputItem, VariableInfo } from '../types';
-import { Icon } from './Icon';
+import { Icon, MeasureMark } from './Icon';
 
 export type DescribeKind = 'frequencies' | 'descriptives';
 
@@ -39,7 +39,7 @@ export function DescribeDialog({ kind, dataset, initial, onClose, onDone, onPast
       <span>{v.name}</span>
       <span className="lab">{v.label}</span>
       <span className="measure">
-        <Icon name={v.measure} />
+        <MeasureMark v={v} />
       </span>
     </li>
   );

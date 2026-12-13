@@ -43,6 +43,10 @@ for (a in rownames(pc)) for (b in colnames(pc)) if (pc[a, b] != 0) put(paste0("p
 te <- s$total_effects
 for (a in rownames(te)) for (b in colnames(te)) if (te[a, b] != 0) put(paste0("pls.total.", a, ".", b), te[a, b])
 for (dv in names(s$vif_antecedents)) { vv <- s$vif_antecedents[[dv]]; for (iv in names(vv)) put(paste0("pls.vif.", dv, ".", iv), vv[[iv]]) }
+# Each indicator's VIF within its block, and the indirect effects (total less direct) (PS-173).
+for (k in names(s$validity$vif_items)) { vv <- s$validity$vif_items[[k]]; for (i in names(vv)) put(paste0("pls.vif.item.", i), vv[[i]]) }
+ti <- s$total_indirect_effects
+for (a in rownames(ti)) for (b in colnames(ti)) if (abs(ti[a, b]) > 1e-12) put(paste0("pls.indirect.", a, ".", b), ti[a, b])
 
 # SRMR of the saturated composite model (Henseler et al., 2014): indicator correlations implied by the loadings
 # (composite loadings for formative blocks) and the observed construct correlations between blocks, the observed
@@ -82,5 +86,23 @@ for (g in c("odd", "even")) {
   for (a in rownames(mg$path_coef)) for (b in colnames(mg$path_coef)) if (mg$path_coef[a, b] != 0) put(paste0("mga.", g, ".path.", a, ".", b), mg$path_coef[a, b])
 }
 
+# MICOM (PS-173) from cSEM's testMICOM: step 2's c and step 3's mean and log-variance differences (even − odd, cSEM's
+# group order) are fixed numbers; the permutation p values depend on the random draws and aren't compared.
+suppressMessages(library(cSEM))
+cm <- gsub("=~", "<~", c(
+  "Image =~ IMAG1 + IMAG2 + IMAG3 + IMAG4 + IMAG5", "Expectation =~ CUEX1 + CUEX2 + CUEX3",
+  "Quality =~ PERQ1 + PERQ2 + PERQ3 + PERQ4 + PERQ5 + PERQ6 + PERQ7", "Value =~ PERV1 + PERV2",
+  "Satisfaction =~ CUSA1 + CUSA2 + CUSA3", "Complaints =~ CUSCO", "Loyalty =~ CUSL1 + CUSL2 + CUSL3",
+  "Expectation ~ Image", "Satisfaction ~ Image + Expectation + Quality + Value", "Loyalty ~ Image + Satisfaction + Complaints",
+  "Quality ~ Expectation", "Value ~ Expectation + Quality", "Complaints ~ Satisfaction"))
+modes <- list(Image = "modeA", Expectation = "modeA", Quality = "modeA", Value = "modeA", Satisfaction = "modeA", Complaints = "modeA", Loyalty = "modeB")
+cs <- csem(cbind(mobi, half = grp), paste(cm, collapse = "\n"), .id = "half", .PLS_weight_scheme_inner = "path", .PLS_modes = modes, .tolerance = 1e-14, .iter_max = 1000)
+mi <- testMICOM(cs, .R = 20, .seed = 1, .verbose = FALSE)
+for (k in names(mi$Step2$Test_statistic$even_odd)) {
+  put(paste0("micom.c.", k), mi$Step2$Test_statistic$even_odd[[k]])
+  put(paste0("micom.mean.", k), mi$Step3$Mean$Test_statistic$even_odd[[k]])
+  put(paste0("micom.logvar.", k), mi$Step3$Var$Test_statistic$even_odd[[k]])
+}
+
 lines <- sprintf('  "%s": %s', names(v), sprintf("%.17g", unlist(v)))
-writeLines(c("{", paste0('  "_made_with": "', R.version.string, ", seminr ", packageVersion("seminr"), '",'), paste(lines, collapse = ",\n"), "}"), "pls_reference.json")
+writeLines(c("{", paste0('  "_made_with": "', R.version.string, ", seminr ", packageVersion("seminr"), ", cSEM ", packageVersion("cSEM"), '",'), paste(lines, collapse = ",\n"), "}"), "pls_reference.json")

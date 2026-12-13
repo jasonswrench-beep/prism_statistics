@@ -118,6 +118,13 @@ fn factorial_effects() {
     assert!(compare(&b, "fil", &|_, v| v) >= 18);
     let text = paragraph(&b).unwrap();
     assert!(text.contains("Lenth"), "{text}");
+    // The half-normal plot draws ME and SME and names the effects beyond the ME (PS-178).
+    let hn = b.charts.iter().find(|c| c.id == "halfnormal").unwrap();
+    assert!(hn.svg.contains(">SME</text>") && hn.svg.contains(">ME</text>"));
+    for i in 1.. {
+        let Some(name) = b.text(&format!("active.{i}")) else { break };
+        assert!(hn.svg.contains(&format!(">{name}</text>")), "{name}");
+    }
     // Replicated, with a categorical factor ("lo" coded +1, as the reference codes it: categories in sorted order).
     let rep = data("replicated.csv");
     let b = doe::effects(&rep, &serde_json::from_value(serde_json::json!({ "response": "y", "factors": ["A", "B", "C"] })).unwrap()).unwrap();
@@ -141,6 +148,12 @@ fn response_surface() {
     let text = paragraph(&b).unwrap();
     assert!(text.contains("stationary point"), "{text}");
     assert!(text.starts_with("A second-order response surface"), "{text}");
+    assert!(b.charts.iter().any(|c| c.id == "contour" && c.svg.matches("<line").count() > 40), "a contour plot");
+    // In natural units, as rsm's code2val with x1 ~ (Time - 85)/5 and x2 ~ (Temp - 175)/5 (PS-178).
+    let nat = doe::response_surface(&cr, &serde_json::from_value(serde_json::json!({ "response": "Yield", "factors": ["x1", "x2"], "block": "Block", "natural": [{ "center": 85, "step": 5 }, { "center": 175, "step": 5 }] })).unwrap()).unwrap();
+    assert!((nat.number("stationary.1.natural").unwrap() - 86.8614769873074).abs() < 1e-6);
+    assert!((nat.number("stationary.2.natural").unwrap() - 176.6719010169298).abs() < 1e-6);
+    assert_eq!(nat.tables.iter().find(|t| t.id == "canonical").unwrap().columns, ["", "Coded", "Natural units"]);
     // Main effects only: the write-up names the model that was fitted.
     let b = doe::response_surface(&cr, &serde_json::from_value(serde_json::json!({ "response": "Yield", "factors": ["x1", "x2"], "order": 1 })).unwrap()).unwrap();
     let text = paragraph(&b).unwrap();

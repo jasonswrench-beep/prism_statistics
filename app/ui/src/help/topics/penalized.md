@@ -22,6 +22,8 @@ Cross-validation estimates how the model does on new data; a test set measures i
 
 ## What you get
 - **Choice of λ**: λ at the minimum error and by the one-standard-error rule.
+
+The λ sequence is glmnet's, and the path stops where glmnet's rule stops it: when the deviance explained changes by less than 10⁻⁵ of itself, or passes 0.999. Each point is solved to full precision, so the path can end one λ before glmnet's with its default settings (glmnet's looser convergence moves its stop); glmnet with a tight threshold (thresh = 1e-14) ends at the same λ. The results at the chosen λ are not affected.
 - **Coefficients at** the chosen λ, on the predictors' original scale. Zeros mean the lasso dropped that predictor.
 - **Predictive performance**: cross-validated error (and accuracy measures for two categories) from out-of-fold predictions, an honest guide to performance on new data.
 - A **Cross-validation curve** and **Coefficient paths** showing how estimates shrink as λ grows (dotted lines mark λ min and λ 1SE on both; with more than eight predictors the ten largest paths are named at their left ends instead of in a legend), with notes on **Fold size** and on **No predictive signal** when nothing beats the intercept.

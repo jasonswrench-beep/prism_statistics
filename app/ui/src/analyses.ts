@@ -248,6 +248,28 @@ const alternative = (higher: string, lower: string): OptionDef => ({
   default: 'two_sided',
 });
 
+/** How a rank test finds its p value, and its continuity correction (PS-140). */
+const rankP: OptionDef[] = [
+  {
+    key: 'p_method',
+    label: 'p value',
+    type: 'radio',
+    choices: [
+      { value: 'auto', label: 'Exact below 50 when there are no ties, otherwise normal (default)' },
+      { value: 'exact', label: 'Exact below 50, ties included (as R 4.6 does)' },
+      { value: 'normal', label: 'Normal approximation' },
+    ],
+    default: 'auto',
+  },
+  { key: 'continuity', label: 'Continuity correction', type: 'toggle', default: true, hint: 'For the normal approximation, as R applies by default.' },
+];
+
+/** An optional number typed in a text box: empty means none (the default). */
+function optNumber(v: unknown): number | null {
+  const t = String(v ?? '').trim();
+  return t === '' ? null : Number(t);
+}
+
 export const ANALYSES: Record<string, AnalysisDef> = {
   joint_display: {
     id: 'joint_display',
@@ -513,6 +535,23 @@ export const ANALYSES: Record<string, AnalysisDef> = {
       };
     },
   },
+  robust_regression: {
+    id: 'robust_regression',
+    command: 'robust_regression',
+    title: 'Robust Regression (Huber M)',
+    roles: [
+      { key: 'dependent', label: 'Dependent', kind: 'one', accepts: 'numeric' },
+      { key: 'covariates', label: 'Numeric predictors', hint: 'entered as they are', kind: 'many', accepts: 'numeric' },
+      { key: 'factors', label: 'Categorical predictors', hint: 'dummy-coded', kind: 'many', accepts: 'any', reference: true },
+    ],
+    options: [LEVEL],
+    build: (c) => ({
+      dependent: c.roles.dependent[0],
+      covariates: c.roles.covariates,
+      factors: c.roles.factors.map((name) => ({ name, reference: c.references.factors?.[name] ?? null })),
+      level: level(c),
+    }),
+  },
   mann_whitney: {
     id: 'mann_whitney',
     command: 'mann_whitney',
@@ -521,16 +560,20 @@ export const ANALYSES: Record<string, AnalysisDef> = {
       { key: 'test', label: 'Test Variables', hint: 'one result each', kind: 'many', accepts: 'numeric' },
       { key: 'group', label: 'Grouping Variable', kind: 'one', accepts: 'numeric', twoGroups: true },
     ],
-    options: [alternative('the first group tends to be higher', 'the first group tends to be lower')],
-    build: (c) => ({ test_variables: c.roles.test, grouping_variable: c.roles.group[0], groups: c.groups.group, alternative: c.options.alternative }),
+    options: [alternative('the first group tends to be higher', 'the first group tends to be lower'), ...rankP],
+    build: (c) => ({ test_variables: c.roles.test, grouping_variable: c.roles.group[0], groups: c.groups.group, alternative: c.options.alternative, p_method: c.options.p_method, continuity: c.options.continuity }),
   },
   wilcoxon: {
     id: 'wilcoxon',
     command: 'wilcoxon',
     title: 'Wilcoxon Signed-Rank Test',
     roles: [{ key: 'pairs', label: 'Paired Variables', hint: 'difference = first − second', kind: 'pairs', accepts: 'numeric' }],
-    options: [alternative('the first tends to be higher', 'the first tends to be lower')],
-    build: (c) => ({ pairs: c.pairs.pairs, alternative: c.options.alternative }),
+    options: [
+      alternative('the first tends to be higher', 'the first tends to be lower'),
+      ...rankP,
+      { key: 'pratt', label: "Rank zero differences (Pratt's method)", type: 'toggle', default: false, hint: "Off: pairs with no difference are dropped before ranking (Wilcoxon's method)." },
+    ],
+    build: (c) => ({ pairs: c.pairs.pairs, alternative: c.options.alternative, p_method: c.options.p_method, continuity: c.options.continuity, pratt: c.options.pratt }),
   },
   kruskal: {
     id: 'kruskal',
@@ -709,6 +752,9 @@ export const ANALYSES: Record<string, AnalysisDef> = {
       { key: 'chains', label: 'MCMC chains (Bayesian)', type: 'number', default: '3' },
       { key: 'burnin', label: 'Warm-up draws per chain (Bayesian)', type: 'number', default: '500' },
       { key: 'samples', label: 'Kept draws per chain (Bayesian)', type: 'number', default: '1000' },
+      { key: 'prior_paths', label: 'Prior SD of loadings and paths (Bayesian; empty: 10)', type: 'text', default: '', hint: 'normal(0, SD); smaller pulls estimates toward 0' },
+      { key: 'prior_intercepts', label: 'Prior SD of intercepts (Bayesian; empty: 32)', type: 'text', default: '' },
+      { key: 'prior_sd_rate', label: 'Prior rate on standard deviations (Bayesian; empty: 0.5)', type: 'text', default: '', hint: 'gamma(1, rate); larger favors smaller variances' },
       { key: 'modindices', label: 'Modification indices', type: 'toggle', default: true },
       LEVEL,
     ],
@@ -732,6 +778,9 @@ export const ANALYSES: Record<string, AnalysisDef> = {
       chains: Number(c.options.chains),
       burnin: Number(c.options.burnin),
       samples: Number(c.options.samples),
+      prior_paths: optNumber(c.options.prior_paths),
+      prior_intercepts: optNumber(c.options.prior_intercepts),
+      prior_sd_rate: optNumber(c.options.prior_sd_rate),
       modindices: c.options.modindices,
       level: level(c),
     }),
@@ -961,6 +1010,7 @@ export const ANALYSES: Record<string, AnalysisDef> = {
         choices: [
           { value: 'graded', label: '2PL / graded response (default)', hint: 'a discrimination for each item' },
           { value: 'rasch', label: 'Rasch', hint: 'two-category items; equal discriminations' },
+          { value: '3pl', label: '3PL', hint: 'right-or-wrong items; adds a guessing parameter for each item' },
         ],
         default: 'graded',
       },
@@ -1064,8 +1114,8 @@ export const ANALYSES: Record<string, AnalysisDef> = {
     roles: [
       { key: 'variables', label: 'Variables', hint: 'categorical ones give proportions', kind: 'many', accepts: 'any' },
       { key: 'weight', label: 'Sampling weight', kind: 'one', accepts: 'numeric' },
-      { key: 'strata', label: 'Strata', hint: 'optional', kind: 'one', accepts: 'any', optional: true },
-      { key: 'cluster', label: 'Clusters (PSUs)', hint: 'optional', kind: 'one', accepts: 'any', optional: true },
+      { key: 'strata', label: 'Strata', hint: 'optional; may also be a variable estimated', kind: 'one', accepts: 'any', optional: true, shared: true },
+      { key: 'cluster', label: 'Clusters (PSUs)', hint: 'optional; may also be a variable estimated', kind: 'one', accepts: 'any', optional: true, shared: true },
       { key: 'fpc', label: 'Finite population correction', hint: 'optional: each stratum’s population size in PSUs, or the sampling fraction; for sampling without replacement', kind: 'one', accepts: 'numeric', optional: true },
     ],
     options: [
@@ -1092,12 +1142,24 @@ export const ANALYSES: Record<string, AnalysisDef> = {
       { key: 'covariates', label: 'Numeric predictors', kind: 'many', accepts: 'numeric', optional: true },
       { key: 'factors', label: 'Categorical predictors', hint: 'dummy-coded', kind: 'many', accepts: 'any', reference: true, optional: true },
       { key: 'weight', label: 'Sampling weight', kind: 'one', accepts: 'numeric' },
-      { key: 'strata', label: 'Strata', hint: 'optional', kind: 'one', accepts: 'any', optional: true },
-      { key: 'cluster', label: 'Clusters (PSUs)', hint: 'optional', kind: 'one', accepts: 'any', optional: true },
+      { key: 'strata', label: 'Strata', hint: 'optional; may also be a predictor', kind: 'one', accepts: 'any', optional: true, shared: true },
+      { key: 'cluster', label: 'Clusters (PSUs)', hint: 'optional; may also be a predictor', kind: 'one', accepts: 'any', optional: true, shared: true },
       { key: 'fpc', label: 'Finite population correction', hint: 'optional: each stratum’s population size in PSUs, or the sampling fraction; for sampling without replacement', kind: 'one', accepts: 'numeric', optional: true },
     ],
-    options: [LEVEL],
-    build: (c) => ({ dependent: c.roles.dependent[0], covariates: c.roles.covariates, factors: c.roles.factors.map((name) => ({ name, reference: c.references.factors?.[name] ?? null })), weight: c.roles.weight[0], strata: c.roles.strata[0] ?? null, cluster: c.roles.cluster[0] ?? null, fpc: c.roles.fpc[0] ?? null, level: level(c) }),
+    options: [
+      {
+        key: 'family',
+        label: 'Model',
+        type: 'radio',
+        choices: [
+          { value: 'linear', label: 'Linear (default)' },
+          { value: 'logistic', label: 'Logistic', hint: 'for an outcome coded 0 and 1; coefficients are log odds' },
+        ],
+        default: 'linear',
+      },
+      LEVEL,
+    ],
+    build: (c) => ({ dependent: c.roles.dependent[0], covariates: c.roles.covariates, factors: c.roles.factors.map((name) => ({ name, reference: c.references.factors?.[name] ?? null })), weight: c.roles.weight[0], strata: c.roles.strata[0] ?? null, cluster: c.roles.cluster[0] ?? null, fpc: c.roles.fpc[0] ?? null, level: level(c), family: String(c.options.family ?? 'linear') }),
   },
   ts_acf: {
     id: 'ts_acf',
@@ -1126,8 +1188,9 @@ export const ANALYSES: Record<string, AnalysisDef> = {
       { key: 'alpha', label: 'α (exponential)', type: 'number', default: '', hint: 'Empty: chosen by least squares.' },
       { key: 'window', label: 'Window (moving average)', type: 'number', default: '3' },
       { key: 'forecast', label: 'Forecast this many steps (exponential)', type: 'number', default: '0' },
+      LEVEL,
     ],
-    build: (c) => ({ variable: c.roles.variable[0], method: c.options.method, alpha: String(c.options.alpha ?? '').trim() ? Number(c.options.alpha) : null, window: Number(c.options.window), forecast: Number(c.options.forecast) }),
+    build: (c) => ({ variable: c.roles.variable[0], method: c.options.method, alpha: String(c.options.alpha ?? '').trim() ? Number(c.options.alpha) : null, window: Number(c.options.window), forecast: Number(c.options.forecast), level: level(c) }),
   },
   arima: {
     id: 'arima',
@@ -1153,8 +1216,8 @@ export const ANALYSES: Record<string, AnalysisDef> = {
       { key: 'status', label: 'Status', kind: 'one', accepts: 'numeric' },
       { key: 'group', label: 'Factor', hint: 'optional: compare groups by the log-rank test', kind: 'one', accepts: 'any', optional: true },
     ],
-    options: [{ key: 'events', label: 'Status codes that mean the event happened', type: 'text', default: '1', hint: 'Such as 1, or 1, 2. Every other code counts as censored.' }, { key: 'plot', label: 'Survival curves', type: 'toggle', default: true, hint: 'Tick marks show censored times.' }, { key: 'times', label: 'Survival table at times', type: 'text', default: '', hint: 'Such as 30, 90, 365: survival at those times only, in place of a row for every event time.' }, LEVEL],
-    build: (c) => ({ time: c.roles.time[0], status: c.roles.status[0], events: numberList(c.options.events) ?? [], group: c.roles.group[0] ?? null, plot: c.options.plot, level: level(c), times: numberList(c.options.times) ?? [] }),
+    options: [{ key: 'events', label: 'Status codes that mean the event happened', type: 'text', default: '1', hint: 'Such as 1, or 1, 2. Every other code counts as censored.' }, { key: 'plot', label: 'Survival curves', type: 'toggle', default: true, hint: 'Tick marks show censored times.' }, { key: 'bands', label: 'Shade confidence bands on the plot', type: 'toggle', default: false }, { key: 'times', label: 'Survival table at times', type: 'text', default: '', hint: 'Such as 30, 90, 365: survival at those times only, in place of a row for every event time.' }, LEVEL],
+    build: (c) => ({ time: c.roles.time[0], status: c.roles.status[0], events: numberList(c.options.events) ?? [], group: c.roles.group[0] ?? null, plot: c.options.plot, level: level(c), times: numberList(c.options.times) ?? [], bands: c.options.bands === true }),
   },
   cox_regression: {
     id: 'cox_regression',
@@ -1244,7 +1307,7 @@ export const ANALYSES: Record<string, AnalysisDef> = {
     roles: [
       { key: 'time', label: 'Time', kind: 'one', accepts: 'numeric' },
       { key: 'status', label: 'Status', kind: 'one', accepts: 'numeric' },
-      { key: 'group', label: 'Groups', hint: 'optional: a curve for each category', kind: 'one', accepts: 'any', optional: true },
+      { key: 'group', label: 'Groups', hint: 'optional: a curve for each category; may also be a predictor', kind: 'one', accepts: 'any', optional: true, shared: true },
       { key: 'covariates', label: 'Numeric predictors', hint: 'optional: Fine-Gray regression', kind: 'many', accepts: 'numeric', optional: true },
       { key: 'factors', label: 'Categorical predictors', hint: 'optional: dummy-coded', kind: 'many', accepts: 'any', reference: true, optional: true },
     ],
@@ -1570,9 +1633,20 @@ export const ANALYSES: Record<string, AnalysisDef> = {
         ],
         default: 'poisson',
       },
+      {
+        key: 'zeros',
+        label: 'Zeros',
+        type: 'radio',
+        choices: [
+          { value: 'none', label: 'From the count model (default)' },
+          { value: 'inflated', label: 'Zero-inflated', hint: 'extra zeros from a second, logistic part' },
+          { value: 'hurdle', label: 'Hurdle', hint: 'a logistic part for zero or not, then counts above zero' },
+        ],
+        default: 'none',
+      },
       LEVEL,
     ],
-    build: (c) => ({ dependent: c.roles.dependent[0], family: c.options.family, covariates: c.roles.covariates, factors: c.roles.factors.map((name) => ({ name, reference: c.references.factors?.[name] ?? null })), exposure: c.roles.exposure[0] ?? null, level: level(c) }),
+    build: (c) => ({ dependent: c.roles.dependent[0], family: c.options.family, covariates: c.roles.covariates, factors: c.roles.factors.map((name) => ({ name, reference: c.references.factors?.[name] ?? null })), exposure: c.roles.exposure[0] ?? null, zeros: c.options.zeros, level: level(c) }),
   },
   glm: {
     id: 'glm',
@@ -1653,9 +1727,10 @@ export const ANALYSES: Record<string, AnalysisDef> = {
         ],
         default: '2',
       },
+      { key: 'natural', label: 'Natural units (optional)', type: 'text', default: '', hint: 'Each factor\'s setting at coded 0 and its change for one coded unit, in factor order: 85 ± 5; 175 ± 5. Gives the stationary point in those units too.' },
       LEVEL,
     ],
-    build: (c) => ({ response: c.roles.response[0], factors: c.roles.factors, block: c.roles.block[0] ?? null, order: Number(c.options.order), level: level(c) }),
+    build: (c) => ({ response: c.roles.response[0], factors: c.roles.factors, block: c.roles.block[0] ?? null, order: Number(c.options.order), level: level(c), natural: naturalUnits(c.options.natural) ?? [] }),
   },
   doe_mixture: {
     id: 'doe_mixture',
@@ -2059,13 +2134,12 @@ export const ANALYSES: Record<string, AnalysisDef> = {
       { key: 'key', label: 'Answer key', type: 'textarea', default: '', hint: 'One entry per item, in order: B, A, D/B, AC. Use / for two right answers, letters together for select-all, - to drop an item, * to credit everyone.', showWhen: { option: 'mode', values: ['letters'] } },
       { key: 'points', label: 'Points per item', type: 'text', default: '', hint: 'Optional, in the same order (1, 1, 2 …). Empty: one point each, or with points earned, each item’s highest score.' },
       { key: 'group', label: 'Upper and lower groups (%)', type: 'number', default: '27' },
-      { key: 'subgroups', label: 'Subscores: a label for each item', type: 'text', default: '', hint: 'Optional, in the items’ order, separated by semicolons: 3; 3; 4; 4. Each label gets a subscore; leave a place empty for an item in no group. OpenAssess files fill this from each question’s objective, chapter or Bloom level.' },
+      { key: 'subgroups', label: 'Subscores: a label for each item', type: 'text', default: '', hint: 'Optional, in the items’ order, separated by semicolons: 3; 3; 4; 4, or 3 * 2; 4 * 2 to repeat a label for several items in a row. Each label gets a subscore; leave a place empty for an item in no group. OpenAssess files fill this from each question’s objective, chapter or Bloom level.' },
       { key: 'subgroup_name', label: 'The labels are', type: 'text', default: '', hint: 'Such as Chapter, Objective or Bloom level; names the subscore table.' },
     ],
     build: (c) => {
       const points = numberList(c.options.points) ?? [];
-      const labels = String(c.options.subgroups ?? '');
-      const groups = labels.trim() ? labels.split(';').map((g) => g.trim()) : [];
+      const groups = subscoreLabels(String(c.options.subgroups ?? ''));
       const name = String(c.options.subgroup_name ?? '').trim();
       const scored = c.options.mode === 'points';
       const key: KeyEntry[] = scored ? points.map((p) => ({ correct: [], points: p, adjustment: 'none' as const })) : parseKey(String(c.options.key ?? ''));
@@ -2148,8 +2222,12 @@ export const ANALYSES: Record<string, AnalysisDef> = {
       { key: 'set1', label: 'First set', kind: 'many', accepts: 'numeric' },
       { key: 'set2', label: 'Second set', kind: 'many', accepts: 'numeric' },
     ],
-    options: [],
-    build: (c) => ({ set1: c.roles.set1, set2: c.roles.set2 }),
+    options: [
+      { key: 'name1', label: 'Name of the first set (optional)', type: 'text', default: '', hint: 'What it measures, such as Study habits; used in the tables and the paragraph.' },
+      { key: 'name2', label: 'Name of the second set (optional)', type: 'text', default: '' },
+      { key: 'redundancy', label: 'Variance explained and redundancy', type: 'toggle', default: true },
+    ],
+    build: (c) => ({ set1: c.roles.set1, set2: c.roles.set2, name1: String(c.options.name1 ?? '').trim() || null, name2: String(c.options.name2 ?? '').trim() || null, redundancy: c.options.redundancy !== false }),
   },
   chart_builder: {
     id: 'chart_builder',
@@ -2328,8 +2406,20 @@ export const ANALYSES: Record<string, AnalysisDef> = {
       { key: 'dependent', label: 'Test Variables', hint: 'one result each', kind: 'many', accepts: 'numeric' },
       { key: 'factor', label: 'Grouping Variable', kind: 'one', accepts: 'any' },
     ],
-    options: [],
-    build: (c) => ({ dependent: c.roles.dependent, factor: c.roles.factor[0] }),
+    options: [
+      {
+        key: 'ties',
+        label: 'Values equal to the median',
+        type: 'radio',
+        choices: [
+          { value: 'below', label: 'Count with the values below (default)' },
+          { value: 'above', label: 'Count with the values above' },
+          { value: 'drop', label: 'Leave out' },
+        ],
+        default: 'below',
+      },
+    ],
+    build: (c) => ({ dependent: c.roles.dependent, factor: c.roles.factor[0], ties: c.options.ties }),
   },
   ks2: {
     id: 'ks2',
@@ -2439,6 +2529,7 @@ export const ANALYSES: Record<string, AnalysisDef> = {
     roles: [
       { key: 'dependent', label: 'Dependent variables', hint: 'two or more', kind: 'many', accepts: 'numeric', min: 2 },
       { key: 'factor', label: 'Factor', kind: 'one', accepts: 'any' },
+      { key: 'factors', label: 'More factors', hint: 'optional: crossed with the first, for a factorial MANOVA', kind: 'many', accepts: 'any', optional: true },
     ],
     options: [
       {
@@ -2454,8 +2545,45 @@ export const ANALYSES: Record<string, AnalysisDef> = {
         default: 'pillai',
       },
       { key: 'univariate', label: 'Each outcome’s ANOVA', type: 'toggle', default: true },
+      {
+        key: 'post_hoc',
+        label: 'Pairwise comparisons on each outcome (one factor)',
+        type: 'radio',
+        choices: [
+          { value: 'none', label: 'None (default)' },
+          { value: 'tukey', label: 'Tukey HSD', hint: 'pooled variance' },
+          { value: 'games_howell', label: 'Games-Howell', hint: 'unequal variances' },
+          { value: 'bonferroni', label: 'Bonferroni', hint: 't tests on the pooled variance' },
+          { value: 'holm', label: 'Holm' },
+          { value: 'scheffe', label: 'Scheffé', hint: 'the most cautious' },
+        ],
+        default: 'none',
+      },
     ],
-    build: (c) => ({ dependent: c.roles.dependent, factor: c.roles.factor[0], test: c.options.test, univariate: c.options.univariate }),
+    build: (c) => ({ dependent: c.roles.dependent, factor: c.roles.factor[0], factors: c.roles.factors, test: c.options.test, univariate: c.options.univariate, post_hoc: c.options.post_hoc }),
+  },
+  discriminant: {
+    id: 'discriminant',
+    command: 'discriminant',
+    title: 'Discriminant Analysis',
+    roles: [
+      { key: 'group', label: 'Grouping variable', kind: 'one', accepts: 'any' },
+      { key: 'variables', label: 'Independent variables', hint: 'numeric', kind: 'many', accepts: 'numeric' },
+    ],
+    options: [
+      {
+        key: 'priors',
+        label: 'Prior probabilities',
+        type: 'radio',
+        choices: [
+          { value: 'proportional', label: 'From the group sizes (default)' },
+          { value: 'equal', label: 'Equal for every group' },
+        ],
+        default: 'proportional',
+      },
+      { key: 'leave_one_out', label: 'Leave-one-out classification', type: 'toggle', default: true, hint: 'Classifies each case from functions fitted without it: a fairer estimate of accuracy on new cases.' },
+    ],
+    build: (c) => ({ group: c.roles.group[0], variables: c.roles.variables, priors: c.options.priors, leave_one_out: c.options.leave_one_out }),
   },
   rm_anova: {
     id: 'rm_anova',
@@ -2745,6 +2873,37 @@ export function keyText(key: KeyEntry[]): string {
   return key.map((k) => (k.adjustment === 'dropped' ? '-' : k.adjustment === 'credit_all' ? '*' : k.correct.join('/'))).join(', ');
 }
 
+/** Response-surface natural units: "85 ± 5; 175 ± 5" (also "85, 5" or "85 +- 5"), an empty part for a factor left
+ *  coded. Null when a part can't be read or a step is zero. */
+export function naturalUnits(v: OptionValue | undefined): ({ center: number; step: number } | null)[] | null {
+  const t = String(v ?? '').trim();
+  if (!t) return [];
+  const out: ({ center: number; step: number } | null)[] = [];
+  for (const part of t.split(';')) {
+    const p = part.trim();
+    if (!p) {
+      out.push(null);
+      continue;
+    }
+    const m = p.match(/^(-?\d*\.?\d+(?:e-?\d+)?)\s*(?:±|\+-|\+\/-|,)\s*(\d*\.?\d+(?:e-?\d+)?)$/i);
+    if (!m || Number(m[2]) === 0) return null;
+    out.push({ center: Number(m[1]), step: Number(m[2]) });
+  }
+  while (out.length && out[out.length - 1] === null) out.pop();
+  return out;
+}
+
+/** Subscore labels in item order, one per item: "A; A; B" or "A * 2; B", where "label * n" (or "label × n") repeats a
+ * label for n items in a row. Empty text: no subscores. */
+export function subscoreLabels(text: string): string[] {
+  if (!text.trim()) return [];
+  return text.split(';').flatMap((part) => {
+    const m = part.match(/^(.*?)\s*[*×]\s*(\d+)\s*$/);
+    const n = m ? Number(m[2]) : 1;
+    return m && n >= 1 && n <= 1000 ? Array(n).fill(m[1].trim()) : [part.trim()];
+  });
+}
+
 export function numberList(v: unknown): number[] | null {
   if (typeof v !== 'string' || !v.trim()) return null;
   return v.split(/[,;\s]+/).filter(Boolean).map(Number);
@@ -2766,7 +2925,7 @@ export function problem(def: AnalysisDef, c: Collected): string | null {
       continue;
     }
     const got = c.roles[r.key] ?? [];
-    const optional = r.optional || ((def.id === 'regression' || def.id === 'logistic') && r.key !== 'dependent') || def.id === 'reliability';
+    const optional = r.optional || ((def.id === 'regression' || def.id === 'logistic' || def.id === 'robust_regression') && r.key !== 'dependent') || def.id === 'reliability';
     if (r.max && got.length > r.max) return `Move at most ${r.max} variables into ${r.label}.`;
     if (!optional && got.length < (r.min ?? 1)) return r.min && r.min > 1 ? `Move at least ${r.min} variables into ${r.label}.` : `Move a variable into ${r.label}.`;
     if (r.twoGroups && got.length) {
@@ -2775,7 +2934,7 @@ export function problem(def: AnalysisDef, c: Collected): string | null {
       if (g[0] === g[1]) return 'Choose two different groups.';
     }
   }
-  if ((def.id === 'regression' || def.id === 'logistic') && !(c.roles.covariates?.length || c.roles.factors?.length)) return 'Move at least one predictor into the model.';
+  if ((def.id === 'regression' || def.id === 'logistic' || def.id === 'robust_regression') && !(c.roles.covariates?.length || c.roles.factors?.length)) return 'Move at least one predictor into the model.';
   if (def.id === 'regression' || def.id === 'logistic') {
     const inModel = new Set([...(c.roles.covariates ?? []), ...(c.roles.factors ?? []), ...(c.roles.covariates2 ?? []), ...(c.roles.factors2 ?? [])]);
     const text = typeof c.options.interactions === 'string' ? c.options.interactions.trim() : '';
@@ -2832,8 +2991,8 @@ export function problem(def: AnalysisDef, c: Collected): string | null {
     if (!(g > 0 && g <= 50)) return 'The upper and lower groups must each be more than 0% and at most 50% of the cases.';
     const labels = String(c.options.subgroups ?? '');
     if (labels.trim()) {
-      const count = labels.split(';').length;
-      if (count !== n) return `The subscore labels give ${count} ${count === 1 ? 'place' : 'places'} for ${n} items; give one per item, separated by semicolons.`;
+      const count = subscoreLabels(labels).length;
+      if (count !== n) return `The subscore labels give ${count} ${count === 1 ? 'place' : 'places'} for ${n} items; give one per item, separated by semicolons (Chapter 3 * 5 repeats a label for five items).`;
     }
   }
   if (def.id === 'chisq_gof') {
@@ -2845,6 +3004,9 @@ export function problem(def: AnalysisDef, c: Collected): string | null {
   if (def.id === 'binomial' && !(Number(c.options.test_proportion) > 0 && Number(c.options.test_proportion) < 1)) return 'The test proportion must be between 0 and 1.';
   if (def.id === 'custom_tables' && !c.roles.rows?.length && !c.roles.scale?.length) return 'Move a variable into Rows, or a numeric variable into Summarize.';
   if (def.id === 'custom_tables' && c.options.nest && c.roles.rows?.length !== 2) return 'Nesting needs exactly two row variables.';
+  if (def.id === 'rsm' && naturalUnits(c.options.natural) === null) return 'Give natural units as a center ± step for each factor, separated by semicolons, such as 85 ± 5; 175 ± 5 (leave a factor empty to skip it).';
+  if (def.id === 'rsm' && (naturalUnits(c.options.natural) ?? []).length > (c.roles.factors ?? []).length) return 'Give natural units for at most as many factors as are in Factors.';
+  if (def.id === 'canonical' && String(c.options.name1 ?? '').trim() && String(c.options.name1 ?? '').trim() === String(c.options.name2 ?? '').trim()) return 'Give the two sets different names.';
   if (def.id === 'competing_risks' && (numberList(c.options.times) ?? []).some((t) => !Number.isFinite(t) || t < 0)) return 'Give the incidence table times as numbers of zero or more, separated by commas.';
   if (def.id === 'kaplan_meier' && (numberList(c.options.times) ?? []).some((t) => !Number.isFinite(t) || t < 0)) return 'Give the survival table times as numbers of zero or more, separated by commas.';
   if (def.id === 'chart_bar' && c.options.bar_stat === 'mean' && !(c.roles.mean_of?.length)) return 'Move a numeric variable into Mean of, or choose counts or percentages.';
@@ -2927,6 +3089,7 @@ const ROLE_ARGS: Record<string, (a: Args) => Partial<Collected>> = {
       options: {},
     };
   },
+  robust_regression: (a) => ({ roles: { dependent: strs(a.dependent), covariates: strs(a.covariates), factors: factorNames(a.factors) }, references: { factors: factorRefs(a.factors) } }),
   mann_whitney: (a) => ({ roles: { test: strs(a.test_variables), group: strs(a.grouping_variable) }, groups: Array.isArray(a.groups) ? ({ group: [Number(a.groups[0]), Number(a.groups[1])] } as Record<string, [number, number]>) : {} }),
   wilcoxon: (a) => ({ pairs: { pairs: pairList(a.pairs) } }),
   kruskal: (a) => ({ roles: { dependent: strs(a.dependent), factor: strs(a.factor) } }),
@@ -2941,7 +3104,7 @@ const ROLE_ARGS: Record<string, (a: Args) => Partial<Collected>> = {
   boost: (a) => ({ roles: { dependent: strs(a.dependent), predictors: strs(a.predictors), fold_variable: a.fold_variable ? strs(a.fold_variable) : [] } }),
   doe_mixture: (a) => ({ roles: { response: strs(a.response), components: strs(a.components) } }),
   doe_effects: (a) => ({ roles: { response: strs(a.response), factors: strs(a.factors) } }),
-  rsm: (a) => ({ roles: { response: strs(a.response), factors: strs(a.factors), block: a.block ? strs(a.block) : [] } }),
+  rsm: (a) => ({ roles: { response: strs(a.response), factors: strs(a.factors), block: a.block ? strs(a.block) : [] }, options: { natural: Array.isArray(a.natural) ? (a.natural as ({ center: number; step: number } | null)[]).map((n) => (n ? `${n.center} ± ${n.step}` : '')).join('; ') : '' } }),
   spc: (a) => {
     const chart = String(a.chart ?? 'xbar_r');
     const one = (k: string) => (typeof a[k] === 'string' ? [a[k] as string] : []);
@@ -2979,7 +3142,7 @@ const ROLE_ARGS: Record<string, (a: Args) => Partial<Collected>> = {
   pls: (a) => ({ roles: { group: a.group ? strs(a.group) : [] } }),
   sem_invariance: (a) => ({ roles: { group: strs(a.group) } }),
   survey_estimates: (a) => ({ roles: { variables: strs(a.variables), weight: strs(a.weight), strata: a.strata ? strs(a.strata) : [], cluster: a.cluster ? strs(a.cluster) : [], fpc: a.fpc ? strs(a.fpc) : [] } }),
-  survey_regression: (a) => ({ roles: { dependent: strs(a.dependent), covariates: strs(a.covariates), factors: factorNames(a.factors), weight: strs(a.weight), strata: a.strata ? strs(a.strata) : [], cluster: a.cluster ? strs(a.cluster) : [], fpc: a.fpc ? strs(a.fpc) : [] }, references: { factors: factorRefs(a.factors) } }),
+  survey_regression: (a) => ({ roles: { dependent: strs(a.dependent), covariates: strs(a.covariates), factors: factorNames(a.factors), weight: strs(a.weight), strata: a.strata ? strs(a.strata) : [], cluster: a.cluster ? strs(a.cluster) : [], fpc: a.fpc ? strs(a.fpc) : [] }, references: { factors: factorRefs(a.factors) }, options: { family: String(a.family ?? 'linear') } }),
   ts_acf: (a) => ({ roles: { variable: strs(a.variable) } }),
   ts_smooth: (a) => ({ roles: { variable: strs(a.variable) } }),
   arima: (a) => ({ roles: { variable: strs(a.variable) } }),
@@ -3056,7 +3219,8 @@ const ROLE_ARGS: Record<string, (a: Args) => Partial<Collected>> = {
   mediation: (a) => ({ roles: { x: strs(a.x), mediators: strs(a.mediators), y: strs(a.y), covariates: strs(a.covariates) } }),
   moderation: (a) => ({ roles: { x: strs(a.x), w: strs(a.w), y: strs(a.y), covariates: strs(a.covariates) } }),
   factor: (a) => ({ roles: { variables: strs(a.variables) } }),
-  manova: (a) => ({ roles: { dependent: strs(a.dependent), factor: strs(a.factor) } }),
+  manova: (a) => ({ roles: { dependent: strs(a.dependent), factor: strs(a.factor), factors: a.factors ? strs(a.factors) : [] } }),
+  discriminant: (a) => ({ roles: { group: strs(a.group), variables: strs(a.variables) } }),
   rm_anova: (a) => ({ roles: { measures: strs(a.measures), between: a.between ? strs(a.between) : [] } }),
   bootstrap: (a) => ({ roles: { variables: strs(a.variables), dependent: a.dependent ? strs(a.dependent) : [] } }),
   curve: (a) => ({ roles: { dependent: strs(a.dependent), independent: strs(a.independent) } }),

@@ -3,7 +3,8 @@
 #
 # Each cell is keyed as the engine keys it: <statistic>.<row>.<column>, where a row is "var=code" (nested rows joined
 # by "/", or "total") and a column is "var=code" or "total". A table of counts uses the cases valid on its row
-# variables and its column variable; the total column uses every case valid on the row variables.
+# variables and its column variable; the total column uses every case valid on the row variables, or, with a single
+# column variable, the cases valid on it too, so that the total is the sum of the columns (PS-38).
 v <- c()
 put <- function(name, x) v[[name]] <<- unname(x)
 
@@ -28,6 +29,7 @@ counts <- function(p, d, rows, cols, pre = "") {
     }
     for (c in colnames(t)) put(paste0(p, ".count.", pre, "total.", cv, "=", c), sum(t[, c]))
   }
+  if (length(cols) == 1) d <- d[!is.na(d[[cols]]), ]
   tt <- table(factor(d$.row, rk))
   for (r in rk) {
     put(paste0(p, ".count.", r, ".total"), tt[[r]])
@@ -51,6 +53,7 @@ summaries <- function(p, d, rows, cols, scale, pre = "") {
         m <- tapply(g[[s]], g[[cv]], f)
         for (c in names(m)) put(paste0(p, ".", s, ".", st, ".", pre, "total.", cv, "=", c), m[[c]])
       }
+      if (length(cols) == 1) e <- e[!is.na(e[[cols]]), ]
       m <- tapply(e[[s]], e$.row, f)
       for (r in names(m)) put(paste0(p, ".", s, ".", st, ".", r, ".total"), m[[r]])
       put(paste0(p, ".", s, ".", st, ".", pre, "total.total"), f(e[[s]]))
@@ -69,6 +72,9 @@ for (s in sort(unique(hs$school))) counts("layer", hs[hs$school == s, ], c("sex"
 for (s in sort(unique(hs$school))) summaries("layerscale", hs[hs$school == s, ], "sex", character(), "x1", paste0("school=", s, "/"))
 # Two scores by sex across school.
 summaries("scale", hs, "sex", "school", c("x1", "x4"))
+# A column variable with a missing value (grade): the total is the sum of its columns (PS-38).
+counts("gmiss", hs, "sex", "grade")
+summaries("gscale", hs, "sex", "grade", "x1")
 # Ozone and solar radiation (with empty cells) by month, no column variable.
 summaries("air", air, "Month", character(), c("Ozone", "SolarR"))
 

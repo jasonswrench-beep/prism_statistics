@@ -1,0 +1,15 @@
+{
+  "_made_with": "R version 4.6.1 (2026-06-24 ucrt), cmprsk 2.2.12",
+  "gray.grp.1.stat": 5.2563165204716453,
+  "gray.grp.1.p": 0.021867252320401875,
+  "gray.grp.1.df": 1,
+  "gray.grp.2.stat": 4.7245472314960564,
+  "gray.grp.2.p": 0.029735010826642316,
+  "gray.grp.2.df": 1,
+  "gray.third.1.stat": 12.444972427621863,
+  "gray.third.1.p": 0.0019843056712608442,
+  "gray.third.1.df": 2,
+  "gray.third.2.stat": 4.6784841647656306,
+  "gray.third.2.p": 0.096400674318702473,
+  "gray.third.2.df": 2
+}

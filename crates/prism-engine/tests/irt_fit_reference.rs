@@ -68,7 +68,7 @@ fn graded_model_fit_matches_mirt() {
     assert!(compare(&sci, "grm") >= 16);
     // Science has 10 margins and 16 parameters, so M2* has no degrees of freedom; mirt stops, and so does this.
     assert!(sci.number("m2").is_none());
-    assert!(sci.diagnostics.iter().any(|d| d.id == "fit" && d.message.contains("could not be computed")));
+    assert!(sci.diagnostics.iter().any(|d| d.id == "fit" && d.message.contains("no degrees of freedom are left")));
     let bfi = fit("bfi3.csv", "graded");
     assert!(compare(&bfi, "bfi3") >= 35);
     // M2* for ordered items: its asterisk mustn't pair with the italic markers and swallow the p.

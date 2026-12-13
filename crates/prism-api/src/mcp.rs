@@ -858,6 +858,9 @@ fn tools() -> Vec<Value> {
             "chains": { "type": "integer", "default": 3, "description": "Bayesian estimation: MCMC chains." },
             "burnin": { "type": "integer", "default": 500, "description": "Bayesian estimation: warm-up draws per chain." },
             "samples": { "type": "integer", "default": 1000, "description": "Bayesian estimation: kept draws per chain." },
+            "prior_paths": { "type": "number", "description": "Bayesian estimation: the SD of the normal(0, SD) prior on loadings and regressions (default 10, as blavaan)." },
+            "prior_intercepts": { "type": "number", "description": "Bayesian estimation: the SD of the normal(0, SD) prior on observed intercepts (default 32)." },
+            "prior_sd_rate": { "type": "number", "description": "Bayesian estimation: the rate of the gamma(1, rate) prior on standard deviations (default 0.5)." },
             "estimator": choice(&["ml", "mlm", "mlr", "wlsmv", "bayes"], "ml", "ml: maximum likelihood; mlm: Satorra-Bentler robust SEs and scaled χ² (complete data); mlr: robust (Huber-White) SEs and the Yuan-Bentler scaled χ²; wlsmv: ordinal indicators (polychoric correlations, DWLS, scaled-and-shifted χ²); bayes: Bayesian SEM by MCMC with blavaan's default priors (posterior summaries, PPP, DIC, WAIC, LOOIC with Pareto k checks)."),
             "h1_information": choice(&["structured", "unstructured"], "structured", "With mlm: the Satorra-Bentler weight at the model-implied moments (lavaan's default) or at the sample moments (unstructured, as some other packages compute it)."),
             "ordered": { "type": "array", "items": { "type": "string" }, "default": [], "description": "With wlsmv, the ordinal variables (all observed variables when empty)." },
@@ -943,7 +946,7 @@ fn tools() -> Vec<Value> {
         }), &["variables"], true),
         tool("irt", "Item response theory", "Unidimensional item response models by marginal maximum likelihood (as R's mirt): the Rasch model (two-category items) or the 2PL / graded response model, with item discriminations and difficulties (thresholds), standard errors, AIC, BIC, item curves and test information.", json!({
             "items": vars("The items (two or more ordered categories each)"),
-            "model": choice(&["graded", "rasch"], "graded", "graded: the 2PL for two-category items, the graded response model for more; rasch: slopes fixed at 1."),
+            "model": choice(&["graded", "rasch", "3pl"], "graded", "graded: the 2PL for two-category items, the graded response model for more; rasch: slopes fixed at 1; 3pl: two-category items with a guessing parameter."),
             "level": level(),
         }), &["items"], true),
         tool("pls", "PLS-SEM", "Partial least squares structural equation modeling (as seminr): `f =~ x1 + x2` for a mode A (reflective) block, `f <~ x1 + x2` for a mode B (formative) block, `y ~ f + g` for paths. Returns path coefficients (with bootstrap tests if asked), R², f², VIF, loadings and weights, α, ρA, ρC, AVE, HTMT, total effects, SRMR, Q²predict, and a two-group permutation comparison.", json!({
@@ -973,7 +976,7 @@ fn tools() -> Vec<Value> {
             "statistic": choice(&["mean", "total"], "mean", "Means (and proportions) or totals."),
             "level": level(),
         }), &["variables", "weight"], true),
-        tool("survey_regression", "Survey regression", "Survey-weighted linear regression with design-based standard errors.", json!({
+        tool("survey_regression", "Survey regression", "Survey-weighted linear or logistic regression with design-based standard errors, the overall Wald test and (linear) the weighted R².", json!({
             "dependent": var("The outcome"),
             "covariates": vars("Numeric predictors"),
             "factors": { "type": "array", "default": [], "items": { "type": "object", "properties": { "name": { "type": "string" }, "reference": { "type": "string" } }, "required": ["name"] } },
@@ -981,6 +984,7 @@ fn tools() -> Vec<Value> {
             "strata": var("Optional stratum variable"),
             "cluster": var("Optional cluster (PSU) variable"),
             "level": level(),
+            "family": choice(&["linear", "logistic"], "linear", "Linear, or logistic for an outcome coded 0 and 1."),
         }), &["dependent", "weight"], true),
         tool("ts_acf", "Autocorrelation (ACF and PACF)", "The autocorrelations and partial autocorrelations of a series (cases in row order), with the Ljung-Box test.", json!({ "variable": var("The series"), "lags": { "type": "integer", "minimum": 1, "description": "Largest lag; 10 log10(n) if left out." } }), &["variable"], true),
         tool("ts_smooth", "Smoothing", "Simple exponential smoothing (α chosen by least squares or given) or a centered moving average, with forecasts for exponential smoothing.", json!({
@@ -1096,6 +1100,7 @@ fn tools() -> Vec<Value> {
             "level": level(),
         }), &["dependent", "group"], true),
         tool("yuen", "Yuen's test (trimmed means)", "Compares the trimmed means of two independent groups, robust to outliers and unequal variances.", json!({ "test_variables": vars("Outcome variables"), "grouping_variable": var("The variable that defines the groups"), "groups": groups(), "trim": { "type": "number", "default": 0.2, "description": "Proportion trimmed from each end." }, "level": level() }), &["test_variables", "grouping_variable", "groups"], true),
+        tool("robust_regression", "Robust regression (Huber M)", "Linear regression by Huber M-estimation (as MASS::rlm): cases with large residuals are weighted down rather than dropped.", json!({ "dependent": var("The outcome"), "covariates": { "type": "array", "items": { "type": "string" }, "default": [], "description": "Numeric predictors." }, "factors": { "type": "array", "default": [], "description": "Categorical predictors.", "items": { "type": "object", "properties": { "name": { "type": "string" }, "reference": { "type": "string" } }, "required": ["name"] } }, "level": level() }), &["dependent"], true),
         tool("yuen_paired", "Paired Yuen test (trimmed means)", "Compares the trimmed means of two measures of the same cases.", json!({ "pairs": pairs("Pairs of variables, such as [[\"pre\", \"post\"]]."), "trim": { "type": "number", "default": 0.2 }, "level": level() }), &["pairs"], true),
         tool("trimmed_anova", "Robust one-way ANOVA (trimmed means)", "Compares the trimmed means of three or more groups without assuming equal variances or normality (Wilcox's heteroscedastic method).", json!({ "dependent": vars("Outcome variables"), "factor": var("The grouping variable"), "trim": { "type": "number", "default": 0.2 } }), &["dependent", "factor"], true),
         tool("ordinal_regression", "Ordinal logistic regression", "Proportional-odds model of an ordered categorical outcome (three or more categories in code order), with odds ratios.", json!({
@@ -1279,12 +1284,20 @@ fn tools() -> Vec<Value> {
             "hide_below": { "type": "number", "default": 0, "description": "Hide loadings below this in the table, such as 0.3." },
             "seed": { "type": "integer", "default": 20260101 },
         }), &["variables"], true),
-        tool("manova", "MANOVA", "One-way multivariate analysis of variance of two or more outcomes: Pillai, Wilks, Hotelling-Lawley and Roy tests, Box's M, and each outcome's ANOVA.", json!({
+        tool("manova", "MANOVA", "Multivariate analysis of variance of two or more outcomes across one factor or several crossed factors (type III): Pillai, Wilks, Hotelling-Lawley and Roy tests, Box's M, each outcome's ANOVA, and pairwise comparisons on each outcome for one factor.", json!({
             "dependent": vars("Two or more numeric outcomes"),
             "factor": var("The grouping variable"),
+            "factors": vars("Further factors crossed with the first, for a factorial MANOVA"),
             "test": choice(&["pillai", "wilks", "hotelling_lawley", "roy"], "pillai", "The test the paragraph reports."),
             "univariate": { "type": "boolean", "default": true },
+            "post_hoc": choice(&["none", "tukey", "games_howell", "bonferroni", "holm", "scheffe"], "none", "Pairwise comparisons of the groups on each outcome (one factor)."),
         }), &["dependent", "factor"], true),
+        tool("discriminant", "Discriminant analysis", "Linear discriminant analysis: the functions of numeric variables that best separate the groups, their tests (Wilks' lambda), standardized coefficients, structure matrix, group centroids and classification results, with leave-one-out classification.", json!({
+            "group": var("The grouping variable"),
+            "variables": vars("The numeric variables the functions combine"),
+            "priors": choice(&["proportional", "equal"], "proportional", "Prior probabilities of the groups."),
+            "leave_one_out": { "type": "boolean", "default": true },
+        }), &["group", "variables"], true),
         tool("rm_anova", "Repeated-measures or mixed ANOVA", "Compares two or more measures of the same cases (a within-subjects factor), optionally crossed with a between-subjects factor, with Mauchly's test, Greenhouse-Geisser and Huynh-Feldt corrections, partial and generalized eta squared, paired comparisons and a profile plot.", json!({
             "measures": vars("The measures, in order (the within-subjects factor's levels)"),
             "factor_name": { "type": "string", "default": "time", "description": "Name of the within-subjects factor." },

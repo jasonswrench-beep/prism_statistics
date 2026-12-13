@@ -347,7 +347,7 @@ fn fit_from(y: &[f64], cols: &[Vec<f64>], offset: &[f64], family: Family, link: 
 
 pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     check_level(spec.level)?;
-    let reg = regression::Spec { dependent: spec.dependent.clone(), covariates: spec.covariates.clone(), factors: spec.factors.clone(), level: spec.level, blocks: Vec::new(), interactions: Vec::new(), center: false, plots: false, robust: Default::default(), bayes: Default::default(), prior_scale: Default::default() };
+    let reg = regression::Spec { dependent: spec.dependent.clone(), covariates: spec.covariates.clone(), factors: spec.factors.clone(), level: spec.level, blocks: Vec::new(), interactions: Vec::new(), center: false, plots: false, robust: Default::default(), bayes: Default::default(), prior_scale: Default::default(), leave_out: Vec::new() };
     let mut pr = regression::prepare(ds, &reg)?;
     let mut offset = vec![0.0; pr.y.len()];
     let mut offset_label = None;

@@ -14,7 +14,7 @@ Choose **Analyze › Time Series › Autocorrelation**. Move one numeric variabl
 - **Largest lag**: how many lags to show. Left empty, it is 10·log10(n), where n is the length of the series.
 
 ## What you get
-- A table of autocorrelations and partial autocorrelations at lags 1 up to the largest lag, with a mark for those beyond the ±1.96/√n bounds.
+- A table of autocorrelations and partial autocorrelations at lags 1 up to the largest lag, with a column each for the ACF and the PACF marking the values beyond the ±1.96/√n bounds.
 - ACF and PACF bar charts. Correlations beyond the bounds are larger than chance alone would usually produce.
 - The Ljung-Box Q test over all the lags shown. A small p value means the series is not white noise: there is autocorrelation worth modeling.
 

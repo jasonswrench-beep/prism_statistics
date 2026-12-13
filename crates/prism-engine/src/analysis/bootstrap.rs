@@ -281,10 +281,15 @@ fn run_with(ds: &Dataset, spec: &Spec, check: bool) -> Result<ResultBundle> {
     if !failed.is_empty() {
         footnotes.push(format!("Not computed for {}: the statistic is undefined for these cases or for most resamples.", failed.join("; ")));
     }
-    b.tables.push(Table {
-        id: "bootstrap".into(),
-        title: format!("Bootstrap {what}"),
-        columns: vec![
+    // The resamples-used column only when some statistic lost resamples (PS-20: the table fits a 1360-pixel window).
+    let all_used = rows.iter().all(|(_, _, r)| r.as_ref().is_none_or(|r| r.used == spec.resamples));
+    if all_used {
+        for row in &mut table {
+            row.pop();
+        }
+        footnotes.push(format!("Every statistic used all {} resamples.", spec.resamples));
+    }
+    let mut columns: Vec<String> = vec![
             if spec.statistic == Statistic::Regression { "Term".into() } else if spec.statistic == Statistic::Correlation { "Pair".into() } else { "Variable".into() },
             "Estimate".into(),
             "Bias".into(),
@@ -294,10 +299,11 @@ fn run_with(ds: &Dataset, spec: &Spec, check: bool) -> Result<ResultBundle> {
             format!("{lv} BCa lower"),
             format!("{lv} BCa upper"),
             "Resamples used".into(),
-        ],
-        rows: table,
-        footnotes,
-    });
+        ];
+    if all_used {
+        columns.pop();
+    }
+    b.tables.push(Table { id: "bootstrap".into(), title: format!("Bootstrap {what}"), columns, rows: table, footnotes });
     if failed.len() == rows.len() {
         fail(&mut b, "No bootstrap interval could be computed: the statistic is undefined for these cases or for most resamples (each needs at least three cases).");
         return Ok(b);
