@@ -20,7 +20,7 @@ authors = ["PrismStatistics contributors"]
 # pinned to a tag there, so a change never moves PrismStatistics' numbers without a deliberate update. A new tag is
 # taken only with `python tools/validate.py` passing. 1.0.0 is PrismQDA's copy at 56a161e, unchanged.
 # The core repository is public; .cargo/config.toml has cargo fetch it with git.
-prismqda-stats = { git = "https://github.com/jasonswrench-beep/openstage-core", tag = "prismqda-stats-v1.0.0" }
+prismqda-stats = { git = "https://github.com/jasonswrench-beep/openstage-core", tag = "prismqda-stats-v1.1.0" }
 serde = { version = "1", features = ["derive"] }
 # float_roundtrip: every number in a project reads back as exactly the number saved (the default parser can be off
 # in the last digit).

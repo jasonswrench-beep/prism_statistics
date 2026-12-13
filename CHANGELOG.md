@@ -80,6 +80,8 @@ The fixes below came from working through every lesson of the book with the prog
 - **Linear Mixed Model**: Satterthwaite degrees of freedom match lmerTest more closely (38.00, not 38.04, for a balanced growth model), and models with random slopes fit much faster.
 - **Survey Regression** fits logistic models for 0/1 outcomes, adds an overall Wald test and the weighted R², and accepts any number of strata and clusters; a strata or cluster variable can also be a predictor. **Survey Estimates** gives the design effect of each estimate.
 - **Sensitivity…** after a regression with an influential case offers the same regression without it, and a new **Robust Regression (Huber M)** (Analyze › Regression), checked against R's MASS::rlm.
+- **Compute takes ln(), mean() and groupmean()**: ln(x) is the natural logarithm (the same as log(x)); mean(x) is the mean over all the cases and groupmean(x, group) the mean within each case's group, for grand- and group-mean centering. All three are written for R in the R export.
+- **Joint Display tells a case outside the PrismQDA project from one not yet transcribed**, using the document count PrismQDA's case table now carries; a footnote counts the cases whose documents carry none of the codes.
 - Opening a data file that saves no measurement levels: identifier columns open as nominal, and columns with only a few codes are named in the opening message. Variable lists mark a scale variable that has value labels with a "?".
 - **Item Analysis** subscores accept a shorthand: `Anxiety * 5` assigns the next five items.
 - **Latent Profile Analysis** runs much faster (several models at once) with the same results.

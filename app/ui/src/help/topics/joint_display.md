@@ -23,7 +23,7 @@ Opening a case table offers the joint display straight away.
 
 Write your interpretation of the display on the **Record** screen, against this result: it becomes the author's interpretation beside the display.
 
-The evidence links are case IDs in the PrismQDA project; reading the excerpts needs that project open in PrismQDA. A report stays readable without it: every row gives the theme, how many cases have it, and the numbers. Cases with no documents (their code variables are empty) are left out and counted.
+The evidence links are case IDs in the PrismQDA project; reading the excerpts needs that project open in PrismQDA. A report stays readable without it: every row gives the theme, how many cases have it, and the numbers. Cases with no documents (their code variables are empty) are left out and counted. A case table from PrismQDA with a document count (`documents`) says which of them aren't in the PrismQDA project at all (after Add Variables, for example people who were never interviewed) and which are cases there with no document yet (for example, an interview not yet transcribed). Cases whose documents carry none of the codes stay in, as cases without each theme; a footnote counts them, since a transcript not yet coded looks the same.
 
 ## Checked against
 R: the counts, shares and excerpt totals by hand, and the difference and its interval as `t.test(var.equal = FALSE)`.

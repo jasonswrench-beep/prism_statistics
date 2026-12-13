@@ -96,6 +96,21 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     let outcome = spec.outcome.as_deref().map(|o| Ok::<_, Error>((ds.variable(o)?.display_name().to_string(), numeric(ds, o)?))).transpose()?;
     let group = spec.group.as_deref().map(|g| Ok::<_, Error>((ds.variable(g)?.display_name().to_string(), categories(ds, g)?))).transpose()?;
     let pct = |a: usize, b: usize| if b == 0 { f64::NAN } else { 100.0 * a as f64 / b as f64 };
+    // How many documents each case holds (PSTAT-1 revision 1.4, `documents`): empty after a merge for a case that isn't in
+    // the PrismQDA project at all, 0 for one that is but has no document yet. A case table from before 1.4 doesn't have it.
+    let documents = match ds.find("documents") {
+        Some(_) => Some(numeric(ds, "documents")?),
+        None => None,
+    };
+    // Cases whose documents carry none of the data's codes: kept (a case may simply have none of the themes), but counted,
+    // since a transcript not yet coded looks the same.
+    let all_codes: Vec<Vec<Slot<f64>>> = ds.variables.iter().filter(|v| code_id(&v.name).is_some()).map(|v| numeric(ds, &v.name)).collect::<Result<_>>()?;
+    let none_coded = (0..n)
+        .filter(|&i| {
+            let vals: Vec<f64> = all_codes.iter().filter_map(|c| c[i].value()).collect();
+            !vals.is_empty() && vals.iter().all(|&v| v == 0.0)
+        })
+        .count();
     let mut rows = Vec::new();
     let mut fields: Vec<(String, f64)> = Vec::new();
     let mut by_group: Vec<Vec<(usize, usize)>> = Vec::new();
@@ -163,10 +178,15 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     }
     let analyzed = with_docs_any.iter().filter(|x| **x).count();
     let mut tally = Tally::default();
-    for _ in 0..(n - analyzed) {
-        // The case table leaves the code variables empty for a case with no document, whether it was never
-        // interviewed or its interview isn't transcribed yet; nothing in it tells the two apart (PS-180, CORE-REQUESTS R13).
-        tally.add("no document in the qualitative project yet (not interviewed, or not yet transcribed; the case table doesn't say which)");
+    for i in (0..n).filter(|&i| !with_docs_any[i]) {
+        // The code variables are empty for a case with no document. A case table from PSTAT-1 revision 1.4 on says how many
+        // documents each case holds, which tells a case outside the project from one not yet transcribed (PS-180, R13).
+        tally.add(match documents.as_ref().map(|d| d[i].value()) {
+            Some(None) => "not a case in the PrismQDA project (no row of its case table; for example, not interviewed)",
+            Some(Some(d)) if d == 0.0 => "a case in the PrismQDA project with no document yet (for example, not yet transcribed)",
+            Some(Some(_)) => "no value for the codes",
+            None => "no document in the qualitative project yet (not interviewed, or not yet transcribed; this case table, made before PSTAT-1 revision 1.4, doesn't say which)",
+        });
     }
     let from = match &spec.source {
         Some(s) => format!(
@@ -206,7 +226,17 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         title: "Joint display".into(),
         columns,
         rows,
-        footnotes: vec![format!("Evidence links are case IDs in {from}; open that project in PrismQDA to read the excerpts. A report stays readable without it: each row gives the theme, how many cases have it, and the numbers.")],
+        footnotes: {
+            let mut f = vec![format!("Evidence links are case IDs in {from}; open that project in PrismQDA to read the excerpts. A report stays readable without it: each row gives the theme, how many cases have it, and the numbers.")];
+            if none_coded > 0 {
+                f.push(format!(
+                    "{none_coded} {} documents but none of these codes; {} counted as without every theme. A transcript not yet coded looks the same, so check those cases in PrismQDA.",
+                    if none_coded == 1 { "case holds" } else { "cases hold" },
+                    if none_coded == 1 { "it is" } else { "they are" }
+                ));
+            }
+            f
+        },
     });
     if let Some((gl, (_, levels))) = &group {
         let mut columns = vec![gl.clone(), "Cases".into()];
@@ -238,5 +268,6 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         set_text(&mut b, "outcome.label", l.clone());
     }
     set(&mut b, "level", spec.level);
+    set(&mut b, "none_coded", none_coded as f64);
     Ok(b)
 }

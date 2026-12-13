@@ -3,7 +3,8 @@
 Creates a new variable, or replaces an existing one's values, from a formula of other variables, such as an average of two measures, a log transform or a yes/no indicator.
 
 ## When to use it
-- Transforming a variable: `log(income + 1)`, or `income / 1000` to change units.
+- Transforming a variable: `log(income + 1)` (`ln()` is the same natural logarithm), or `income / 1000` to change units.
+- Centering: `score - mean(score)` around the mean of all the cases, or `hours - groupmean(hours, school)` around each school's mean.
 - Combining variables: `(pre + post) / 2`, `post - pre`.
 - Making an indicator: `ifelse(age >= 18, 1, 0)`.
 - To score a questionnaire scale with reverse-scored items and a minimum number of answers, **Transform › Scale Score** is easier. To regroup values into categories, use **Recode**.

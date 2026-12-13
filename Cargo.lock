@@ -2411,8 +2411,8 @@ dependencies = [
 
 [[package]]
 name = "prismqda-stats"
-version = "1.0.0"
-source = "git+https://github.com/jasonswrench-beep/openstage-core?tag=prismqda-stats-v1.0.0#13b210c820a8ded29818023f593003d869f6cb3a"
+version = "1.1.0"
+source = "git+https://github.com/jasonswrench-beep/openstage-core?tag=prismqda-stats-v1.1.0#4ac9709d9e15a7a40a4229c21fa4eead52c603e6"
 dependencies = [
  "serde",
  "serde_json",

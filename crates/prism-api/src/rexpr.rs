@@ -5,7 +5,7 @@
 //! language's own short lists. Nothing else can reach the script.
 
 /// The functions of the formula language, with their R spelling. The row functions are defined by `ROW_HELPERS`.
-const FUNCTIONS: &[&str] = &["abs", "sqrt", "exp", "log", "log2", "log10", "sin", "cos", "tan", "floor", "ceiling", "trunc", "round", "pmin", "pmax", "ifelse", "is.na", "as.numeric", "rowmean", "rowsum", "rowmin", "rowmax", "nmiss", "c"];
+const FUNCTIONS: &[&str] = &["abs", "sqrt", "exp", "log", "log2", "log10", "sin", "cos", "tan", "floor", "ceiling", "trunc", "round", "pmin", "pmax", "ifelse", "is.na", "as.numeric", "rowmean", "rowsum", "rowmin", "rowmax", "nmiss", "ln", "mean", "groupmean", "c"];
 
 /// R versions of the language's functions across variables, with the engine's rule that a case with no valid value
 /// gets a missing result.
@@ -15,6 +15,9 @@ pub const ROW_HELPERS: &[&str] = &[
     "rowmean <- function(...) rowfun(mean, ...); rowsum <- function(...) rowfun(sum, ...)",
     "rowmin <- function(...) rowfun(min, ...); rowmax <- function(...) rowfun(max, ...)",
     "nmiss <- function(...) rowSums(is.na(cbind(...)))",
+    "# mean() and groupmean() over all the cases; a case with no group has no group mean.",
+    "allmean <- function(x) rep(mean(x, na.rm = TRUE), length(x))",
+    "groupmean <- function(x, g) { m <- ave(x, g, FUN = function(v) mean(v, na.rm = TRUE)); m[is.na(g) | is.nan(m)] <- NA; m }",
 ];
 
 fn q(s: &str) -> String {
@@ -122,8 +125,13 @@ pub fn to_r(text: &str) -> Result<(String, bool), String> {
             if call {
                 // The parser accepted it, so it is one of the language's functions; check again all the same.
                 let f = FUNCTIONS.iter().find(|f| **f == word).ok_or_else(|| format!("there is no function named {word}"))?;
-                rows |= f.starts_with("row") || *f == "nmiss";
-                push(&mut out, f);
+                rows |= f.starts_with("row") || matches!(*f, "nmiss" | "mean" | "groupmean");
+                // ln is R's log; mean over all the cases is the helper allmean, since R's mean gives one value.
+                push(&mut out, match *f {
+                    "ln" => "log",
+                    "mean" => "allmean",
+                    other => other,
+                });
             } else {
                 match word.as_str() {
                     "TRUE" | "FALSE" | "NA" | "pi" | "Inf" => push(&mut out, &word),
@@ -181,6 +189,10 @@ mod tests {
         assert_eq!(to_r("g %in% c(1, 2) && !is.na(x)").unwrap().0, "`g` %in% c(1.0, 2.0) & ! is.na(`x`)");
         let (r, rows) = to_r("rowmean(a, b) > 3").unwrap();
         assert!(rows && r == "rowmean(`a`, `b`) > 3.0", "{r}");
+        // ln is written as log; mean and groupmean use the helpers (R11, R12).
+        assert_eq!(to_r("ln(x)").unwrap().0, "log(`x`)");
+        let (r, rows) = to_r("x - groupmean(x, g) + mean(x)").unwrap();
+        assert!(rows && r == "`x` - groupmean(`x`, `g`) + allmean(`x`)", "{r}");
         // Text that tries to become code stays a string or a name, or is refused.
         assert_eq!(to_r("x == \"a\\\"); unlink('~')\"").unwrap().0, "`x` == \"a\\\"); unlink('~')\"");
         assert_eq!(to_r("`a`` + 1").unwrap_err(), to_r("`a`` + 1").unwrap_err(), "an unclosed backtick is refused");

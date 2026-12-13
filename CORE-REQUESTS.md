@@ -235,6 +235,8 @@ function. PrismStatistics now says, beside that message, that `log(x)` is the na
 Asked: `ln(x)` as a second name for `log(x)` with one argument, with an R check case (`log(x)`).
 **Done when:** a release of prismqda-stats reads `ln`. PrismStatistics then adds it to its function list
 (`app/ui/src/formulas.ts`) and to the R export's function list (`crates/prism-api/src/rexpr.rs`, written as `log`).
+**Done (2026-12-13):** prismqda-stats 1.1.0 (tag `prismqda-stats-v1.1.0`, core commit 4ac9709) is taken up here, and
+`ln` is in both lists.
 
 ## R12. mean() and groupmean() over all the cases (S)
 
@@ -247,6 +249,7 @@ with R check cases (`mean(x, na.rm = TRUE)`, `ave(x, g, FUN = mean)`).
 **Done when:** a release of prismqda-stats reads them. Made in prismqda-stats 1.1.0 with R11 (tag not yet pushed);
 PrismStatistics then lists them in `app/ui/src/formulas.ts` and writes them for the R export with helpers in
 `crates/prism-api/src/rexpr.rs`.
+**Done (2026-12-13):** taken up with R11; both are listed and written for R with the helpers `allmean` and `groupmean`.
 
 ## R13. A document count in the PrismQDA case table (spec change, S)
 
@@ -259,3 +262,11 @@ documents the case holds, 0 when none, with a reader case. PrismQDA may also say
 empty.
 **Done when:** it is in PSTAT-1 and PrismQDA writes it. PrismStatistics then gives separate exclusion reasons for a
 case with no document and one whose documents hold no coded excerpt.
+**Done (2026-12-13):** PSTAT-1 revision 1.4 (core commit 38f3abb, `@openstage/pstat` 1.4.0) adds `documents` and the
+part's `documents_variable`; PrismQDA writes it (counting each document a case holds, whole or through units, once)
+and the core's checker accepts PrismQDA's files. Joint Display now separates a case that isn't in the PrismQDA project
+(no `documents` after a merge, for example never interviewed) from one with no document yet (0, for example not yet
+transcribed); a table from before 1.4 keeps the one reason, which says it can't tell. A case whose documents carry none
+of the codes is not left out, since with a short codebook a coded interview can simply have none of the themes; a
+footnote counts those cases and says that one not yet coded looks the same. PrismQDA does not know whether a document
+is empty (a document always holds text), so it says nothing about that.
