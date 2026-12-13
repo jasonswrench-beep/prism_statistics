@@ -11,7 +11,9 @@ Summarizes numeric variables with boxes showing the median, quartiles, whiskers 
 Choose **Graphs › Box Plot**. Put one or more numeric variables in **Variables**. Without a category variable you get a box for each variable in one chart. Optionally put a variable in **Category axis** to get a box per category, with a chart for each variable.
 
 ## Options
-This dialog has no options.
+- **Logarithmic axis** (off by default): draws the vertical axis on a log scale, labeled in the original units, so one very large value doesn't squash every box flat. The boxes, whiskers and outliers are those of the original values; only the axis changes. Every value must be above zero, and dates can't use it.
+
+The titles and axis labels can be set too.
 
 ## What you get
 - A box plot drawn as an APA-style figure. The box runs from the first quartile (Q1) to the third (Q3), so it holds the middle half of the values, and the line inside it is the median. Whiskers reach the most extreme values within 1.5 interquartile ranges of the box; values beyond the whiskers are drawn as circles and flagged as outliers.

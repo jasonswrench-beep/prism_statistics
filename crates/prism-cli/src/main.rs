@@ -140,7 +140,7 @@ fn info(args: &[String]) -> Result<(), String> {
 fn ttest(args: &[String]) -> Result<(), String> {
     let (path, flags) = args.split_first().ok_or_else(usage)?;
     let mut ds = load(path)?;
-    let mut spec = Spec { test_variables: Vec::new(), grouping_variable: String::new(), groups: (1.0, 2.0), estimator: Estimator::Welch, level: 0.95, alternative: Default::default(), bayes: Default::default(), prior_scale: Default::default() };
+    let mut spec = Spec { equivalence: None, test_variables: Vec::new(), grouping_variable: String::new(), groups: (1.0, 2.0), estimator: Estimator::Welch, level: 0.95, alternative: Default::default(), bayes: Default::default(), prior_scale: Default::default() };
     let mut it = flags.iter();
     while let Some(flag) = it.next() {
         let mut value = || it.next().cloned().ok_or_else(|| format!("{flag} needs a value"));

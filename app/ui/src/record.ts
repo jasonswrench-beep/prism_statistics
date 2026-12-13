@@ -8,6 +8,8 @@ export interface RecordEntry {
   at?: string;
   result?: number;
   result_title?: string | null;
+  /** An R run's code. */
+  code?: string;
   revised?: string;
   results?: { id: number; title: string }[];
   answers?: { ask: string; answer: string }[];

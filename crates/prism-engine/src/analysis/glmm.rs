@@ -25,7 +25,7 @@ use crate::model::Dataset;
 use crate::result::{Cell, Diagnostic, DiagnosticState, ResultBundle, Table};
 
 pub const METHOD_ID: &str = "mixed.glmm";
-pub const METHOD_VERSION: u32 = 1;
+pub const METHOD_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -442,6 +442,51 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         ],
         footnotes: vec!["The test of the random intercept halves the chi-square p value, since a variance can't be below zero (a mixture of χ²(0) and χ²(1)).".into()],
     });
+    let sizes: Vec<usize> = clusters.iter().map(|c| c.y.len()).collect();
+    b.diagnostics.push(super::mixed::groups_check(k, sizes.iter().copied().min().unwrap_or(0), sizes.iter().copied().max().unwrap_or(0), &g_label));
+    // Poisson: the Pearson residuals around the conditional fitted values (each group's predicted intercept, its
+    // conditional mode), against n − p − 1 degrees of freedom, as Bolker's overdisp_fun for glmer (PS-155, PS-198).
+    if fam == Family::Poisson {
+        let s2 = sigma * sigma;
+        let (mut chi2, mut n_all) = (0.0, 0usize);
+        for c in &clusters {
+            let eta0: Vec<f64> = c.x.iter().zip(&c.offset).map(|(row, o)| row.iter().zip(&par[..p]).map(|(a, bb)| a * bb).sum::<f64>() + o).collect();
+            let mut u = 0.0;
+            if !singular {
+                for _ in 0..200 {
+                    let (_, d1, d2) = cond(fam, c, &eta0, u);
+                    let step = (d1 - u / s2) / (d2 - 1.0 / s2);
+                    u -= step;
+                    if step.abs() < 1e-12 {
+                        break;
+                    }
+                }
+            }
+            for (j, yv) in c.y.iter().enumerate() {
+                let mu = (eta0[j] + u).exp();
+                chi2 += (yv - mu).powi(2) / mu;
+            }
+            n_all += c.y.len();
+        }
+        let df = n_all as f64 - p as f64 - 1.0;
+        if df > 0.0 {
+            let ratio = chi2 / df;
+            let pv = chisq_sf(chi2, df);
+            set(&mut b, "dispersion", ratio);
+            set(&mut b, "dispersion.chi2", chi2);
+            set(&mut b, "dispersion.df", df);
+            set(&mut b, "dispersion.p", pv);
+            let said = format!("The Pearson chi-square around the fitted counts is {} times its degrees of freedom (χ²({}) = {}, p {})", apa::num(ratio, 2), apa::num(df, 0), apa::num(chi2, 2), apa::p_clause(pv));
+            b.diagnostics.push(if pv < 0.05 && ratio > 1.0 {
+                Diagnostic { id: "dispersion".into(), title: "Overdispersion".into(), state: DiagnosticState::ReviewNeeded, message: format!("{said}: the counts vary more than a Poisson model allows, so the standard errors are too small. Add a random effect for each case, or use a negative binomial model.") }
+            } else {
+                Diagnostic { id: "dispersion".into(), title: "Overdispersion".into(), state: DiagnosticState::NoConcernDetected, message: format!("{said}.") }
+            });
+        }
+    }
+    if !singular {
+        b.diagnostics.push(Diagnostic { id: "singular".into(), title: "Singular fit".into(), state: DiagnosticState::NoConcernDetected, message: "The random intercept's variance is above zero.".into() });
+    }
     if singular {
         b.diagnostics.push(Diagnostic { id: "singular".into(), title: "Singular fit".into(), state: DiagnosticState::ReviewNeeded, message: format!("The random intercept's variance is estimated at zero: the {g_label}s don't differ beyond what the fixed effects explain, and the model is the same as one without the random intercept.") });
     }

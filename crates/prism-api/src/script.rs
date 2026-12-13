@@ -29,7 +29,7 @@ use crate::{Session, ANALYSES};
 pub const EXTENSION: &str = "pscript";
 
 /// Commands a script may use besides the analyses.
-const OTHERS: [&str; 29] = ["input", "new_dataset", "add_variable", "replace_values", "sort_cases", "rank_cases", "standardize", "reverse_score", "date_parts", "date_difference", "health_fix", "paste_cells", "open_file", "open_shared_sheet", "open_google_sheet", "update_variable", "set_cell", "compute_variable", "recode", "scale_score", "set_data_settings", "clear_results", "export", "open_project", "append_cases", "merge_variables", "aggregate", "restructure_long", "restructure_wide"];
+const OTHERS: [&str; 33] = ["input", "new_dataset", "add_variable", "rename_variable", "delete_variables", "delete_cases", "change_type", "replace_values", "sort_cases", "rank_cases", "standardize", "reverse_score", "date_parts", "date_difference", "health_fix", "paste_cells", "open_file", "open_shared_sheet", "open_google_sheet", "update_variable", "set_cell", "compute_variable", "recode", "scale_score", "set_data_settings", "clear_results", "export", "open_project", "append_cases", "merge_variables", "aggregate", "restructure_long", "restructure_wide"];
 
 /// One command of a script, with its line number (from 1).
 #[derive(Debug, Clone, PartialEq)]

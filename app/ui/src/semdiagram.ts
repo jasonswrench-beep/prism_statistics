@@ -18,6 +18,8 @@ export interface DEdge {
   to: string;
   kind: EdgeKind;
   modifier?: string | null;
+  /** The level the relation is written under in a two-level model ("within", "between"). */
+  level?: string | null;
 }
 
 export interface Diagram {
@@ -29,7 +31,12 @@ export interface Diagram {
 export const OBS = { w: 84, h: 40 };
 export const LAT = { w: 104, h: 60 };
 
-export const size = (k: NodeKind) => (k === 'observed' ? OBS : LAT);
+/** A node's box: wide enough for its name, so a long factor name isn't cut off (PS-138). */
+export const size = (k: NodeKind, name = '') => {
+  const base = k === 'observed' ? OBS : LAT;
+  // About 7.5 px a character at the diagram's 13 px font, with room at the ends (more for an ellipse's curve).
+  return { w: Math.max(base.w, Math.ceil(name.length * 7.5) + (k === 'observed' ? 20 : 36)), h: base.h };
+};
 
 /** The parameter an edge is, as the results name it. */
 export function paramName(e: DEdge): string {
@@ -81,7 +88,7 @@ export function inferEdge(a: { name: string; kind: NodeKind }, b: { name: string
 export function boundary(n: DNode, tx: number, ty: number): [number, number] {
   const dx = tx - n.x;
   const dy = ty - n.y;
-  const { w, h } = size(n.kind);
+  const { w, h } = size(n.kind, n.name);
   let t: number;
   if (n.kind === 'observed') {
     const sx = Math.abs(dx) > 1e-9 ? w / 2 / Math.abs(dx) : Infinity;

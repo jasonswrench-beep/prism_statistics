@@ -25,7 +25,7 @@ use crate::result::{Cell, ResultBundle, Table};
 
 pub const METHOD_ID: &str = "reg.glm";
 /// 2: an inverse Gaussian fit that fails from the usual starting means starts again from a gamma fit.
-pub const METHOD_VERSION: u32 = 3;
+pub const METHOD_VERSION: u32 = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -475,6 +475,14 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     fit_rows.push(vec![text(if fixed { "Dispersion (fixed)" } else { "Dispersion (estimated)" }), num(phi, 4), Cell::Empty, Cell::Empty]);
     fit_rows.push(vec![text("AIC"), num(aic, 3), Cell::Empty, Cell::Empty]);
     b.tables.push(Table { id: "fit".into(), title: "Model fit".into(), columns: vec!["Statistic".into(), "Value".into(), "df".into(), "p".into()], rows: fit_rows, footnotes: Vec::new() });
+    // Every family has Checks (PS-198): the dispersion for binomial and Poisson, the residuals for all.
+    if fixed && pearson / df_res <= 1.5 {
+        b.diagnostics.push(crate::result::Diagnostic { id: "dispersion".into(), title: "Overdispersion".into(), state: crate::result::DiagnosticState::NoConcernDetected, message: format!("The Pearson chi-square is {} times its degrees of freedom.", crate::apa::num(pearson / df_res, 2)) });
+    }
+    if !fixed {
+        b.diagnostics.push(crate::result::Diagnostic { id: "dispersion".into(), title: "Dispersion".into(), state: crate::result::DiagnosticState::NoConcernDetected, message: format!("The dispersion is estimated from the data (φ = {}), so the standard errors allow for it.", crate::apa::num(phi, 4)) });
+    }
+    b.diagnostics.push(not_assessed("residuals", "Residuals", "The model assumes the chosen family and link describe the outcome: plot the deviance residuals against the fitted values (no curve or funnel) and look for cases with large residuals."));
     if fixed && pearson / df_res > 1.5 {
         b.diagnostics.push(crate::result::Diagnostic { id: "dispersion".into(), title: "Overdispersion".into(), state: crate::result::DiagnosticState::ReviewNeeded, message: format!("The Pearson chi-square is {} times its degrees of freedom: the outcome varies more than the {} family allows, so the standard errors are too small.", apa::num(pearson / df_res, 2), family.words()) });
     }

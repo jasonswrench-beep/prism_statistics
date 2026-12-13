@@ -17,7 +17,7 @@ Choose **Analyze › Regression › Ordinal Logistic**. Put the outcome in **Dep
 - **Coefficients**: b, SE, z, p and the **odds ratio** with its interval. A positive coefficient (odds ratio above 1) means higher categories become more likely as the predictor rises.
 - **Thresholds**: the cut points between adjacent categories on the logit scale. They place the categories along the underlying scale and are rarely interpreted on their own.
 
-The model assumes one set of coefficients works for every cut point (proportional odds). If you suspect a predictor matters more at the top of the scale than at the bottom, compare with a multinomial model.
+The model assumes one set of coefficients works for every cut point (proportional odds). The **Test of parallel lines (Brant)** checks it: a binary logistic regression at each cut, and a Wald test of whether each predictor's coefficient is the same at every cut, for all predictors together and for each alone (Brant, 1990, as R's brant package). A small p value means that predictor matters more at some cuts than others; compare with a multinomial model, or report the binary models at each cut.
 
 ## Checked against
 R's `MASS::polr()`, whose parametrization (logit P(Y ≤ j) = θⱼ − xβ) the app uses.

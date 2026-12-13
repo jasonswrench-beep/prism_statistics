@@ -3,7 +3,7 @@
 
 import { useEffect, useState } from 'react';
 import { call } from '../bridge';
-import { cellText, italicRuns, plainText } from '../format';
+import { cellText, italicRuns, italicStats, plainText } from '../format';
 import { chooseItemPath, download } from '../files';
 import type { DiagnosticState, OutputItem, ResultTable } from '../types';
 import { Icon } from './Icon';
@@ -11,7 +11,7 @@ import { Modal } from './Modal';
 import { AiDraftBlock } from './AiWriter';
 import { ExplainBlock } from './ExplainBlock';
 import { CompareDialog } from './CompareDialog';
-import { FamiliesCard, FamilyDialog, SensitivityButton, type Family } from './GuideParts';
+import { FamiliesCard, FamilyDialog, offersSensitivity, SensitivityButton, type Family } from './GuideParts';
 import { BrushableChart, SelectionBar, type SelectionState } from './LinkedSelection';
 
 const STATE: Record<DiagnosticState, { words: string; cls: string; icon: string }> = {
@@ -279,12 +279,15 @@ export function OutputView({ items, onCopied, onChanged, onDataChanged, onExport
                     </button>
                     {/* R's output is the code's own: no versions to compare, no checks to try remedies for, no p fields. */}
                     {b.method_id !== 'external.r' && (
+                      <button type="button" className="btn ghost editsettings" onClick={() => setComparing(it)} aria-label={`Compare versions of ${b.title}`} title="Set this result beside another version of it, or beside a fresh run on the data as they are now">
+                        Compare…
+                      </button>
+                    )}
+                    {/* A simulation teaches what a test does: it has no remedies to try and no p value to adjust (PS-205). */}
+                    {b.method_id !== 'external.r' && !b.method_id.startsWith('teaching.') && (
                       <>
-                        <button type="button" className="btn ghost editsettings" onClick={() => setComparing(it)} aria-label={`Compare versions of ${b.title}`} title="Set this result beside another version of it, or beside a fresh run on the data as they are now">
-                          Compare…
-                        </button>
                         {/* Remedies answer a flagged check; a family needs a p value. */}
-                        {b.diagnostics.some((d) => d.state === 'review_needed' || d.state === 'unsupported_condition') && <SensitivityButton item={it} onRan={onChanged} say={onCopied} />}
+                        {offersSensitivity(it.command, b.diagnostics) && <SensitivityButton item={it} onRan={onChanged} say={onCopied} />}
                         {Object.entries(b.fields).some(([k, v]) => typeof v === 'number' && (k === 'p' || k.endsWith('.p'))) && (
                           <button type="button" className="btn ghost editsettings" onClick={() => setFamilyFor(it)} title="Adjust this result's p values together with other results' (Holm and others)">
                             Family…
@@ -346,14 +349,17 @@ export function OutputView({ items, onCopied, onChanged, onDataChanged, onExport
                     </div>
                   </figure>
                 ))}
-                {b.tables.map((t) => (
+                {b.tables.map((t) => {
+                  // A column of sentences (quotes, reasons) reads left-aligned, header and all (PS-180).
+                  const prose = new Set(t.columns.map((_, j) => j).filter((j) => j > 0 && t.rows.some((r) => r[j]?.kind === 'text' && cellText(r[j]).length > 24)));
+                  return (
                   <div key={t.id} style={{ overflowX: 'auto' }}>
                     <table className={t.id === 'console' ? 'apa console' : 'apa'}>
                       <caption>{t.title}</caption>
                       <thead>
                         <tr>
-                          {t.columns.map((c) => (
-                            <th key={c} scope="col">
+                          {t.columns.map((c, j) => (
+                            <th key={c} scope="col" className={prose.has(j) ? 'left' : undefined}>
                               {c}
                             </th>
                           ))}
@@ -363,7 +369,7 @@ export function OutputView({ items, onCopied, onChanged, onDataChanged, onExport
                         {t.rows.map((r, i) => (
                           <tr key={i} tabIndex={-1}>
                             {r.map((c, j) => (
-                              <td key={j} className={c.kind === 'text' ? 'txt' : undefined}>{cellText(c)}</td>
+                              <td key={j} className={[c.kind === 'text' ? (cellText(c).length <= 10 ? 'txt short' : 'txt') : '', prose.has(j) ? 'left' : ''].filter(Boolean).join(' ') || undefined}>{cellText(c)}</td>
                             ))}
                           </tr>
                         ))}
@@ -379,7 +385,8 @@ export function OutputView({ items, onCopied, onChanged, onDataChanged, onExport
                       </button>
                     </div>
                   </div>
-                ))}
+                  );
+                })}
                 {b.diagnostics.length > 0 && (
                   <>
                     <h3 style={{ margin: '8px 0' }}>Checks</h3>
@@ -391,7 +398,10 @@ export function OutputView({ items, onCopied, onChanged, onDataChanged, onExport
                             <Icon name={STATE[d.state].icon} />
                             {STATE[d.state].words}
                           </span>
-                          <p>{d.message}</p>
+                          {/* Statistical symbols in a check's text are italic, as in the tables (PS-59). */}
+                          <p>
+                            <Italic text={italicStats(d.message)} />
+                          </p>
                         </div>
                       ))}
                     </div>

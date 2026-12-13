@@ -309,6 +309,9 @@ pub const SMALL: usize = 10;
 
 /// "Sample size": review needed below [`SMALL`] cases (in the smallest group, when there are groups).
 pub fn size_diagnostic(smallest: usize, detail: String) -> Diagnostic {
+    // A message starts with a capital, whatever the caller wrote (PS-113).
+    let mut chars = detail.chars();
+    let detail: String = chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default();
     if smallest < SMALL {
         Diagnostic {
             id: "size".into(),

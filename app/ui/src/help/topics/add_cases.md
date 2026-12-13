@@ -11,6 +11,7 @@ Choose **Data › Merge Files › Add Cases**. Choose **The other data file**: a
 
 ## Options
 - **Record the source file in a new variable**: optional. Give a name, and the new variable holds 1 for the cases already open and 2 for the added ones.
+- **Paste**: adds the merge to the script without making it. The dialog knows only the other file's name, so the script names it by that and a comment asks for its full path.
 
 ## What you get
 - The other file's cases are added after the last case, and a message gives the number added and the new total.

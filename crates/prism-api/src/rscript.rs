@@ -290,23 +290,34 @@ fn analysis(cmd: &str, a: &Value) -> Option<Vec<String>> {
         }
         "ttest_independent" => {
             let alt = alt_arg(a);
+            let eq = equivalence(a);
             let g = a["grouping_variable"].as_str()?;
             let groups = a["groups"].as_array()?;
             let (g1, g2) = (num(&groups[0], 1.0), num(&groups[1], 2.0));
             let welch = a["estimator"].as_str() != Some("student");
             for v in strs(&a["test_variables"]) {
                 o.push(format!("print(t.test({c}[{gc} %in% {}], {c}[{gc} %in% {}], var.equal = {}, conf.level = {lv}{alt}))  # first group minus second", r_num(g1), r_num(g2), if welch { "FALSE" } else { "TRUE" }, c = col(&v), gc = col(g)));
+                if let Some((lo, hi)) = eq {
+                    let args = format!("{c}[{gc} %in% {}], {c}[{gc} %in% {}], var.equal = {}", r_num(g1), r_num(g2), if welch { "FALSE" } else { "TRUE" }, c = col(&v), gc = col(g));
+                    o.extend(tost_lines(&args, 0.0, lo, hi));
+                }
             }
         }
         "ttest_one_sample" => {
             for v in strs(&a["test_variables"]) {
                 o.push(format!("print(t.test({}, mu = {}, conf.level = {lv}{}))", col(&v), r_num(num(&a["test_value"], 0.0)), alt_arg(a)));
+                if let Some((lo, hi)) = equivalence(a) {
+                    o.extend(tost_lines(&col(&v), num(&a["test_value"], 0.0), lo, hi));
+                }
             }
         }
         "ttest_paired" => {
             for p in a["pairs"].as_array()? {
                 let p = strs(p);
                 o.push(format!("print(t.test({}, {}, paired = TRUE, conf.level = {lv}{}))", col(&p[0]), col(&p[1]), alt_arg(a)));
+                if let Some((lo, hi)) = equivalence(a) {
+                    o.extend(tost_lines(&format!("{}, {}, paired = TRUE", col(&p[0]), col(&p[1])), 0.0, lo, hi));
+                }
             }
         }
         "anova_oneway" => {
@@ -990,6 +1001,9 @@ fn analysis(cmd: &str, a: &Value) -> Option<Vec<String>> {
             let tr = a["trim"].as_f64().unwrap_or(0.2);
             for y in strs(&a["dependent"]) {
                 o.push(format!("print(WRS2::t1way({} ~ factor({}), data = x, tr = {tr}))", f(&y), f(a["factor"].as_str()?)));
+                if a["pairwise"].as_bool() == Some(true) {
+                    o.push(format!("print(WRS2::lincon({} ~ factor({}), data = x, tr = {tr}))", f(&y), f(a["factor"].as_str()?)));
+                }
             }
         }
         "doe_design" => {
@@ -1630,6 +1644,27 @@ fn analysis(cmd: &str, a: &Value) -> Option<Vec<String>> {
                 }
             }
         }
+        "power" if a["solve_for"].as_str() == Some("effect") => {
+            // Sensitivity: R's power functions solve for the argument left out, here the effect.
+            let alpha = num(&a["alpha"], 0.05);
+            let (n, pw) = (a["n"].as_u64().unwrap_or(0), num(&a["power"], 0.8));
+            match a["test"].as_str()? {
+                t @ ("one_sample" | "paired" | "independent") => {
+                    let ty = match t { "one_sample" => "one.sample", "paired" => "paired", _ => "two.sample" };
+                    o.push(format!("print(power.t.test(n = {n}, power = {pw}, sd = 1, sig.level = {alpha}, type = \"{ty}\", strict = TRUE, tol = 1e-10))  # delta is the smallest d detected (both tails, as PrismStatistics)"));
+                }
+                "anova" => {
+                    let k = a["groups"].as_u64().or_else(|| a["means"].as_array().map(|m| m.len() as u64)).unwrap_or(2);
+                    o.push(format!("k <- {k}; s <- power.anova.test(groups = k, n = {n}, within.var = 1, power = {pw}, sig.level = {alpha}); print(s); cat(\"Cohen's f:\", sqrt(s$between.var * (k - 1) / k), \"\\n\")"));
+                }
+                "correlation" => o.push(format!("print(pwr::pwr.r.test(n = {n}, power = {pw}, sig.level = {alpha}))  # install.packages(\"pwr\") once")),
+                t @ ("one_proportion" | "two_proportions") => {
+                    let fun = if t == "one_proportion" { "pwr.p.test" } else { "pwr.2p.test" };
+                    o.push(format!("print(pwr::{fun}(n = {n}, power = {pw}, sig.level = {alpha}))  # install.packages(\"pwr\") once"));
+                }
+                _ => return None,
+            }
+        }
         "power" => {
             let alpha = num(&a["alpha"], 0.05);
             let solve_n = a["solve_for"].as_str() != Some("power");
@@ -1639,7 +1674,7 @@ fn analysis(cmd: &str, a: &Value) -> Option<Vec<String>> {
                 t @ ("one_sample" | "paired" | "independent") => {
                     let (delta, sd) = match es { Some(d) => (d, 1.0), None => (num(&a["mean_difference"], 0.0), num(&a["sd"], 1.0)) };
                     let ty = match t { "one_sample" => "one.sample", "paired" => "paired", _ => "two.sample" };
-                    o.push(format!("print(power.t.test(delta = {delta}, sd = {sd}, sig.level = {alpha}, {target}, type = \"{ty}\"))"));
+                    o.push(format!("print(power.t.test(delta = {delta}, sd = {sd}, sig.level = {alpha}, {target}, type = \"{ty}\", strict = TRUE))"));
                 }
                 "anova" => {
                     if let Some(means) = a["means"].as_array() {
@@ -1887,6 +1922,9 @@ pub fn script(p: &Project) -> String {
                     out.push(format!("ds <- pdate(prep(d)[[{}]], \"{src}\"); de <- pdate(prep(d)[[{}]], \"{src}\"); s <- lt(floor(ds)); e <- lt(floor(de))  # Date and Time: {s0} to {e0}", q(s0), q(e0)));
                     out.push("m <- (e$year - s$year) * 12 + (e$mon - s$mon); m <- ifelse(de >= ds, m - (e$mday < s$mday), m + (e$mday > s$mday))".to_string());
                     let value = match a["unit"].as_str() {
+                        Some("seconds") => "round((de - ds) * 86400000) / 1000",
+                        Some("minutes") => "round((de - ds) * 86400000) / 60000",
+                        Some("hours") => "round((de - ds) * 86400000) / 3600000",
                         Some("weeks") => "(de - ds) / 7",
                         Some("months") => "m",
                         Some("years") => "trunc(m / 12)",
@@ -1942,6 +1980,30 @@ pub fn script(p: &Project) -> String {
                     }
                     out.push(format!("d[[{}]] <- new", q(&target)));
                 }
+            }
+            "rename_variable" => {
+                let (from, to) = (op.args["name"].as_str().unwrap_or(""), op.args["to"].as_str().unwrap_or(""));
+                out.push(String::new());
+                out.push(format!("names(d)[tolower(names(d)) == tolower({})] <- {}  # Rename variable", q(from), q(to)));
+            }
+            "delete_variables" => {
+                let names: Vec<String> = strs(&op.args["names"]).iter().map(|n| q(n)).collect();
+                out.push(String::new());
+                out.push(format!("d <- d[, !(tolower(names(d)) %in% tolower(c({}))), drop = FALSE]  # Delete variables", names.join(", ")));
+            }
+            "delete_cases" => {
+                let rows: Vec<String> = op.args["rows"].as_array().map(|r| r.iter().filter_map(Value::as_u64).map(|r| (r + 1).to_string()).collect()).unwrap_or_default();
+                out.push(String::new());
+                out.push(format!("d <- d[-c({}), , drop = FALSE]; rownames(d) <- NULL  # Delete cases (by row number at the time)", rows.join(", ")));
+            }
+            "change_type" => {
+                let name = q(op.args["name"].as_str().unwrap_or(""));
+                out.push(String::new());
+                out.push(if op.args["value_type"].as_str() == Some("text") {
+                    format!("d[[{name}]] <- ifelse(is.na(d[[{name}]]), NA, as.character(d[[{name}]]))  # Change type to text")
+                } else {
+                    format!("d[[{name}]] <- suppressWarnings(as.numeric(trimws(d[[{name}]])))  # Change type to numeric; text that isn't a number becomes NA")
+                });
             }
             "set_cell" => {
                 let (row, name) = (op.args["row"].as_u64().unwrap_or(0) + 1, op.args["name"].as_str().unwrap_or(""));
@@ -2145,6 +2207,21 @@ pub fn script(p: &Project) -> String {
 }
 
 /// `, alternative = "greater"` for a one-sided test, or nothing.
+/// The equivalence bounds a t test was run with, if any.
+fn equivalence(a: &Value) -> Option<(f64, f64)> {
+    let b = a["equivalence"].as_array()?;
+    Some((b.first()?.as_f64()?, b.get(1)?.as_f64()?))
+}
+
+/// The two one-sided tests of an equivalence test (TOST): `args` are the data of `t.test`, `base` the test value.
+fn tost_lines(args: &str, base: f64, lo: f64, hi: f64) -> Vec<String> {
+    vec![
+        "# Equivalence (TOST): equivalent when both one-sided p values are below alpha".to_string(),
+        format!("print(t.test({args}, mu = {}, alternative = \"greater\"))  # above the lower bound", r_num(base + lo)),
+        format!("print(t.test({args}, mu = {}, alternative = \"less\"))  # below the upper bound", r_num(base + hi)),
+    ]
+}
+
 fn alt_arg(a: &Value) -> String {
     match a["alternative"].as_str() {
         Some(alt @ ("greater" | "less")) => format!(", alternative = \"{alt}\""),
@@ -2162,7 +2239,7 @@ mod tests {
         let mut s = Session::new();
         s.handle("open_text", json!({ "name": "demo.csv", "text": "g,y,z\n1,3,2\n1,4,5\n1,6,3\n2,5,6\n2,7,7\n2,9,8\n9,1,1\n" })).unwrap();
         s.handle("update_variable", json!({ "name": "g", "missing_values": [9.0] })).unwrap();
-        s.handle("ttest_independent", json!({ "test_variables": ["y"], "grouping_variable": "g", "groups": [1.0, 2.0] })).unwrap();
+        s.handle("ttest_independent", json!({ "test_variables": ["y"], "grouping_variable": "g", "groups": [1.0, 2.0], "equivalence": [-1.5, 1.5] })).unwrap();
         s.handle("anova_factorial", json!({ "dependent": "y", "factors": ["g", "z"] })).ok();
         s.handle("set_cell", json!({ "row": 0, "name": "y", "value": "10" })).unwrap();
         s.handle("power", json!({ "test": "independent", "effect_size": 0.5 })).unwrap();
@@ -2171,8 +2248,9 @@ mod tests {
         assert!(r.contains("x[[\"g\"]][x[[\"g\"]] %in% c(9)] <- NA"), "{r}");
         assert!(r.contains("t.test(x[[\"y\"]][x[[\"g\"]] %in% 1], x[[\"y\"]][x[[\"g\"]] %in% 2], var.equal = FALSE, conf.level = 0.95)"), "{r}");
         assert!(r.contains("d[1, \"y\"] <- 10"), "{r}");
-        assert!(r.contains("power.t.test(delta = 0.5, sd = 1, sig.level = 0.05, power = 0.8, type = \"two.sample\")"), "{r}");
+        assert!(r.contains("power.t.test(delta = 0.5, sd = 1, sig.level = 0.05, power = 0.8, type = \"two.sample\", strict = TRUE)"), "{r}");
         assert!(r.contains("# 1. Independent-Samples T Test"), "{r}");
+        assert!(r.contains("var.equal = FALSE, mu = -1.5, alternative = \"greater\"))  # above the lower bound"), "{r}");
     }
 
     /// The Chart Builder's charts are written as they were drawn: a suggested chart as the kind suggested.
@@ -2358,6 +2436,27 @@ abc", "apply": true })).unwrap();
     }
 
     #[test]
+    fn renames_deletions_and_type_changes_are_written_and_guarded() {
+        // PS-10: the four edits work, are recorded for Undo and the R script, and a variable Select Cases uses is kept.
+        let mut s = Session::new();
+        s.handle("open_text", json!({ "name": "e.csv", "text": "id,score,code\n1,10,7\n2,20,x\n3,30,9\n4,40,8\n" })).unwrap();
+        s.handle("rename_variable", json!({ "name": "score", "to": "points" })).unwrap();
+        s.handle("change_type", json!({ "name": "code", "value_type": "numeric" })).unwrap();
+        s.handle("delete_cases", json!({ "rows": [0, 2] })).unwrap();
+        s.handle("set_data_settings", json!({ "filter": "points > 15" })).unwrap();
+        let err = s.handle("delete_variables", json!({ "names": ["Points"] })).unwrap_err();
+        assert!(err.contains("Select Cases"), "{err}");
+        assert!(s.handle("rename_variable", json!({ "name": "points", "to": "p2" })).unwrap_err().contains("Select Cases"));
+        s.handle("delete_variables", json!({ "names": ["id"] })).unwrap();
+        let ds = &s.project.as_ref().unwrap().dataset;
+        assert_eq!(ds.variables.iter().map(|v| v.name.as_str()).collect::<Vec<_>>(), ["points", "code"]);
+        assert_eq!(ds.columns[1], prism_engine::Column::Numeric(vec![None, Some(8.0)]));
+        let r = super::script(s.project.as_ref().unwrap());
+        assert!(r.contains("names(d)[tolower(names(d)) == tolower(\"score\")] <- \"points\""), "{r}");
+        assert!(r.contains("d <- d[-c(1, 3), , drop = FALSE]") && r.contains("as.numeric(trimws(d[[\"code\"]]))") && r.contains("tolower(c(\"id\"))"), "{r}");
+    }
+
+    #[test]
     fn sorting_ranks_z_scores_reversals_and_dates_become_r() {
         let mut s = Session::new();
         let text = "id,g,x,item,born,seen\n1,2,3,1,2000-02-29,2026-02-28\n2,1,1,4,1999-12-31 23:30,2026-12-30\n3,2,3,9,2024-03-15 13:45,2024-03-16 09:15\n4,1,5,2,2026-11-14,2027-11-13\n5,9,2,5,1970-01-01,2027-01-01\n6,,4,3,,2020-01-01\n";
@@ -2370,7 +2469,7 @@ abc", "apply": true })).unwrap();
         s.handle("standardize", json!({ "variables": ["x"] })).unwrap();
         s.handle("reverse_score", json!({ "variables": ["item"], "min": 1, "max": 5 })).unwrap();
         s.handle("date_parts", json!({ "variable": "born", "source": "text_ymd", "parts": ["year", "month", "day", "weekday", "day_of_year", "hour", "minute", "day_number"] })).unwrap();
-        for unit in ["days", "weeks", "months", "years"] {
+        for unit in ["seconds", "minutes", "hours", "days", "weeks", "months", "years"] {
             s.handle("date_difference", json!({ "start": "born", "end": "seen", "source": "text_ymd", "unit": unit, "target": format!("age_{unit}") })).unwrap();
         }
         let r = super::script(s.project.as_ref().unwrap());
@@ -2379,6 +2478,7 @@ abc", "apply": true })).unwrap();
         assert!(r.contains("as.numeric(scale(prep(d)[[\"x\"]]))") && r.contains("6 - d[[\"item\"]]"), "{r}");
         assert!(r.contains("pdate <- function(x, src)") && r.matches("pdate <- function").count() == 1, "the date helper is written once");
         assert!(r.contains("d[[\"age_years\"]] <- trunc(m / 12)"), "{r}");
+        assert!(r.contains("d[[\"age_minutes\"]] <- round((de - ds) * 86400000) / 60000"), "{r}");
         // PRISM_WRITE_R_TX=<folder>: the script, its data and PrismStatistics' own values, to compare in R.
         if let Ok(dir) = std::env::var("PRISM_WRITE_R_TX") {
             let dir = std::path::Path::new(&dir);

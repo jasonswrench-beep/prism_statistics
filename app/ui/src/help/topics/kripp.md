@@ -14,11 +14,11 @@ Choose **Analyze › Scale › Krippendorff's Alpha**. Move one variable per rat
 - **Level of the ratings**: Nominal (default), Ordinal, Interval, or Ratio. This sets how much each kind of disagreement counts: for nominal ratings any difference counts fully; for interval ratings, larger differences count more.
 
 ## What you get
-**Krippendorff's alpha**: alpha, the metric used, the number of units used, the number of pairable values (ratings that could be compared with another rating of the same unit), and the number of raters.
+**Krippendorff's alpha**: alpha with a 95% confidence interval from a bootstrap of the units (1,000 resamples, seed 20260101, as Krippendorff suggests), the metric used, the number of units used, the number of pairable values (ratings that could be compared with another rating of the same unit), and the number of raters.
 
 Alpha is 1 for perfect agreement and 0 for agreement no better than chance; it can be negative when disagreement is systematic. Krippendorff suggests relying on data with alpha of .80 or more, and drawing only tentative conclusions from .667 to .80.
 
 Alpha is computed from the coincidence matrix of the ratings, so the raters don't need to rate the same units.
 
 ## Checked against
-R's irr (kripp.alpha), for every level of measurement.
+R's irr (kripp.alpha), for every level of measurement. irr gives no interval; the bootstrap interval is PrismStatistics' own.

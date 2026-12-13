@@ -22,7 +22,7 @@ use crate::model::Dataset;
 use crate::result::{Diagnostic, DiagnosticState, ResultBundle, Table};
 
 pub const METHOD_ID: &str = "mixed.lmm";
-pub const METHOD_VERSION: u32 = 1;
+pub const METHOD_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Spec {
@@ -59,6 +59,17 @@ struct Group {
 }
 
 /// Λ from θ (column-wise lower triangle, as lme4 orders it).
+/// How many groups a mixed model has, and how large (PS-198): with few groups the variance between them is estimated
+/// imprecisely.
+pub(crate) fn groups_check(k: usize, smallest: usize, largest: usize, g_label: &str) -> Diagnostic {
+    let sizes = if smallest == largest { format!("{smallest} cases each") } else { format!("{smallest} to {largest} cases each") };
+    if k < 10 {
+        Diagnostic { id: "groups".into(), title: "Number of groups".into(), state: DiagnosticState::ReviewNeeded, message: format!("{k} groups of {g_label}, {sizes}. With fewer than 10 groups the variance between them is estimated imprecisely; read the random effects with care, or enter {g_label} as a fixed factor instead.") }
+    } else {
+        Diagnostic { id: "groups".into(), title: "Number of groups".into(), state: DiagnosticState::NoConcernDetected, message: format!("{k} groups of {g_label}, {sizes}.") }
+    }
+}
+
 fn lambda(theta: &[f64], q: usize) -> Mat {
     let mut l = vec![vec![0.0; q]; q];
     let mut k = 0;
@@ -308,6 +319,12 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         set(&mut b, format!("re.{}.var", a + 1), g_cov[a][a]);
         set(&mut b, format!("re.{}.sd", a + 1), g_cov[a][a].sqrt());
         set_text(&mut b, format!("re.{}.label", a + 1), re_names[a].clone());
+        // The variable's label, for the paragraph (the table keeps the names, as R prints them).
+        if a > 0 {
+            if let Ok(v) = ds.variable(&re_names[a]) {
+                set_text(&mut b, format!("re.{}.text", a + 1), v.display_name().to_string());
+            }
+        }
         rows_re.push(vec![text(&g_label), text(&re_names[a]), num(g_cov[a][a], 4), num(g_cov[a][a].sqrt(), 4)]);
         for c in 0..a {
             let r = g_cov[a][c] / (g_cov[a][a] * g_cov[c][c]).sqrt();
@@ -334,6 +351,13 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     if singular {
         b.diagnostics.push(Diagnostic { id: "singular".into(), title: "Singular fit".into(), state: DiagnosticState::ReviewNeeded, message: "A random-effect variance is estimated at zero (or the effects are perfectly correlated): the data don't support this many random effects. Consider removing a random slope.".into() });
     }
+
+    if !singular {
+        b.diagnostics.push(Diagnostic { id: "singular".into(), title: "Singular fit".into(), state: DiagnosticState::NoConcernDetected, message: "Every random-effect variance is above zero.".into() });
+    }
+    let sizes: Vec<usize> = groups.iter().map(|g| g.y.len()).collect();
+    b.diagnostics.push(groups_check(sizes.len(), sizes.iter().copied().min().unwrap_or(0), sizes.iter().copied().max().unwrap_or(0), &g_label));
+    b.diagnostics.push(common::not_assessed("residuals", "Residuals", "The model assumes the residuals and the random effects are roughly normal, with even spread across the fitted values. Plot the residuals against the fitted values (R's plot(model)) and look at a normal Q-Q plot of each."));
 
     // Satterthwaite degrees of freedom from numerical derivatives in (θ, σ).
     let phi: Vec<f64> = theta.iter().copied().chain(std::iter::once(sigma)).collect();

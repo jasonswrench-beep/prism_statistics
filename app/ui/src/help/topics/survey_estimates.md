@@ -19,5 +19,7 @@ A table of weighted estimates with design-based standard errors and confidence i
 
 Variances are computed by linearization with the "ultimate cluster" method, treating first-stage sampling as with replacement unless a finite population correction is given; with one, each stratum's variance is multiplied by 1 − f, f the share of its PSUs sampled. With no clusters, each case is its own PSU; with no strata, there is a single stratum. Design-based standard errors are usually larger than naive ones when cases within a cluster resemble each other.
 
+**Checks**: the design's degrees of freedom (fewer than 20 make the standard errors themselves imprecise) and the cost of unequal weights: Kish's design effect of weighting, n Σw² / (Σw)², with the effective sample size it implies. Clustering adds its own design effect, which this doesn't include.
+
 ## Checked against
 R's survey package (svydesign, svymean and svytotal).

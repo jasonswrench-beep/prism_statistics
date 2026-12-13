@@ -20,5 +20,7 @@ Choose **Analyze › Regression › Generalized Linear Model**, put the outcome 
 
 For binomial and Poisson models the dispersion is 1 and tests are z tests, and an overdispersion check warns when the Pearson chi-square is well above its degrees of freedom. For the other families the dispersion is estimated from the Pearson chi-square, tests are t tests on the residual degrees of freedom, and the model test is an F test, as R's summary.glm and anova report them.
 
+**Checks**: for binomial and Poisson models, overdispersion (the Pearson chi-square over its degrees of freedom; above 1.5 needs review); for the other families, the estimated dispersion; and for all, a reminder to plot the deviance residuals against the fitted values.
+
 ## Checked against
 R's glm, for gamma (inverse and log links), inverse Gaussian, binomial (probit and complementary log-log), Poisson (square-root link and an offset) and Gaussian (identity and log links) models.

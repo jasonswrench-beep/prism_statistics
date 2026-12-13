@@ -126,11 +126,12 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
             let mean = |v: &[f64]| if v.is_empty() { f64::NAN } else { v.iter().sum::<f64>() / v.len() as f64 };
             let tt = prismqda_stats::ttest::independent(&a, &b, true, spec.level);
             let (d, lo, hi, p) = tt.as_ref().map_or((mean(&a) - mean(&b), f64::NAN, f64::NAN, f64::NAN), |t| (t.estimate, t.ci.0, t.ci.1, t.p));
-            for (f, v) in [("mean_with", mean(&a)), ("mean_without", mean(&b)), ("n_with", a.len() as f64), ("n_without", b.len() as f64), ("diff", d), ("ci_lower", lo), ("ci_upper", hi), ("p", p)] {
+            let (tv, df) = tt.as_ref().map_or((f64::NAN, f64::NAN), |t| (t.t, t.df));
+            for (f, v) in [("mean_with", mean(&a)), ("mean_without", mean(&b)), ("n_with", a.len() as f64), ("n_without", b.len() as f64), ("diff", d), ("ci_lower", lo), ("ci_upper", hi), ("t", tv), ("df", df), ("p", p)] {
                 fields.push((format!("{key}.{f}"), v));
             }
             let show = |v: f64, dec: u8| if v.is_finite() { num(v, dec) } else { text("") };
-            row.extend([show(mean(&a), 2), show(mean(&b), 2), show(d, 2), show(lo, 2), show(hi, 2)]);
+            row.extend([show(mean(&a), 2), show(mean(&b), 2), show(d, 2), show(lo, 2), show(hi, 2), show(tv, 2), show(df, 2), if p.is_finite() { common::p(p) } else { text("") }]);
         }
         // The evidence: the cases with the theme, by ID (and name when asked for).
         let listed: Vec<String> = with
@@ -195,7 +196,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     let mut columns = vec!["Theme".to_string(), "Cases with it".into(), "% of cases".into(), "Excerpts".into()];
     if let Some((l, _)) = &outcome {
         let lv = crate::apa::plain(100.0 * spec.level);
-        columns.extend([format!("Mean {l}, with"), "Mean, without".into(), "Difference".into(), format!("{lv}% CI lower"), format!("{lv}% CI upper")]);
+        columns.extend([format!("Mean {l}, with"), "Mean, without".into(), "Difference".into(), format!("{lv}% CI lower"), format!("{lv}% CI upper"), "t".into(), "df (Welch)".into(), "p".into()]);
     }
     columns.push(if names.is_some() { "Evidence: cases (names)".into() } else { "Evidence: cases".into() });
     b.tables.push(Table {
@@ -225,5 +226,15 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         set(&mut b, k, v);
     }
     set_text(&mut b, "evidence", evidence_lines.join("; "));
+    // In order, for the paragraph.
+    set(&mut b, "k", themes.len() as f64);
+    for (i, (t, l)) in themes.iter().zip(&labels).enumerate() {
+        set_text(&mut b, format!("theme.{}.name", i + 1), t.clone());
+        set_text(&mut b, format!("theme.{}.label", i + 1), l.clone());
+    }
+    if let Some((l, _)) = &outcome {
+        set_text(&mut b, "outcome.label", l.clone());
+    }
+    set(&mut b, "level", spec.level);
     Ok(b)
 }

@@ -245,7 +245,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     let Prepared { used, total, tally, y, y_label, columns, names, owner, references, pred_labels, block_ends, centered } = prepare(ds, spec)?;
     let lv = level_text(spec.level);
     let note = format!(
-        "Ordinary least squares with an intercept, fitted by QR decomposition. {}{}{}{lv} confidence intervals. Standardized coefficients (β) use the SDs of the predictor column and the outcome. Equal error variance is checked with Koenker's studentized Breusch-Pagan test. Cases were used when every variable in the model had a valid value (listwise). Computed by PrismStatistics.",
+        "Ordinary least squares with an intercept, fitted by QR decomposition. {}{}{}{lv} confidence intervals. Standardized coefficients (β) use the SDs of the predictor column and the outcome. Equal spread of the residuals is checked with Koenker's studentized Breusch-Pagan test. Cases were used when every variable in the model had a valid value (listwise). Computed by PrismStatistics.",
         if references.is_empty() { String::new() } else { format!("Categorical predictors are dummy-coded against a reference category ({}). ", references.join("; ")) },
         if block_ends.len() > 1 { format!("Predictors were entered in {} blocks, each tested by the F test of its R² change{}. ", block_ends.len(), if spec.interactions.is_empty() { "" } else { " (the interactions form the last block)" }) } else { String::new() },
         if centered.is_empty() { String::new() } else { format!("{} {} mean-centered before forming the interaction terms. ", crate::apa::series(&centered), if centered.len() == 1 { "was" } else { "were" }) }
@@ -507,12 +507,12 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         Some(bp) => {
             let detail = format!("Breusch-Pagan (Koenker) χ²({}) = {}, p {}.", apa::df(bp.df), apa::num(bp.statistic, 2), apa::p_clause(bp.p));
             if bp.p < 0.05 {
-                Diagnostic { id: "variance".into(), title: "Equal error variance".into(), state: DiagnosticState::ReviewNeeded, message: format!("{detail} The spread of the residuals seems to change with the predictors, so the standard errors and p values may be off. Look at the plot of residuals against fitted values.") }
+                Diagnostic { id: "variance".into(), title: "Equal spread".into(), state: DiagnosticState::ReviewNeeded, message: format!("{detail} The spread of the residuals seems to change with the predictors, so the standard errors and p values may be off. Look at the plot of residuals against fitted values.") }
             } else {
-                Diagnostic { id: "variance".into(), title: "Equal error variance".into(), state: DiagnosticState::NoConcernDetected, message: detail }
+                Diagnostic { id: "variance".into(), title: "Equal spread".into(), state: DiagnosticState::NoConcernDetected, message: detail }
             }
         }
-        None => Diagnostic { id: "variance".into(), title: "Equal error variance".into(), state: DiagnosticState::NotAssessed, message: "The Breusch-Pagan test could not be computed.".into() },
+        None => Diagnostic { id: "variance".into(), title: "Equal spread".into(), state: DiagnosticState::NotAssessed, message: "The Breusch-Pagan test could not be computed.".into() },
     });
     let n = fit.n as f64;
     let influential = fit.cooks_distance.iter().filter(|d| **d > 4.0 / n).count();

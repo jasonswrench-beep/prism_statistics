@@ -17,7 +17,7 @@ use crate::result::{Cell, Diagnostic, DiagnosticState, ResultBundle, Table};
 pub const MCNEMAR: &str = "np.mcnemar";
 pub const FRIEDMAN: &str = "np.friedman";
 pub const COCHRAN: &str = "np.cochran";
-pub const METHOD_VERSION: u32 = 2;
+pub const METHOD_VERSION: u32 = 3;
 
 /// Below this many cases that changed, the exact p value is reported.
 pub const EXACT_BELOW: f64 = 25.0;
@@ -128,6 +128,10 @@ fn mcnemar_one(ds: &Dataset, spec: &McNemarSpec, first: &str, second: &str) -> R
 pub struct FriedmanSpec {
     /// The measures, one variable each, at least two (usually three or more).
     pub variables: Vec<String>,
+    /// Friedman: each pair of measures compared with the signed-rank test, Holm-adjusted (as R's
+    /// pairwise.wilcox.test(paired = TRUE, p.adjust.method = "holm") on the same cases). PS-144.
+    #[serde(default)]
+    pub post_hoc: bool,
 }
 
 pub fn friedman(ds: &Dataset, spec: &FriedmanSpec) -> Result<ResultBundle> {
@@ -184,6 +188,41 @@ pub fn friedman(ds: &Dataset, spec: &FriedmanSpec) -> Result<ResultBundle> {
         rows: vec![vec![count(fr.n), num(fr.chi2, 3), num(fr.df, 0), p(fr.p), num(fr.kendall_w, 3)]],
         footnotes: vec!["The statistic is compared with the chi-square distribution.".into()],
     });
+    if spec.post_hoc && k > 2 {
+        // Every pair, on the cases the Friedman test used; zero differences are set aside as R does.
+        let mut pairs: Vec<(usize, usize, Option<prismqda_stats::nonparametric::Wilcoxon>)> = Vec::new();
+        for i in 0..k {
+            for j in i + 1..k {
+                pairs.push((i, j, prismqda_stats::nonparametric::wilcoxon(&columns[i], Some(&columns[j]), 0.0)));
+            }
+        }
+        let raw: Vec<f64> = pairs.iter().filter_map(|(_, _, w)| w.as_ref().map(|w| w.p)).collect();
+        let adjusted = prismqda_stats::adjust::p_adjust(&raw, prismqda_stats::adjust::Adjustment::Holm);
+        let mut next = adjusted.iter();
+        let mut rows = Vec::new();
+        for (n, (i, j, w)) in pairs.iter().enumerate() {
+            let key = format!("pair.{}", n + 1);
+            set_text(&mut b, format!("{key}.label"), format!("{} vs {}", labels[*i], labels[*j]));
+            match w {
+                Some(w) => {
+                    let adj = *next.next().expect("one adjusted p per test");
+                    set(&mut b, format!("{key}.V"), w.v);
+                    set(&mut b, format!("{key}.p"), w.p);
+                    set(&mut b, format!("{key}.p_holm"), adj);
+                    set(&mut b, format!("{key}.r"), w.rank_biserial);
+                    rows.push(vec![text(&labels[*i]), text(&labels[*j]), count(w.n), num(w.v, 1), p(w.p), p(adj), num(w.rank_biserial, 2)]);
+                }
+                None => rows.push(vec![text(&labels[*i]), text(&labels[*j]), count(0), text("—"), text("—"), text("—"), text("—")]),
+            }
+        }
+        set(&mut b, "pairs", pairs.len() as f64);
+        let any_normal = pairs.iter().any(|(_, _, w)| w.as_ref().is_some_and(|w| !w.exact));
+        let mut notes = vec![format!("Wilcoxon signed-rank tests of each pair, first minus second, on the {} cases used above; pairs with no difference are set aside. Holm's adjustment covers the {} comparisons. Rank-biserial r is positive when the first measure is higher.", fr.n, raw.len())];
+        if any_normal {
+            notes.push("With ties, zero differences or 50 or more pairs, p is from the normal approximation with the continuity correction; otherwise it is exact (as R's wilcox.test).".into());
+        }
+        b.tables.push(Table { id: "pairwise".into(), title: "Pairwise comparisons".into(), columns: vec!["Measure".into(), "Compared with".into(), "N (nonzero)".into(), "V".into(), "p".into(), "p (Holm)".into(), "Rank-biserial r".into()], rows, footnotes: notes });
+    }
     b.diagnostics.push(size_diagnostic(fr.n, format!("{} case{} had every measure", fr.n, if fr.n == 1 { "" } else { "s" })));
     b.diagnostics.push(not_assessed("pairing", "Related measures", "The test assumes each row is one case measured under every condition, and that the cases are independent of each other."));
     Ok(b)

@@ -34,10 +34,24 @@ type Found = { matches: { row: number; name: string }[]; total: number };
 
 export function DataView({ dataset, onEdited, onGrew, onCopied, request, entering }: { dataset: DatasetInfo; onEdited?: () => void; onGrew?: (message: string) => void; onCopied?: (message: string) => void; request?: FindRequest | null; entering?: boolean }) {
   const [rows, setRows] = useState<CellValue[][]>([]);
+  // The rows Select Cases leaves out, greyed so the filter shows in the data (PS-12).
+  const [out, setOut] = useState<Set<number>>(() => new Set());
+  useEffect(() => {
+    let live = true;
+    call<{ excluded?: number[] }>('selected_cases', { rows: true }).then(
+      (r) => live && setOut(new Set(r.excluded ?? [])),
+      () => live && setOut(new Set()),
+    );
+    return () => {
+      live = false;
+    };
+  }, [dataset]);
   const [labels, setLabels] = useState(() => getSettings().valueLabels);
   // A new dataset opens ready for typing (manual entry); other data open as the setting says.
   const [browseOnly, setBrowseOnly] = useState(() => !entering && getSettings().browseOnly);
   const [adding, setAdding] = useState(false);
+  // Delete cases (PS-10): the selected rows, after a second click on the same button.
+  const [confirmCases, setConfirmCases] = useState(false);
   // One case at a time, as a form a screen reader reads in order (ACC-03).
   const [oneCase, setOneCase] = useState(() => getSettings().oneCase);
   // A range of cells (SCR03): from where the mouse went down (or Shift+arrows began) to where it is now.
@@ -417,6 +431,22 @@ export function DataView({ dataset, onEdited, onGrew, onCopied, request, enterin
       setError((err as Error).message);
     }
   };
+  const deleteCases = async () => {
+    if (browseOnly || !sel) return;
+    const lo = Math.min(sel.r0, sel.r1);
+    const hi = Math.min(Math.max(sel.r0, sel.r1), rows.length - 1);
+    if (hi < lo) return;
+    if (!confirmCases) return setConfirmCases(true);
+    setConfirmCases(false);
+    try {
+      setError(null);
+      const r = await call<{ report: { deleted: number } }>('delete_cases', { rows: Array.from({ length: hi - lo + 1 }, (_, k) => lo + k) });
+      setSel(null);
+      onGrew?.(`${r.report.deleted} case${r.report.deleted === 1 ? '' : 's'} deleted. Edit › Undo brings ${r.report.deleted === 1 ? 'it' : 'them'} back.`);
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
   const applyPaste = async () => {
     if (!pending) return;
     setApplying(true);
@@ -435,6 +465,11 @@ export function DataView({ dataset, onEdited, onGrew, onCopied, request, enterin
     }
   };
 
+  // The whole value, when the cell shows less of it: a rounded number, or text too long for the column.
+  const full = (c: CellValue | undefined, shown: string) => {
+    const r = raw(c);
+    return r !== shown || shown.length > 12 ? r : undefined;
+  };
   const show = (v: VariableInfo, c: CellValue): { text: string; cls: string } => {
     if (c === null) return { text: '', cls: 'miss' };
     if (typeof c === 'object') {
@@ -447,7 +482,8 @@ export function DataView({ dataset, onEdited, onGrew, onCopied, request, enterin
         const l = v.value_labels.find((x) => x.value === c);
         if (l) return { text: l.label, cls: 'lbl' };
       }
-      return { text: String(c), cls: 'num' };
+      // At most four decimals on screen (4.1667, not 4.166666666666667); the full value is in the tooltip and the editor.
+      return { text: Number.isInteger(c) ? String(c) : String(Number(c.toFixed(4))), cls: 'num' };
     }
     return { text: c, cls: '' };
   };
@@ -487,6 +523,11 @@ export function DataView({ dataset, onEdited, onGrew, onCopied, request, enterin
           <span className="muted" aria-live="polite">
             {Math.abs(sel.r1 - sel.r0) + 1} × {Math.abs(sel.c1 - sel.c0) + 1} selected · Ctrl+C copies{browseOnly ? '' : ', Delete empties'}
           </span>
+        )}
+        {sel && !browseOnly && (
+          <button type="button" className="btn" onClick={deleteCases} onBlur={() => setConfirmCases(false)} title="Removes the selected rows' cases from the data; Edit › Undo brings them back">
+            {confirmCases ? `Delete ${Math.abs(sel.r1 - sel.r0) + 1} case${sel.r1 === sel.r0 ? '' : 's'}? Click again` : `Delete case${sel.r1 === sel.r0 ? '' : 's'} ${Math.min(sel.r0, sel.r1) + 1}${sel.r1 === sel.r0 ? '' : `–${Math.max(sel.r0, sel.r1) + 1}`}`}
+          </button>
         )}
         <span className="muted">
           {dataset.rows.toLocaleString()} {dataset.rows === 1 ? 'case' : 'cases'} · {dataset.variables.length} {dataset.variables.length === 1 ? 'variable' : 'variables'} · empty cells are blank; <i>italic amber</i> values are user-missing codes
@@ -648,9 +689,10 @@ export function DataView({ dataset, onEdited, onGrew, onCopied, request, enterin
             {rows.slice(r0, r1).map((r, k) => {
               const i = r0 + k;
               return (
-                <tr key={i} className="r" aria-rowindex={i + 2}>
-                  <th className="rn" scope="row">
+                <tr key={i} className={out.has(i) ? 'r out' : 'r'} aria-rowindex={i + 2}>
+                  <th className="rn" scope="row" title={out.has(i) ? 'Left out by Select Cases' : undefined}>
                     {i + 1}
+                    {out.has(i) && <span className="sr-only"> (left out by Select Cases)</span>}
                   </th>
                   {drawn.map((j, n) => {
                     if (j < 0) return <td key={`sp${n}`} className="sp" aria-hidden="true" />;
@@ -686,6 +728,7 @@ export function DataView({ dataset, onEdited, onGrew, onCopied, request, enterin
                         className={s.cls + (browseOnly ? '' : ' editable') + (here ? ' found' : '') + (picked ? ' sel' : '') + (j < frozen ? ' frozen' : '')}
                         style={fz}
                         tabIndex={browseOnly ? undefined : stopAt.row === i && stopAt.col === j ? 0 : -1}
+                        title={full(r[j], s.text)}
                       >
                         {s.text}
                       </td>

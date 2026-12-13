@@ -21,7 +21,7 @@ Add **Auxiliary variables** that predict the missing values or whether they are 
 - **Seed**: the same seed gives the same imputations, and so the same result.
 
 ## What you get
-The pooled estimates with their standard errors, degrees of freedom (Barnard and Rubin's), p values, confidence intervals and the fraction of missing information (FMI) for each. The t test pools the difference in means with the pooled-variance standard error. The ANOVA pools each group's mean and tests all groups at once with the D1 statistic (Li, Raghunathan and Rubin), with Reiter's degrees of freedom. Logistic regression shows the odds ratios beside the log odds.
+The pooled estimates with their standard errors, degrees of freedom (Barnard and Rubin's), p values, confidence intervals and the fraction of missing information (FMI) for each. The t test pools the difference in means with the pooled-variance standard error. The ANOVA pools each group's mean and tests all groups at once with the D1 statistic (Li, Raghunathan and Rubin), with Reiter's degrees of freedom. Logistic regression shows the odds ratios beside the log odds. Linear regression adds **Standardized coefficients and R²**: each predictor's β averaged over the imputations, and R² and adjusted R² pooled as mice's pool.r.squared pools them (Fisher's z of R averaged and transformed back), with the range of R² across imputations.
 
 To keep the completed datasets themselves, use **Analyze › Missing Values › Impute Missing Values**.
 

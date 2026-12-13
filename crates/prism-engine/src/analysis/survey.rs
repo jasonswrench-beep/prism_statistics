@@ -23,11 +23,11 @@ use super::regression::{self, Factor};
 use crate::apa;
 use crate::error::{Error, Result};
 use crate::model::{Column, Dataset};
-use crate::result::{ResultBundle, Table};
+use crate::result::{Diagnostic, DiagnosticState, ResultBundle, Table};
 
 pub const ESTIMATES: &str = "survey.estimates";
 pub const REGRESSION: &str = "survey.regression";
-pub const METHOD_VERSION: u32 = 1;
+pub const METHOD_VERSION: u32 = 2;
 
 fn default_level() -> f64 {
     0.95
@@ -170,6 +170,32 @@ fn ultimate_cluster(z: &[Vec<f64>], d: &DesignRows) -> Option<Mat> {
     Some(v)
 }
 
+/// The design's checks (PS-198): the degrees of freedom its PSUs leave for the variance, and what unequal weights
+/// cost in precision (Kish's design effect of weighting, n Σw² / (Σw)², and the effective sample size it implies).
+fn design_checks(b: &mut ResultBundle, dr: &DesignRows) {
+    let df = dr.n_psu as f64 - dr.n_strata as f64;
+    let said = format!("{} PSUs in {} strat{} leave {} degrees of freedom for the standard errors", dr.n_psu, dr.n_strata, if dr.n_strata == 1 { "um" } else { "a" }, apa::num(df, 0));
+    b.diagnostics.push(if df < 20.0 {
+        Diagnostic { id: "design_df".into(), title: "Design degrees of freedom".into(), state: DiagnosticState::ReviewNeeded, message: format!("{said}. With fewer than 20 the variance estimate is itself imprecise, and intervals from the normal distribution are too narrow.") }
+    } else {
+        Diagnostic { id: "design_df".into(), title: "Design degrees of freedom".into(), state: DiagnosticState::NoConcernDetected, message: format!("{said}.") }
+    });
+    let n = dr.w.len() as f64;
+    let sw: f64 = dr.w.iter().sum();
+    let sw2: f64 = dr.w.iter().map(|w| w * w).sum();
+    if n > 0.0 && sw > 0.0 {
+        let deff = n * sw2 / (sw * sw);
+        set(b, "deff.weights", deff);
+        set(b, "n.effective", n / deff);
+        let said = format!("Unequal weights give a design effect of {} (Kish's n Σw² / (Σw)²): the {} cases carry about as much information as {} equally weighted ones. Clustering adds its own design effect on top", apa::num(deff, 2), n as usize, apa::num(n / deff, 0));
+        b.diagnostics.push(if deff > 2.0 {
+            Diagnostic { id: "weights".into(), title: "Weights".into(), state: DiagnosticState::ReviewNeeded, message: format!("{said}. Weights this uneven cost more than half the sample's precision; check for extreme weights, or trim them.") }
+        } else {
+            Diagnostic { id: "weights".into(), title: "Weights".into(), state: DiagnosticState::NoConcernDetected, message: format!("{said}.") }
+        });
+    }
+}
+
 fn describe_design(ds: &Dataset, d: &Design, dr: &DesignRows) -> Result<String> {
     Ok(format!(
         "Weights: {}{}{}{}; {} PSUs in {} strat{} (design df = {}).",
@@ -222,6 +248,7 @@ pub fn estimates(ds: &Dataset, spec: &EstimatesSpec) -> Result<ResultBundle> {
     set(&mut b, "level", spec.level);
     set(&mut b, "psu", dr.n_psu as f64);
     set(&mut b, "strata", dr.n_strata as f64);
+    design_checks(&mut b, &dr);
     let z = norm_quantile(1.0 - (1.0 - spec.level) / 2.0);
     let mut rows = Vec::new();
     let mut k = 0;
@@ -309,6 +336,7 @@ pub fn regression(ds: &Dataset, spec: &RegressionSpec) -> Result<ResultBundle> {
     set_text(&mut b, "y.label", pr.y_label.clone());
     set(&mut b, "n", n as f64);
     set(&mut b, "df", df);
+    design_checks(&mut b, &dr);
     set(&mut b, "level", spec.level);
     if n <= p || df < 1.0 {
         fail(&mut b, "There are too few cases or PSUs for this many predictors.");

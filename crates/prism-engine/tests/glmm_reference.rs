@@ -25,6 +25,14 @@ fn random_intercept_models_match_glmer() {
     ];
     for (name, spec) in cases {
         let b = glmm::run(&ds, &serde_json::from_value(spec).unwrap()).unwrap();
+        // Overdispersion of the Poisson model with an offset, against lme4's Pearson residuals over df.residual
+        // (glmer with bobyqa; reference/make_glmm_reference.R's model): 228.524598528 on 228, p 0.477763362694 (PS-198).
+        if name == "poisson_offset" {
+            close(b.number("dispersion.chi2").unwrap(), 228.524598528, 1e-4, "Pearson chi-square");
+            assert_eq!(b.number("dispersion.df"), Some(228.0));
+            close(b.number("dispersion.p").unwrap(), 0.477763362694, 1e-3, "dispersion p");
+            assert!(b.diagnostics.iter().any(|d| d.id == "groups"));
+        }
         assert!(!matches!(b.status, prism_engine::result::Status::Failed { .. }), "{name}: {:?}", b.status);
         let want = &r[name];
         // The likelihood is the same function as glmer's: its maximum agrees closely.

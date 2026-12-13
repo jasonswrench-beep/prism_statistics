@@ -20,7 +20,7 @@ use crate::result::{Cell, ResultBundle, Table};
 /// 2: the scatterplot lists its points; bars of means can show standard errors or standard deviations.
 /// 3: a histogram of whole numbers over a short range draws one bar for each value.
 /// 4: error bars of a 0/1 variable's mean are Wilson score intervals.
-pub const METHOD_VERSION: u32 = 4;
+pub const METHOD_VERSION: u32 = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -106,6 +106,26 @@ pub struct Spec {
     /// Category order, colors, font, size, legend and annotations (CHART-02).
     #[serde(default, skip_serializing_if = "crate::chart_look::Appearance::is_default")]
     pub appearance: crate::chart_look::Appearance,
+    /// Box plots: a logarithmic vertical axis, so one extreme value doesn't flatten every box (PS-64).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub log_scale: bool,
+    /// Scatterplots: a logarithmic horizontal axis (PS-79); `log_scale` then sets the vertical one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub log_x: bool,
+}
+
+/// A box plot's chart, on the log axis when asked; every drawn value must then be above zero.
+fn box_svg(spec: &Spec, boxes: &[chart::BoxDraw], xlabel: &str, ylabel: &str, alt: &str, kind: Option<crate::dates::DateKind>) -> Result<String> {
+    if !spec.log_scale {
+        return Ok(chart::boxplot(boxes, xlabel, ylabel, alt, kind));
+    }
+    if kind.is_some() {
+        return Err(Error::Invalid("Dates and times can't go on a logarithmic axis.".into()));
+    }
+    if boxes.iter().any(|b| b.lower_whisker <= 0.0 || b.outliers.iter().any(|o| *o <= 0.0)) {
+        return Err(Error::Invalid("A logarithmic axis needs every value above zero; turn off the log scale or select the cases above zero.".into()));
+    }
+    Ok(chart::boxplot_log(boxes, xlabel, &format!("{ylabel} (log scale)"), alt))
 }
 
 /// Titles: the one asked for, when it isn't blank, or the one made from the labels.
@@ -452,7 +472,7 @@ fn boxplot(ds: &Dataset, spec: &Spec) -> Result<Vec<ResultBundle>> {
             return Ok(vec![b]);
         }
         let alt = format!("Box plots of {}.", apa::series(&labels));
-        b.charts.push(chart(spec, &labels, "boxplot", &own(&spec.title, &format!("Box plots of {}", apa::series(&labels))), alt.clone(), chart::boxplot(&boxes, &own(&spec.x_label, ""), &own(&spec.y_label, if labels.len() == 1 { &labels[0] } else { "Value" }), &alt, first)));
+        b.charts.push(chart(spec, &labels, "boxplot", &own(&spec.title, &format!("Box plots of {}", apa::series(&labels))), alt.clone(), box_svg(spec, &boxes, &own(&spec.x_label, ""), &own(&spec.y_label, if labels.len() == 1 { &labels[0] } else { "Value" }), &alt, first)?));
         b.tables.push(box_table(&rows, "Variable", first));
         return Ok(vec![b]);
     };
@@ -487,7 +507,7 @@ fn boxplot(ds: &Dataset, spec: &Spec) -> Result<Vec<ResultBundle>> {
             }
             let kind = ds.variable(name)?.date;
             let alt = format!("Box plots of {l} for each category of {gl}: {}.", rows.iter().map(|(n, s)| format!("{n}, median {}", kind.map_or_else(|| apa::num(s.median, 2), |k| crate::dates::format(k, s.median)))).collect::<Vec<_>>().join("; "));
-            b.charts.push(chart(spec, &boxes.iter().map(|x| x.label.clone()).collect::<Vec<_>>(), "boxplot", &own(&spec.title, &format!("{l} by {gl}")), alt.clone(), chart::boxplot(&boxes, &own(&spec.x_label, &gl), &own(&spec.y_label, &l), &alt, kind)));
+            b.charts.push(chart(spec, &boxes.iter().map(|x| x.label.clone()).collect::<Vec<_>>(), "boxplot", &own(&spec.title, &format!("{l} by {gl}")), alt.clone(), box_svg(spec, &boxes, &own(&spec.x_label, &gl), &own(&spec.y_label, &l), &alt, kind)?));
             b.tables.push(box_table(&rows, &gl, kind));
             Ok(b)
         })
@@ -498,6 +518,9 @@ fn bar(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     let name = spec.variables.first().ok_or(Error::Invalid("Choose the variable whose categories make the bars.".into()))?;
     let l = label(ds, name)?;
     let (cs, levels) = ordered(spec, categories(ds, name)?);
+    if let Some(g) = spec.group.as_ref().filter(|g| !g.is_empty()) {
+        return clustered_bar(ds, spec, name, &l, &cs, &levels, g);
+    }
     if spec.bar_stat == BarStat::Mean {
         let m = spec.mean_of.as_ref().ok_or(Error::Invalid("Choose the numeric variable to average.".into()))?;
         let ml = label(ds, m)?;
@@ -545,6 +568,78 @@ fn bar(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     Ok(b)
 }
 
+/// Clustered bars (PS-132): a cluster for each category of the axis variable, a bar in it for each category of the
+/// cluster variable, showing counts, percentages within the axis category, or means of a third variable.
+fn clustered_bar(ds: &Dataset, spec: &Spec, name: &str, l: &str, cs: &[Slot<usize>], levels: &[Level], g: &str) -> Result<ResultBundle> {
+    if g == name {
+        return Err(Error::Invalid("Choose a different variable for the clusters than for the category axis.".into()));
+    }
+    let gl = label(ds, g)?;
+    let (gs, glevels) = categories(ds, g)?;
+    let means = spec.bar_stat == BarStat::Mean;
+    let m = if means { Some(spec.mean_of.as_ref().ok_or(Error::Invalid("Choose the numeric variable to average.".into()))?) } else { None };
+    let ys = m.map(|m| numeric(ds, m)).transpose()?;
+    let mut tally = Tally::default();
+    let (a, k) = (levels.len(), glevels.len());
+    let mut cells: Vec<Vec<Vec<f64>>> = vec![vec![Vec::new(); k]; a];
+    for r in 0..cs.len() {
+        if tally.check(&cs[r], name) || tally.check(&gs[r], g) {
+            continue;
+        }
+        let y = match (&ys, m) {
+            (Some(ys), Some(m)) => {
+                if tally.check(&ys[r], m) {
+                    continue;
+                }
+                ys[r].value().expect("checked")
+            }
+            _ => 1.0,
+        };
+        cells[cs[r].value().expect("checked")][gs[r].value().expect("checked")].push(y);
+    }
+    let analyzed: usize = cells.iter().flatten().map(Vec::len).sum();
+    let pct = spec.bar_stat == BarStat::Percent;
+    let ml = m.map(|m| label(ds, m)).transpose()?;
+    let (what, note) = match (&ml, pct) {
+        (Some(ml), _) => (format!("mean {ml}"), "Each bar is the mean of its cell; an empty cell has no bar.".to_string()),
+        (None, true) => ("percentage".to_string(), format!("Each bar is the percentage of the cases in its category of {l}, so each cluster adds to 100%.")),
+        (None, false) => ("count".to_string(), "Each bar is the number of valid cases in its cell.".to_string()),
+    };
+    let mut b = result(spec, format!("Bar Chart: {} by {l} and {gl}", ml.as_deref().map_or_else(|| l.to_string(), |m| format!("mean {m}"))), tally.accounting(cs.len(), analyzed), format!("{note} Clustered by {gl}."));
+    if analyzed == 0 {
+        fail(&mut b, format!("No case has values of {l} and {gl}{}.", ml.as_deref().map_or(String::new(), |m| format!(" and {m}"))));
+        return Ok(b);
+    }
+    let value = |i: usize, j: usize| -> f64 {
+        let c = &cells[i][j];
+        if means {
+            if c.is_empty() { f64::NAN } else { c.iter().sum::<f64>() / c.len() as f64 }
+        } else if pct {
+            let tot: usize = cells[i].iter().map(Vec::len).sum();
+            if tot == 0 { f64::NAN } else { 100.0 * c.len() as f64 / tot as f64 }
+        } else {
+            c.len() as f64
+        }
+    };
+    let cats: Vec<String> = levels.iter().map(|lv| lv.label.clone()).collect();
+    let series: Vec<(String, Vec<f64>)> = glevels.iter().enumerate().map(|(j, lv)| (lv.label.clone(), (0..a).map(|i| value(i, j)).collect())).collect();
+    let shown = |v: f64| if !v.is_finite() { "no cases".to_string() } else if means { apa::num(v, 2) } else if pct { format!("{}%", apa::num(v, 1)) } else { apa::plain(v) };
+    let alt = format!(
+        "Clustered bar chart of the {what} for each category of {l}, a bar for each category of {gl}: {}.",
+        cats.iter().enumerate().map(|(i, c)| format!("{c}: {}", series.iter().map(|(sn, v)| format!("{sn} {}", shown(v[i]))).collect::<Vec<_>>().join(", "))).collect::<Vec<_>>().join("; ")
+    );
+    let ylabel = match &ml { Some(ml) => format!("Mean {ml}"), None if pct => "Percent".into(), None => "Frequency".into() };
+    b.charts.push(chart(spec, &cats, "bar", &own(&spec.title, &format!("{} by {l} and {gl}", ml.as_deref().map_or_else(|| l.to_string(), |m| format!("Mean {m}")))), alt.clone(), chart::clustered_bars(&cats, &series, &own(&spec.x_label, l), &own(&spec.y_label, &ylabel), &gl, &alt)));
+    let mut columns = vec![l.to_string(), gl.clone(), "N".into()];
+    columns.push(match (&ml, pct) { (Some(_), _) => "Mean".into(), (None, true) => format!("Percent of {l}"), (None, false) => "Count".into() });
+    let rows = (0..a).flat_map(|i| (0..k).map(move |j| (i, j))).map(|(i, j)| {
+        let v = value(i, j);
+        vec![text(&cats[i]), text(&series[j].0), count(cells[i][j].len()), if means { num(v, 3) } else if pct { num(v, 1) } else { count(cells[i][j].len()) }]
+    }).collect();
+    b.tables.push(Table { id: "cells".into(), title: "Bars".into(), columns, rows, footnotes: Vec::new() });
+    Ok(b)
+}
+
 fn scatter(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     let (Some(xn), Some(yn)) = (&spec.x, &spec.y) else { return Err(Error::Invalid("Choose a variable for each axis.".into())) };
     let (xl, yl) = (label(ds, xn)?, label(ds, yn)?);
@@ -558,7 +653,23 @@ fn scatter(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     let line = if spec.line { prismqda_stats::charts::least_squares_line(&x, &y) } else { None };
     let alt = format!("Scatterplot of {yl} (vertical) against {xl} (horizontal) for {} cases{}.", x.len(), line.map(|l| format!(", with a fitted line of slope {}", apa::num(l.slope, 2))).unwrap_or_default());
     let (xk, yk) = (ds.variable(xn)?.date, ds.variable(yn)?.date);
+    if spec.log_x || spec.log_scale {
+        if (spec.log_x && xk.is_some()) || (spec.log_scale && yk.is_some()) {
+            return Err(Error::Invalid("Dates and times can't go on a logarithmic axis.".into()));
+        }
+        if (spec.log_x && x.iter().any(|v| *v <= 0.0)) || (spec.log_scale && y.iter().any(|v| *v <= 0.0)) {
+            return Err(Error::Invalid("A logarithmic axis needs every value above zero; turn off the log scale or select the cases above zero.".into()));
+        }
+        let (lx, ly) = (own(&spec.x_label, &xl), own(&spec.y_label, &yl));
+        let lx = if spec.log_x { format!("{lx} (log scale)") } else { lx };
+        let ly = if spec.log_scale { format!("{ly} (log scale)") } else { ly };
+        b.charts.push(chart(spec, &[], "scatter", &own(&spec.title, &format!("{yl} by {xl}")), alt.clone(), chart::scatter_log(&points, spec.log_x, spec.log_scale, &lx, &ly, &alt)));
+        if line.is_some() {
+            b.method_note.push_str(" On a logarithmic axis the fitted line isn't drawn (a straight line becomes a curve there); the table gives it in the original units.");
+        }
+    } else {
     b.charts.push(chart(spec, &[], "scatter", &own(&spec.title, &format!("{yl} by {xl}")), alt.clone(), chart::scatter_dated(&points, line.map(|l| (l.intercept, l.slope)), &own(&spec.x_label, &xl), &own(&spec.y_label, &yl), &alt, (xk, yk))));
+    }
     if let Some(l) = line {
         let r = prismqda_stats::correlation::pearson(&x, &y, 0.95).map_or(f64::NAN, |c| c.r);
         b.tables.push(Table { id: "line".into(), title: "Fitted line".into(), columns: vec!["N".into(), "Intercept".into(), "Slope".into(), "r".into()], rows: vec![vec![count(x.len()), num(l.intercept, 3), num(l.slope, 3), num(r, 3)]], footnotes: Vec::new() });

@@ -16,7 +16,7 @@ use crate::result::{Cell, Diagnostic, DiagnosticState, ResultBundle, Table};
 pub const METHOD_ID: &str = "desc.crosstabs";
 /// 2: a missing layer value leaves a case out of the layer tests only, not the main table; the Breslow-Day df counts
 /// only the layers that inform it.
-pub const METHOD_VERSION: u32 = 2;
+pub const METHOD_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -397,6 +397,17 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         eff.push(vec![text("Phi (φ)"), num(phi, 3)]);
     }
     eff.push(vec![text("Cramér's V"), num(c.cramers_v, 3)]);
+    // Its 95% interval from the noncentral chi-square (as DescTools::CramerV, method "ncchisq"): the noncentralities
+    // that put the observed chi-square at the 97.5th and 2.5th percentiles, on V's scale.
+    let mut eff_notes = Vec::new();
+    let scale = c.n * (c.rows.min(c.cols) as f64 - 1.0);
+    if c.chi2 > 0.0 && scale > 0.0 {
+        let lo = (super::power::chisq_ncp_for(c.chi2, c.df, 0.975) / scale).sqrt().min(1.0);
+        let hi = (super::power::chisq_ncp_for(c.chi2, c.df, 0.025) / scale).sqrt().min(1.0);
+        set(&mut b, "V.lower", lo);
+        set(&mut b, "V.upper", hi);
+        eff_notes.push(format!("Cramér's V, 95% CI [{}, {}], from the noncentral chi-square distribution (as R's DescTools::CramerV).", apa::num(lo, 3), apa::num(hi, 3)));
+    }
     if let Some(f) = &fisher {
         eff.push(odds_row(f));
     }
@@ -409,7 +420,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         title: "Effect size".into(),
         columns: vec!["Measure".into(), "Value".into()],
         rows: eff,
-        footnotes: Vec::new(),
+        footnotes: eff_notes,
     });
     b.diagnostics.push(if c.smallest_expected < 1.0 || c.share_expected_below_5 > 0.2 {
         Diagnostic {

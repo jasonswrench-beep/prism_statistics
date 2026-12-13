@@ -77,6 +77,12 @@ export function App() {
     if (!dataset) return setCases({});
     call<DataSettings>('data_settings').then(setCases, () => setCases({}));
   }, [dataset]);
+  // With Select Cases on, the status bar shows how many cases the analyses use (PS-12).
+  const [kept, setKept] = useState<number | null>(null);
+  useEffect(() => {
+    if (!dataset || !cases.filter) return setKept(null);
+    call<{ selected: number }>('selected_cases', {}).then((r) => setKept(r.selected), () => setKept(null));
+  }, [dataset, cases.filter]);
   const [project, setProject] = useState<ProjectState | null>(null);
   // The welcome screen opens first unless the person turned it off (FAM-01).
   const [screen, setScreen] = useState<Screen>(() => (getSettings().showWelcome ? 'home' : 'data'));
@@ -112,8 +118,8 @@ export function App() {
   }, [dialog]);
   // The script the Paste buttons write to (Script screen).
   const [script, setScript] = useState('');
-  const paste = (command: string, args: unknown) => {
-    setScript((s) => `${s.replace(/\n*$/, s ? '\n' : '')}${command} ${JSON.stringify(args)}\n`);
+  const paste = (command: string, args: unknown, note?: string) => {
+    setScript((s) => `${s.replace(/\n*$/, s ? '\n' : '')}${note ? `# ${note}\n` : ''}${command} ${JSON.stringify(args)}\n`);
     setDialog(null);
     say('Pasted into the script (Script, on the left). Nothing was run.');
   };
@@ -130,7 +136,18 @@ export function App() {
     reopenedFrom.current = it.id;
   };
   /** A dialog's Run finished: its results join the output, or take the place of the result it was reopened from. */
+  // Each analysis dialog's last run this session, so reopening it from the menu starts from those settings, the same
+  // way for every dialog (PS-129). Reset in the dialog goes back to the defaults; the next run is remembered.
+  const lastArgs = useRef<Record<string, Record<string, unknown>>>({});
+  const openAnalysis = (id: string) => {
+    setInitialArgs(ANALYSES[id] && lastArgs.current[id] ? lastArgs.current[id] : null);
+    setDialog(id);
+  };
   const finished = async (items: OutputItem[]) => {
+    for (const it of items) {
+      const id = dialogFor(it.command, it.args ?? {});
+      if (ANALYSES[id] && it.args) lastArgs.current[id] = it.args as Record<string, unknown>;
+    }
     const old = reopenedFrom.current;
     reopenedFrom.current = null;
     if (old !== null && items.length) {
@@ -661,7 +678,7 @@ export function App() {
   const later = (label: string) => ({ label, later: true });
   // An assignment that limits the procedures dims the others (the engine refuses them too).
   const notAllowed = (id: string) => !!project?.allowed && !project.allowed.includes(commandOf(id));
-  const open = (id: string, label: string) => ({ id, label, onSelect: () => setDialog(id), disabled: needData || notAllowed(id) });
+  const open = (id: string, label: string) => ({ id, label, onSelect: () => openAnalysis(id), disabled: needData || notAllowed(id) });
   const menus: Menu[] = [
     {
       label: 'File',
@@ -972,7 +989,7 @@ export function App() {
             <span>
               Data <b>{project?.name ?? dataset.name}</b>
             </span>
-            <span className="chip">{dataset.rows.toLocaleString()} cases</span>
+            <span className="chip">{kept !== null ? `${kept.toLocaleString()} of ${dataset.rows.toLocaleString()} cases selected` : `${dataset.rows.toLocaleString()} cases`}</span>
             {settingChips(cases).map((text, i) => (
               <button key={i} type="button" className={`chip${text.startsWith('No ') ? '' : ' on'}`} onClick={() => setDialog(["cases_filter", "cases_weight", "cases_split"][i])} aria-label={`${text}: change which cases the analyses use`}>
                 {text}
@@ -1011,8 +1028,8 @@ export function App() {
         />
       )}
       {dialog === 'health' && dataset && <DataHealthDialog onClose={() => setDialog(null)} onDone={dataChanged} />}
-      {dialog === 'add_cases' && dataset && <AddCasesDialog dataset={dataset} onClose={() => setDialog(null)} onDone={dataChanged} />}
-      {dialog === 'add_variables' && dataset && <AddVariablesDialog dataset={dataset} onClose={() => setDialog(null)} onDone={dataChanged} />}
+      {dialog === 'add_cases' && dataset && <AddCasesDialog dataset={dataset} onPaste={paste} onClose={() => setDialog(null)} onDone={dataChanged} />}
+      {dialog === 'add_variables' && dataset && <AddVariablesDialog dataset={dataset} onPaste={paste} onClose={() => setDialog(null)} onDone={dataChanged} />}
       {dialog === 'aggregate' && dataset && <AggregateDialog dataset={dataset} onPaste={paste} onClose={() => setDialog(null)} onDone={dataChanged} />}
       {dialog === 'restructure' && dataset && <RestructureDialog dataset={dataset} onPaste={paste} onClose={() => setDialog(null)} onDone={dataChanged} />}
       {dialog === 'compute' && dataset && <ComputeDialog dataset={dataset} onPaste={paste} onClose={() => setDialog(null)} onDone={dataChanged} />}

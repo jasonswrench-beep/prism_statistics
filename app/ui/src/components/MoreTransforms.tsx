@@ -229,7 +229,7 @@ export function DateDialog({ dataset, onClose, onDone, onPaste }: { dataset: Dat
   const [end, setEnd] = useState('');
   const [source, setSource] = useState<(typeof SOURCES)[number][0]>('text_ymd');
   const [parts, setParts] = useState<string[]>(['year', 'month', 'day']);
-  const [unit, setUnit] = useState<'days' | 'weeks' | 'months' | 'years'>('years');
+  const [unit, setUnit] = useState<'seconds' | 'minutes' | 'hours' | 'days' | 'weeks' | 'months' | 'years'>('years');
   const [target, setTarget] = useState('');
   const { error, running, run } = useRun(onDone, onClose);
   const v = dataset.variables.find((x) => x.name === variable);
@@ -308,6 +308,9 @@ export function DateDialog({ dataset, onClose, onDone, onPaste }: { dataset: Dat
                 ['months', 'Whole months completed', ''],
                 ['weeks', 'Weeks', 'with a fraction'],
                 ['days', 'Days', 'with a fraction for the time of day'],
+                ['hours', 'Hours', 'with a fraction'],
+                ['minutes', 'Minutes', 'with a fraction'],
+                ['seconds', 'Seconds', ''],
               ] as const
             ).map(([u, l, h]) => (
               <label key={u} className="radio">

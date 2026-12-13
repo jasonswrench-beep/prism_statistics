@@ -57,6 +57,7 @@ pub mod reliability;
 pub mod rm_anova;
 pub mod sem;
 pub mod sided;
+pub mod equivalence;
 pub mod related;
 pub mod spc;
 pub mod survey;

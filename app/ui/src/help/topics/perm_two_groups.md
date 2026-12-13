@@ -14,10 +14,11 @@ Choose **Analyze › Permutation Tests › Two Groups**. Put the numeric outcome
 ## Options
 - **Random rearrangements**: default 10000. Used when there are too many rearrangements to list them all.
 - **List every rearrangement up to**: default 100000. If the number of possible rearrangements is at most this, every one is listed and the p value is exact.
-- **Seed**: default 20260101. The same seed gives the same p value.
+- **Seed**: default 20260101. The same seed gives the same p value. The bootstrap interval uses the seed too.
+- **Hypothesis**: two-sided (default), or one-sided: the first group is higher, or lower. A one-sided p counts only the rearrangements on the side named.
 
 ## What you get
-**Permutation test**: the **Difference in means** and the mean of each group, the two-sided p value, and the number of rearrangements used (all of them, or the random ones).
+**Permutation test**: the **Difference in means** with a 95% bootstrap confidence interval (2,000 resamples within each group), Cohen's d (with the pooled SD), each group's N, mean and SD, the p value (two-sided or one-sided, as chosen), and the number of rearrangements used (all of them, or the random ones).
 
 The p value is the share of rearrangements of cases between the groups whose difference is at least as far from zero as the one observed. When random rearrangements are used, p = (count + 1) / (B + 1), and a footnote gives its Monte Carlo standard error, which shrinks as you add rearrangements.
 

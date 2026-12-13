@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { cellText, fileName, maskAccount, withoutAccount, italicRuns, fixed, num, parseCodes, parseValueLabels, pCell, plainText } from './format';
+import { cellText, fileName, maskAccount, withoutAccount, italicRuns, italicStats, fixed, num, parseCodes, parseValueLabels, pCell, plainText } from './format';
 
 test('numbers and p values read like the engine writes them', () => {
   assert.equal(num(-1.5, 2), '−1.50');
@@ -9,6 +9,9 @@ test('numbers and p values read like the engine writes them', () => {
   assert.equal(pCell(0.0451), '.045');
   assert.equal(cellText({ kind: 'p', value: 0.5 }), '.500');
   assert.equal(cellText({ kind: 'number', value: Number.NaN, decimals: 2 }), '—');
+  assert.equal(cellText({ kind: 'number', value: -118109.6293, decimals: 2 }), '\u2212118,109.63');
+  assert.equal(cellText({ kind: 'count', value: 1182 }), '1,182');
+  assert.equal(cellText({ kind: 'number', value: 999.5, decimals: 1 }), '999.5');
 });
 
 test('italic markers become runs', () => {
@@ -61,6 +64,8 @@ test('a folder is shown without the account name', () => {
 
 test('decimal halves round up as written, not as stored in binary', () => {
   assert.equal(fixed(62.415, 2), '62.42');
+  assert.equal(fixed(13.124999999999998, 2), '13.13');
+  assert.equal(fixed(13.125, 2), '13.13');
   assert.equal(fixed(70.765, 2), '70.77');
   assert.equal(fixed(1.005, 2), '1.01');
   assert.equal(fixed(9.995, 2), '10.00');
@@ -69,4 +74,10 @@ test('decimal halves round up as written, not as stored in binary', () => {
   assert.equal(fixed(1234.5, 0), '1235');
   assert.equal(fixed(1e-12, 2), '0.00');
   assert.equal(num(62.415, 2), '62.42');
+});
+
+test('check messages italicize statistic symbols before a comparison or df (PS-59)', () => {
+  assert.equal(italicStats('Levene: F(2, 57) = 3.1, p < .05; n = 40 each.'), 'Levene: *F*(2, 57) = 3.1, *p* < .05; *n* = 40 each.');
+  assert.equal(italicStats('Tops and dips (p) stay; SD = 1.2'), 'Tops and dips (p) stay; *SD* = 1.2');
+  assert.equal(italicStats('Already *p* < .05'), 'Already *p* < .05');
 });

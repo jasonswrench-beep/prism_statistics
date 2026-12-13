@@ -2,6 +2,7 @@
 // the choices become the engine's arguments. Each entry is one menu item and one recorded command.
 
 import { getSettings } from './settings';
+import { equivalenceBounds } from './equivalence';
 
 export type Accepts = 'numeric' | 'any';
 
@@ -18,7 +19,11 @@ export interface RoleDef {
   reference?: boolean;
   /** For a two-category outcome: choose the category modeled (by code; the last one unless changed). */
   event?: boolean;
+  /** What the event selector is called, when "Category modeled (the event)" doesn't fit (the treated group). */
+  eventLabel?: string;
   /** The role may be left empty. */
+  /** A variable in this box may also be in another one (study labels that are also the cluster). */
+  shared?: boolean;
   optional?: boolean;
   max?: number;
   min?: number;
@@ -48,6 +53,16 @@ export type OptionDef = (
   /** Shown only while another option has one of these values. */
   showWhen?: { option: string; values: string[] };
 };
+
+/** The equivalence test (TOST) bounds of the one-sample and paired t tests; both empty means none. */
+const EQUIVALENCE: OptionDef[] = [
+  { key: 'eq_lo', label: 'Equivalence test: lower bound', type: 'text', default: '', hint: 'Optional: the smallest difference that would matter below zero, in the variable’s units (for example −0.5). Two one-sided tests (TOST) show whether the difference lies inside the bounds.' },
+  { key: 'eq_hi', label: 'Equivalence test: upper bound', type: 'text', default: '', hint: 'Optional: the smallest difference that would matter above zero (for example 0.5). Leave both empty for no equivalence test.' },
+];
+function equivalenceOf(c: { options: Record<string, OptionValue> }) {
+  const b = equivalenceBounds(String(c.options.eq_lo ?? ''), String(c.options.eq_hi ?? ''));
+  return b === 'bad' ? null : b;
+}
 
 /** Level 5 of the training evaluation, from the dialog: the money values, the cost, and how the change is credited. */
 function roiSpec(c: { roles: Record<string, string[]>; options: Record<string, OptionValue> }) {
@@ -343,16 +358,16 @@ export const ANALYSES: Record<string, AnalysisDef> = {
     command: 'ttest_one_sample',
     title: 'One-Sample T Test',
     roles: [{ key: 'test', label: 'Test Variables', hint: 'one result each', kind: 'many', accepts: 'numeric' }],
-    options: [{ key: 'test_value', label: 'Test value', type: 'number', default: '0', hint: 'The mean is compared with this value.' }, alternative('the mean is above the test value', 'the mean is below the test value'), { key: 'bayes', label: 'Bayes factor', type: 'toggle', default: false, hint: 'BF₁₀ with R’s BayesFactor default prior; with a one-sided hypothesis, BF₊₀ or BF₋₀.' }, LEVEL_SIDED],
-    build: (c) => ({ test_variables: c.roles.test, test_value: Number(c.options.test_value), alternative: c.options.alternative, bayes: c.options.bayes, level: level(c) }),
+    options: [{ key: 'test_value', label: 'Test value', type: 'number', default: '0', hint: 'The mean is compared with this value.' }, alternative('the mean is above the test value', 'the mean is below the test value'), { key: 'bayes', label: 'Bayes factor', type: 'toggle', default: false, hint: 'BF₁₀ with R’s BayesFactor default prior; with a one-sided hypothesis, BF₊₀ or BF₋₀.' }, LEVEL_SIDED, ...EQUIVALENCE],
+    build: (c) => ({ test_variables: c.roles.test, test_value: Number(c.options.test_value), alternative: c.options.alternative, bayes: c.options.bayes, level: level(c), equivalence: equivalenceOf(c) }),
   },
   ttest_paired: {
     id: 'ttest_paired',
     command: 'ttest_paired',
     title: 'Paired-Samples T Test',
     roles: [{ key: 'pairs', label: 'Paired Variables', hint: 'difference = first − second', kind: 'pairs', accepts: 'numeric' }],
-    options: [alternative('the first is higher', 'the first is lower'), { key: 'bayes', label: 'Bayes factor', type: 'toggle', default: false, hint: 'BF₁₀ with R’s BayesFactor default prior; with a one-sided hypothesis, BF₊₀ or BF₋₀.' }, LEVEL_SIDED],
-    build: (c) => ({ pairs: c.pairs.pairs, alternative: c.options.alternative, bayes: c.options.bayes, level: level(c) }),
+    options: [alternative('the first is higher', 'the first is lower'), { key: 'bayes', label: 'Bayes factor', type: 'toggle', default: false, hint: 'BF₁₀ with R’s BayesFactor default prior; with a one-sided hypothesis, BF₊₀ or BF₋₀.' }, LEVEL_SIDED, ...EQUIVALENCE],
+    build: (c) => ({ pairs: c.pairs.pairs, alternative: c.options.alternative, bayes: c.options.bayes, level: level(c), equivalence: equivalenceOf(c) }),
   },
   anova_oneway: {
     id: 'anova_oneway',
@@ -446,8 +461,11 @@ export const ANALYSES: Record<string, AnalysisDef> = {
         default: 'none',
       },
       { key: 'bayes', label: 'Bayes factor', type: 'toggle', default: false, hint: 'BF₁₀ with R’s BayesFactor default prior; with a one-sided hypothesis, BF₊₀ or BF₋₀.' }, LEVEL_SIDED,
+      { key: 'plots', label: 'Scatterplots', type: 'toggle', default: false, hint: 'A scatterplot of each pair with its least-squares line (up to 15 pairs).' },
+      { key: 'eq_lo', label: 'Equivalence test: lower bound (r)', type: 'text', default: '', hint: 'Optional, Pearson only: the smallest negative correlation that would matter (for example −0.3). Two one-sided tests (TOST) show whether r lies inside the bounds.' },
+      { key: 'eq_hi', label: 'Equivalence test: upper bound (r)', type: 'text', default: '', hint: 'Optional: the smallest positive correlation that would matter (for example 0.3). Leave both empty for no equivalence test.' },
     ],
-    build: (c) => ({ variables: c.roles.variables, coefficients: c.options.coefficients, missing: c.options.missing, alternative: c.options.alternative, adjust: c.options.adjust, bayes: c.options.bayes, level: level(c) }),
+    build: (c) => ({ variables: c.roles.variables, coefficients: c.options.coefficients, missing: c.options.missing, alternative: c.options.alternative, adjust: c.options.adjust, bayes: c.options.bayes, level: level(c), equivalence: equivalenceOf(c), plots: c.options.plots }),
   },
   regression: {
     id: 'regression',
@@ -571,8 +589,8 @@ export const ANALYSES: Record<string, AnalysisDef> = {
     command: 'friedman',
     title: 'Friedman Test',
     roles: [{ key: 'variables', label: 'Test Variables', hint: 'measures of the same cases', kind: 'many', accepts: 'numeric', min: 2 }],
-    options: [],
-    build: (c) => ({ variables: c.roles.variables }),
+    options: [{ key: 'post_hoc', label: 'Pairwise comparisons', type: 'toggle', default: false, hint: 'Each pair of measures compared with the Wilcoxon signed-rank test on the same cases, p values adjusted by Holm\'s method.' }],
+    build: (c) => ({ variables: c.roles.variables, post_hoc: c.options.post_hoc }),
   },
   anova_factorial: {
     id: 'anova_factorial',
@@ -839,7 +857,7 @@ export const ANALYSES: Record<string, AnalysisDef> = {
     command: 'meta',
     title: 'Meta-Analysis',
     roles: [
-      { key: 'study', label: 'Study labels', hint: 'optional', kind: 'one', accepts: 'any', optional: true },
+      { key: 'study', label: 'Study labels', hint: 'optional; may also be the Cluster', kind: 'one', accepts: 'any', optional: true, shared: true },
       { key: 'effect', label: 'Effect size', kind: 'one', accepts: 'numeric', showWhen: { option: 'measure', values: ['generic'] } },
       { key: 'variance', label: 'Sampling variance', hint: 'or give the standard error', kind: 'one', accepts: 'numeric', optional: true, showWhen: { option: 'measure', values: ['generic'] } },
       { key: 'se', label: 'Standard error', hint: 'or give the variance', kind: 'one', accepts: 'numeric', optional: true, showWhen: { option: 'measure', values: ['generic'] } },
@@ -1135,8 +1153,8 @@ export const ANALYSES: Record<string, AnalysisDef> = {
       { key: 'status', label: 'Status', kind: 'one', accepts: 'numeric' },
       { key: 'group', label: 'Factor', hint: 'optional: compare groups by the log-rank test', kind: 'one', accepts: 'any', optional: true },
     ],
-    options: [{ key: 'events', label: 'Status codes that mean the event happened', type: 'text', default: '1', hint: 'Such as 1, or 1, 2. Every other code counts as censored.' }, { key: 'plot', label: 'Survival curves', type: 'toggle', default: true }, LEVEL],
-    build: (c) => ({ time: c.roles.time[0], status: c.roles.status[0], events: numberList(c.options.events) ?? [], group: c.roles.group[0] ?? null, plot: c.options.plot, level: level(c) }),
+    options: [{ key: 'events', label: 'Status codes that mean the event happened', type: 'text', default: '1', hint: 'Such as 1, or 1, 2. Every other code counts as censored.' }, { key: 'plot', label: 'Survival curves', type: 'toggle', default: true, hint: 'Tick marks show censored times.' }, { key: 'times', label: 'Survival table at times', type: 'text', default: '', hint: 'Such as 30, 90, 365: survival at those times only, in place of a row for every event time.' }, LEVEL],
+    build: (c) => ({ time: c.roles.time[0], status: c.roles.status[0], events: numberList(c.options.events) ?? [], group: c.roles.group[0] ?? null, plot: c.options.plot, level: level(c), times: numberList(c.options.times) ?? [] }),
   },
   cox_regression: {
     id: 'cox_regression',
@@ -1156,7 +1174,7 @@ export const ANALYSES: Record<string, AnalysisDef> = {
     command: 'propensity',
     title: 'Propensity Scores',
     roles: [
-      { key: 'treatment', label: 'Treatment', hint: 'two categories', kind: 'one', accepts: 'any', event: true },
+      { key: 'treatment', label: 'Treatment', hint: 'two categories', kind: 'one', accepts: 'any', event: true, eventLabel: 'Treated group' },
       { key: 'covariates', label: 'Numeric covariates', hint: 'what the groups should be balanced on', kind: 'many', accepts: 'numeric', optional: true },
       { key: 'factors', label: 'Categorical covariates', hint: 'dummy-coded', kind: 'many', accepts: 'any', reference: true, optional: true },
       { key: 'outcome', label: 'Outcome', hint: 'optional: for the effect', kind: 'one', accepts: 'numeric', optional: true },
@@ -1233,6 +1251,7 @@ export const ANALYSES: Record<string, AnalysisDef> = {
     options: [
       { key: 'events', label: 'Status codes of the event studied', type: 'text', default: '1', hint: 'Such as 1, or 1, 2.' },
       { key: 'competing', label: 'Status codes of the competing events', type: 'text', default: '2', hint: 'Events that prevent the one studied. Every other code counts as censored.' },
+      { key: 'times', label: 'Times for the incidence table', type: 'text', default: '', hint: 'Optional, such as 12, 24, 36. Left empty, the table gives each quarter of the follow-up.' },
       LEVEL,
     ],
     build: (c) => ({
@@ -1240,6 +1259,7 @@ export const ANALYSES: Record<string, AnalysisDef> = {
       status: c.roles.status[0],
       events: numberList(c.options.events) ?? [],
       competing: numberList(c.options.competing) ?? [],
+      times: numberList(c.options.times) ?? [],
       group: c.roles.group[0] ?? null,
       covariates: c.roles.covariates,
       factors: c.roles.factors.map((name) => ({ name, reference: c.references.factors?.[name] ?? null })),
@@ -1273,8 +1293,9 @@ export const ANALYSES: Record<string, AnalysisDef> = {
       { key: 'resamples', label: 'Random rearrangements', type: 'number', default: '10000', hint: 'Used when there are too many to list them all.' },
       { key: 'exact_limit', label: 'List every rearrangement up to', type: 'number', default: '100000' },
       { key: 'seed', label: 'Seed', type: 'number', default: '20260101' },
+      alternative('the first group is higher', 'the first group is lower'),
     ],
-    build: (c) => ({ test: 'two_groups', variables: c.roles.test, group: c.roles.group[0], groups: c.groups.group, resamples: Number(c.options.resamples), exact_limit: Number(c.options.exact_limit), seed: Number(c.options.seed) }),
+    build: (c) => ({ test: 'two_groups', variables: c.roles.test, group: c.roles.group[0], groups: c.groups.group, resamples: Number(c.options.resamples), exact_limit: Number(c.options.exact_limit), seed: Number(c.options.seed), alternative: c.options.alternative }),
   },
   perm_paired: {
     id: 'perm_paired',
@@ -1288,8 +1309,9 @@ export const ANALYSES: Record<string, AnalysisDef> = {
       { key: 'resamples', label: 'Random rearrangements', type: 'number', default: '10000', hint: 'Used when there are too many to list them all.' },
       { key: 'exact_limit', label: 'List every rearrangement up to', type: 'number', default: '100000' },
       { key: 'seed', label: 'Seed', type: 'number', default: '20260101' },
+      alternative('the first measure is higher', 'the first measure is lower'),
     ],
-    build: (c) => ({ test: 'paired', variables: [c.roles.first[0], c.roles.second[0]], resamples: Number(c.options.resamples), exact_limit: Number(c.options.exact_limit), seed: Number(c.options.seed) }),
+    build: (c) => ({ test: 'paired', variables: [c.roles.first[0], c.roles.second[0]], resamples: Number(c.options.resamples), exact_limit: Number(c.options.exact_limit), seed: Number(c.options.seed), alternative: c.options.alternative }),
   },
   perm_correlation: {
     id: 'perm_correlation',
@@ -1303,8 +1325,9 @@ export const ANALYSES: Record<string, AnalysisDef> = {
       { key: 'resamples', label: 'Random rearrangements', type: 'number', default: '10000', hint: 'Used when there are too many to list them all.' },
       { key: 'exact_limit', label: 'List every rearrangement up to', type: 'number', default: '100000' },
       { key: 'seed', label: 'Seed', type: 'number', default: '20260101' },
+      alternative('the correlation is positive', 'the correlation is negative'),
     ],
-    build: (c) => ({ test: 'correlation', variables: [c.roles.first[0], c.roles.second[0]], resamples: Number(c.options.resamples), exact_limit: Number(c.options.exact_limit), seed: Number(c.options.seed) }),
+    build: (c) => ({ test: 'correlation', variables: [c.roles.first[0], c.roles.second[0]], resamples: Number(c.options.resamples), exact_limit: Number(c.options.exact_limit), seed: Number(c.options.seed), alternative: c.options.alternative }),
   },
   perm_anova: {
     id: 'perm_anova',
@@ -1495,8 +1518,11 @@ export const ANALYSES: Record<string, AnalysisDef> = {
       { key: 'dependent', label: 'Dependent List', hint: 'one result each', kind: 'many', accepts: 'numeric' },
       { key: 'factor', label: 'Factor', kind: 'one', accepts: 'any' },
     ],
-    options: [{ key: 'trim', label: 'Proportion trimmed from each end', type: 'number', default: '0.2', hint: '0.2 (20%) is usual.' }],
-    build: (c) => ({ dependent: c.roles.dependent, factor: c.roles.factor[0], trim: Number(c.options.trim) }),
+    options: [
+      { key: 'trim', label: 'Proportion trimmed from each end', type: 'number', default: '0.2', hint: '0.2 (20%) is usual.' },
+      { key: 'pairwise', label: 'Pairwise comparisons', type: 'toggle', default: false, hint: 'Yuen’s test for each pair of groups, Hochberg-adjusted, with familywise 95% intervals (as WRS2’s lincon). For three or more groups.' },
+    ],
+    build: (c) => ({ dependent: c.roles.dependent, factor: c.roles.factor[0], trim: Number(c.options.trim), pairwise: c.options.pairwise }),
   },
   ordinal_regression: {
     id: 'ordinal_regression',
@@ -2030,7 +2056,7 @@ export const ANALYSES: Record<string, AnalysisDef> = {
         ],
         default: 'letters',
       },
-      { key: 'key', label: 'Answer key', type: 'text', default: '', hint: 'One entry per item, in order: B, A, D/B, AC. Use / for two right answers, letters together for select-all, - to drop an item, * to credit everyone.', showWhen: { option: 'mode', values: ['letters'] } },
+      { key: 'key', label: 'Answer key', type: 'textarea', default: '', hint: 'One entry per item, in order: B, A, D/B, AC. Use / for two right answers, letters together for select-all, - to drop an item, * to credit everyone.', showWhen: { option: 'mode', values: ['letters'] } },
       { key: 'points', label: 'Points per item', type: 'text', default: '', hint: 'Optional, in the same order (1, 1, 2 …). Empty: one point each, or with points earned, each item’s highest score.' },
       { key: 'group', label: 'Upper and lower groups (%)', type: 'number', default: '27' },
       { key: 'subgroups', label: 'Subscores: a label for each item', type: 'text', default: '', hint: 'Optional, in the items’ order, separated by semicolons: 3; 3; 4; 4. Each label gets a subscore; leave a place empty for an item in no group. OpenAssess files fill this from each question’s objective, chapter or Bloom level.' },
@@ -2131,7 +2157,7 @@ export const ANALYSES: Record<string, AnalysisDef> = {
     title: 'Chart Builder',
     roles: [
       { key: 'variables', label: 'Variables', hint: 'in order: across, then up, for a scatterplot or line chart', kind: 'many', accepts: 'any' },
-      { key: 'group', label: 'Group', hint: 'optional: a box or column of dots per category', kind: 'one', accepts: 'any', optional: true, showWhen: { option: 'kind', values: ['auto', 'boxplot', 'strip'] } },
+      { key: 'group', label: 'Group', hint: 'optional: a box or column of dots per category, or a bar per category in each cluster', kind: 'one', accepts: 'any', optional: true, showWhen: { option: 'kind', values: ['auto', 'boxplot', 'strip', 'bar'] } },
     ],
     options: [
       {
@@ -2190,8 +2216,8 @@ export const ANALYSES: Record<string, AnalysisDef> = {
       { key: 'variables', label: 'Variables', hint: 'a box each, or a chart each when grouped', kind: 'many', accepts: 'numeric' },
       { key: 'group', label: 'Category axis', hint: 'optional: a box per category', kind: 'one', accepts: 'any', optional: true },
     ],
-    options: [...TITLES],
-    build: (c) => ({ kind: 'boxplot', variables: c.roles.variables, group: c.roles.group[0] ?? null, ...titles(c) }),
+    options: [{ key: 'log_scale', label: 'Logarithmic axis', type: 'toggle', default: false, hint: 'Stretches the low end and squeezes the high end, so one extreme value doesn’t flatten every box. Every value must be above zero.' }, ...TITLES],
+    build: (c) => ({ kind: 'boxplot', variables: c.roles.variables, group: c.roles.group[0] ?? null, log_scale: c.options.log_scale, ...titles(c) }),
   },
   chart_bar: {
     id: 'chart_bar',
@@ -2200,6 +2226,7 @@ export const ANALYSES: Record<string, AnalysisDef> = {
     roles: [
       { key: 'variable', label: 'Category axis', kind: 'one', accepts: 'any' },
       { key: 'mean_of', label: 'Mean of', hint: 'for bars of means', kind: 'one', accepts: 'numeric', optional: true },
+      { key: 'group', label: 'Clusters', hint: 'optional: a bar for each of its categories within each category on the axis', kind: 'one', accepts: 'any', optional: true },
     ],
     options: [
       {
@@ -2217,7 +2244,7 @@ export const ANALYSES: Record<string, AnalysisDef> = {
       { ...LEVEL, showWhen: { option: 'error', values: ['ci'] } },
       ...TITLES,
     ],
-    build: (c) => ({ kind: 'bar', variables: c.roles.variable, bar_stat: c.options.bar_stat, mean_of: c.roles.mean_of[0] ?? null, error: c.options.error, level: level(c), ...titles(c) }),
+    build: (c) => ({ kind: 'bar', variables: c.roles.variable, bar_stat: c.options.bar_stat, mean_of: c.roles.mean_of[0] ?? null, group: c.roles.group[0] ?? null, error: c.options.error, level: level(c), ...titles(c) }),
   },
   chart_scatter: {
     id: 'chart_scatter',
@@ -2227,8 +2254,13 @@ export const ANALYSES: Record<string, AnalysisDef> = {
       { key: 'y', label: 'Vertical axis (Y)', kind: 'one', accepts: 'numeric' },
       { key: 'x', label: 'Horizontal axis (X)', kind: 'one', accepts: 'numeric' },
     ],
-    options: [{ key: 'line', label: 'Fit line', type: 'toggle', default: false, hint: 'The least-squares line of Y on X.' }, ...TITLES],
-    build: (c) => ({ kind: 'scatter', x: c.roles.x[0], y: c.roles.y[0], line: c.options.line, ...titles(c) }),
+    options: [
+      { key: 'line', label: 'Fit line', type: 'toggle', default: false, hint: 'The least-squares line of Y on X.' },
+      { key: 'log_x', label: 'Logarithmic horizontal axis', type: 'toggle', default: false, hint: 'For values spread over powers of ten. Every X value must be above zero.' },
+      { key: 'log_scale', label: 'Logarithmic vertical axis', type: 'toggle', default: false, hint: 'Every Y value must be above zero. On a log axis the fitted line is reported in a table but not drawn.' },
+      ...TITLES,
+    ],
+    build: (c) => ({ kind: 'scatter', x: c.roles.x[0], y: c.roles.y[0], line: c.options.line, log_x: c.options.log_x, log_scale: c.options.log_scale, ...titles(c) }),
   },
   chart_qq: {
     id: 'chart_qq',
@@ -2537,9 +2569,10 @@ export const ANALYSES: Record<string, AnalysisDef> = {
         min: 1,
       },
       { key: 'plot', label: 'Plot the curves over the data', type: 'toggle', default: true },
+      { key: 'drop_nonpositive', label: 'Fit log curves to the cases above zero', type: 'toggle', default: false, hint: 'The logarithmic, power, exponential and S curves take a logarithm, which needs values above zero. On: those curves leave out the other cases and say how many. Off: they are not fitted when any value is at or below zero.' },
       LEVEL,
     ],
-    build: (c) => ({ dependent: c.roles.dependent, independent: c.roles.independent[0], models: c.options.models, plot: c.options.plot, level: level(c) }),
+    build: (c) => ({ dependent: c.roles.dependent, independent: c.roles.independent[0], models: c.options.models, plot: c.options.plot, drop_nonpositive: c.options.drop_nonpositive, level: level(c) }),
   },
   explore: {
     id: 'explore',
@@ -2553,9 +2586,10 @@ export const ANALYSES: Record<string, AnalysisDef> = {
       { key: 'percentiles', label: 'Percentiles', type: 'toggle', default: true },
       { key: 'normality', label: 'Normality tests', type: 'toggle', default: true, hint: 'Shapiro-Wilk and Kolmogorov-Smirnov (Lilliefors).' },
       { key: 'plots', label: 'Box plots and Q-Q plots', type: 'toggle', default: true },
+      { key: 'extremes', label: 'Extreme values', type: 'toggle', default: true, hint: 'The five highest and lowest values in each group, with their case numbers.' },
       LEVEL,
     ],
-    build: (c) => ({ dependent: c.roles.dependent, factor: c.roles.factor[0] ?? null, percentiles: c.options.percentiles, normality: c.options.normality, plots: c.options.plots, level: level(c) }),
+    build: (c) => ({ dependent: c.roles.dependent, factor: c.roles.factor[0] ?? null, percentiles: c.options.percentiles, normality: c.options.normality, plots: c.options.plots, extremes: c.options.extremes, level: level(c) }),
   },
   cochran: {
     id: 'cochran',
@@ -2751,6 +2785,11 @@ export function problem(def: AnalysisDef, c: Collected): string | null {
     if (bad) return `${bad} is in an interaction but not in the model; move it into a predictor box first.`;
   }
   if (def.id === 'anova_factorial' && (c.roles.factors?.length ?? 0) === 1 && !(c.roles.covariates?.length)) return 'With one factor, add a covariate (a one-way ANCOVA) or use One-Way ANOVA.';
+  if ((def.id === 'ttest_one_sample' || def.id === 'ttest_paired') && equivalenceBounds(String(c.options.eq_lo ?? ''), String(c.options.eq_hi ?? '')) === 'bad') return 'Give both equivalence bounds as numbers, the lower below the upper (for example −0.5 and 0.5).';
+  if (def.id === 'correlation') {
+    const b = equivalenceBounds(String(c.options.eq_lo ?? ''), String(c.options.eq_hi ?? ''));
+    if (b === 'bad' || (b && (b[0] <= -1 || b[1] >= 1))) return 'Give both equivalence bounds as correlations between −1 and 1, the lower below the upper (for example −0.3 and 0.3).';
+  }
   if (def.id === 'reliability' && (c.roles.items?.length ?? 0) + (c.roles.reverse?.length ?? 0) < 2) return 'Move at least two items into the scale.';
   if (def.id === 'kirkpatrick') {
     const r = c.roles;
@@ -2806,6 +2845,8 @@ export function problem(def: AnalysisDef, c: Collected): string | null {
   if (def.id === 'binomial' && !(Number(c.options.test_proportion) > 0 && Number(c.options.test_proportion) < 1)) return 'The test proportion must be between 0 and 1.';
   if (def.id === 'custom_tables' && !c.roles.rows?.length && !c.roles.scale?.length) return 'Move a variable into Rows, or a numeric variable into Summarize.';
   if (def.id === 'custom_tables' && c.options.nest && c.roles.rows?.length !== 2) return 'Nesting needs exactly two row variables.';
+  if (def.id === 'competing_risks' && (numberList(c.options.times) ?? []).some((t) => !Number.isFinite(t) || t < 0)) return 'Give the incidence table times as numbers of zero or more, separated by commas.';
+  if (def.id === 'kaplan_meier' && (numberList(c.options.times) ?? []).some((t) => !Number.isFinite(t) || t < 0)) return 'Give the survival table times as numbers of zero or more, separated by commas.';
   if (def.id === 'chart_bar' && c.options.bar_stat === 'mean' && !(c.roles.mean_of?.length)) return 'Move a numeric variable into Mean of, or choose counts or percentages.';
   if (def.id === 'canonical' && (c.roles.set1?.length ?? 0) + (c.roles.set2?.length ?? 0) < 3) return 'Put at least three variables in the two sets together (with one in each, use Bivariate Correlations).';
   for (const o of def.options) {
@@ -2825,6 +2866,11 @@ export function problem(def: AnalysisDef, c: Collected): string | null {
 }
 
 // ---------------------------------------------------------------- reopening a result's dialog
+
+/** The equivalence bounds' boxes from saved settings. */
+function eqOptions(v: unknown): Record<string, OptionValue> {
+  return Array.isArray(v) && v.length === 2 ? { eq_lo: String(v[0]).replace('-', '−'), eq_hi: String(v[1]).replace('-', '−') } : {};
+}
 
 /** The Level 5 options from saved settings (none: the switch off). */
 function roiOptions(v: unknown): Record<string, OptionValue> {
@@ -2869,8 +2915,8 @@ const ROLE_ARGS: Record<string, (a: Args) => Partial<Collected>> = {
   crosstabs: (a) => ({ roles: { row: strs(a.row), column: strs(a.column), layer: a.layer ? strs(a.layer) : [] } }),
   custom_tables: (a) => ({ roles: { rows: strs(a.rows), columns: strs(a.columns), scale: strs(a.scale), layers: strs(a.layers) } }),
   joint_display: (a) => ({ roles: { themes: strs(a.themes), outcome: a.outcome ? strs(a.outcome) : [], group: a.group ? strs(a.group) : [] } }),
-  ttest_one_sample: (a) => ({ roles: { test: strs(a.test_variables) } }),
-  ttest_paired: (a) => ({ pairs: { pairs: pairList(a.pairs) } }),
+  ttest_one_sample: (a) => ({ roles: { test: strs(a.test_variables) }, options: eqOptions(a.equivalence) }),
+  ttest_paired: (a) => ({ pairs: { pairs: pairList(a.pairs) }, options: eqOptions(a.equivalence) }),
   anova_oneway: (a) => ({ roles: { dependent: strs(a.dependent), factor: strs(a.factor) } }),
   correlation: (a) => ({ roles: { variables: strs(a.variables) } }),
   regression: (a) => {
@@ -2886,7 +2932,7 @@ const ROLE_ARGS: Record<string, (a: Args) => Partial<Collected>> = {
   kruskal: (a) => ({ roles: { dependent: strs(a.dependent), factor: strs(a.factor) } }),
   partial_correlation: (a) => ({ roles: { variables: strs(a.variables), controls: strs(a.controls) } }),
   mcnemar: (a) => ({ pairs: { pairs: pairList(a.pairs) } }),
-  friedman: (a) => ({ roles: { variables: strs(a.variables) } }),
+  friedman: (a) => ({ roles: { variables: strs(a.variables) }, options: { post_hoc: a.post_hoc === true } }),
   anova_factorial: (a) => ({ roles: { dependent: strs(a.dependent), factors: strs(a.factors), covariates: strs(a.covariates) } }),
   sem: (a) => ({ roles: { group: a.group ? strs(a.group) : [], cluster: a.cluster ? strs(a.cluster) : [] } }),
   lca: (a) => ({ roles: { variables: strs(a.variables) } }),
@@ -3020,9 +3066,9 @@ const ROLE_ARGS: Record<string, (a: Args) => Partial<Collected>> = {
   icc: (a) => ({ roles: { raters: strs(a.raters) } }),
   chart_builder: (a) => ({ roles: { variables: strs(a.variables), group: a.group ? strs(a.group) : [] }, options: lookOptions(a.appearance) }),
   chart_histogram: (a) => ({ roles: { variables: strs(a.variables) } }),
-  chart_boxplot: (a) => ({ roles: { variables: strs(a.variables), group: a.group ? strs(a.group) : [] } }),
-  chart_bar: (a) => ({ roles: { variable: strs(a.variables), mean_of: a.mean_of ? strs(a.mean_of) : [] } }),
-  chart_scatter: (a) => ({ roles: { x: strs(a.x), y: strs(a.y) } }),
+  chart_boxplot: (a) => ({ roles: { variables: strs(a.variables), group: a.group ? strs(a.group) : [] }, options: { log_scale: a.log_scale === true } }),
+  chart_bar: (a) => ({ roles: { variable: strs(a.variables), mean_of: a.mean_of ? strs(a.mean_of) : [], group: a.group ? strs(a.group) : [] } }),
+  chart_scatter: (a) => ({ roles: { x: strs(a.x), y: strs(a.y) }, options: { line: a.line === true, log_x: a.log_x === true, log_scale: a.log_scale === true } }),
   chart_qq: (a) => ({ roles: { variables: strs(a.variables) } }),
 };
 

@@ -19,7 +19,7 @@ Choose **Analyze › Mixed Models › Linear Mixed Model**. Move the continuous 
 - **Fixed effects**: each coefficient with its standard error, t test using Satterthwaite's degrees of freedom, p value and confidence interval. They are read like ordinary regression coefficients.
 - **Random effects**: the variance and SD of each random intercept and slope and of the residual, with the correlation between intercept and slope noted.
 - **Model**: the number of observations and groups, the REML criterion (or −2 log-likelihood under ML) and AIC.
-- A **Singular fit** note when a variance is estimated as exactly zero; the model may be more complex than the data support.
+- **Checks**: whether every variance is above zero (a **singular fit** when one is exactly zero; the model may be more complex than the data support), the **number of groups** (fewer than 10 estimate the variance between groups imprecisely), and a reminder to plot the **residuals**.
 
 ## Checked against
 R's lme4 (lmer), with lmerTest for the degrees of freedom.

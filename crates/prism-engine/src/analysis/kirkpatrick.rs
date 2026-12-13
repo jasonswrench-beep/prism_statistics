@@ -600,6 +600,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
                 let (lo, hi) = v.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, z), x| (a.min(*x), z.max(*x)));
                 set(&mut b, format!("{k}.n"), v.len() as f64);
                 set(&mut b, format!("{k}.mean"), mean(&v));
+                set_text(&mut b, format!("{k}.label"), label(ds, n)?.to_string());
                 if v.len() > 1 {
                     set(&mut b, format!("{k}.sd"), sd(&v));
                 }

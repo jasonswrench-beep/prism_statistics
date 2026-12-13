@@ -13,10 +13,11 @@ Choose **Analyze › Permutation Tests › Correlation**. Put one numeric variab
 ## Options
 - **Random rearrangements**: default 10000. Used when there are too many to list them all.
 - **List every rearrangement up to**: default 100000. With n cases there are n! orderings; if that is within this limit (about 9 cases or fewer), every one is listed and the p value is exact.
-- **Seed**: default 20260101. The same seed gives the same p value.
+- **Seed**: default 20260101. The same seed gives the same p value. The bootstrap interval uses the seed too.
+- **Hypothesis**: two-sided (default), or one-sided: the correlation is positive, or negative. A one-sided p counts only the rearrangements on the side named.
 
 ## What you get
-**Permutation test**: **Pearson r**, the two-sided p value, and the number of rearrangements used.
+**Permutation test**: **Pearson r** with a 95% bootstrap confidence interval (2,000 resamples of the cases), the p value (two-sided or one-sided, as chosen), and the number of rearrangements used.
 
 If the variables are unrelated, any pairing of their values is as likely as the observed one. The test shuffles one variable against the other and counts how often the shuffled r is at least as far from zero as the observed r. When random rearrangements are used, p = (count + 1) / (B + 1), and a footnote gives its Monte Carlo standard error.
 

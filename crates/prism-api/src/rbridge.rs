@@ -78,15 +78,16 @@ pub fn find_rscript() -> Option<PathBuf> {
 
 fn read_csv_table(path: &std::path::Path, title: String, id: usize) -> Option<Table> {
     let bytes = std::fs::read(path).ok()?;
-    let (ds, _) = prism_engine::import::read_bytes("table.csv", "table", &bytes, None).ok()?;
-    let columns: Vec<String> = ds.variables.iter().map(|v| v.name.clone()).collect();
+    let (ds, report) = prism_engine::import::read_bytes("table.csv", "table", &bytes, None).ok()?;
+    // The headers as R wrote them ("Pr(>|z|)", "lower 95%"), not the variable names opening the file made of them (PS-170).
+    let columns: Vec<String> = ds.variables.iter().map(|v| report.renamed.iter().find(|(_, used)| *used == v.name).map_or_else(|| v.name.clone(), |(header, _)| header.clone())).collect();
     let rows: Vec<Vec<Cell>> = (0..ds.n_rows().min(5000))
         .map(|r| {
             ds.columns
                 .iter()
                 .map(|c| match c {
                     // Whole numbers as they are; very small ones (p values, say) in scientific notation rather than 0.0000.
-                    prism_engine::model::Column::Numeric(v) => v[r].map_or(Cell::Empty, |x| if x.fract() == 0.0 && x.abs() < 1e15 { Cell::Text { text: format!("{}", x as i64) } } else if x.abs() < 1e-4 { Cell::Text { text: format!("{x:.3e}") } } else { Cell::Number { value: x, decimals: 4 } }),
+                    prism_engine::model::Column::Numeric(v) => v[r].map_or(Cell::Empty, |x| if x.fract() == 0.0 && x.abs() < 1e15 { Cell::Text { text: format!("{}", x as i64) } } else if x.abs() < 1e-4 { Cell::Text { text: format!("{x:.3e}") } } else { Cell::Number { value: x, decimals: shown_decimals(x) } }),
                     prism_engine::model::Column::Text(v) => v[r].clone().map_or(Cell::Empty, |t| Cell::Text { text: t }),
                 })
                 .collect()
@@ -192,6 +193,13 @@ pub fn run_r(ds: &prism_engine::Dataset, code: &str, title: &str, timeout: u64) 
     Ok(b)
 }
 
+/// The decimals a value R wrote has, up to 4: 0.25 shows as 0.25, not 0.2500, and a value R already rounded keeps its
+/// digits (PS-100, PS-170).
+fn shown_decimals(x: f64) -> u8 {
+    let s = format!("{x}");
+    s.split_once('.').map_or(0, |(_, f)| f.len().min(4)) as u8
+}
+
 /// Removes the working folder when dropped.
 struct Guard(PathBuf);
 impl Drop for Guard {
@@ -281,6 +289,10 @@ prism_table(summary(m)$coefficients, \"Coefficients\")", "title": "A line" })).u
         let tb = w[0]["bundle"]["tables"].as_array().unwrap().iter().find(|t| t["title"] == "T").unwrap().clone();
         assert_eq!(tb["columns"], json!(["a", "p"]), "{tb}");
         assert!(tb.to_string().contains("1.000e-10"), "{tb}");
+        // R's headers come back as written, and 0.5 isn't padded to 0.5000 (PS-100, PS-170).
+        let coef = out[0]["bundle"]["tables"].as_array().unwrap().iter().find(|t| t["title"] == "Coefficients").unwrap().clone();
+        assert!(coef["columns"].as_array().unwrap().iter().any(|c| c == "Pr(>|t|)") && coef["columns"].as_array().unwrap().iter().any(|c| c == "Std. Error"), "{coef}");
+        assert!(tb["rows"][1][1]["decimals"] == 1, "{tb}");
         // The R export carries the code as written.
         assert!(crate::rscript::script(s.project.as_ref().unwrap()).contains("prism_table(summary(m)$coefficients"));
     }

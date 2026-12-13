@@ -8,7 +8,7 @@ Draws one bar per category of a variable, showing counts, percentages, or the me
 - For a numeric variable's distribution, use a **Histogram**. To show the full spread of scores by group, a **Box Plot** reveals more than bars of means.
 
 ## How to run it
-Choose **Graphs › Bar Chart**. Put the grouping variable in **Category axis**. For bars of means, also put a numeric variable in **Mean of**.
+Choose **Graphs › Bar Chart**. Put the grouping variable in **Category axis**. For bars of means, also put a numeric variable in **Mean of**. For clustered bars, put a second categorical variable in **Clusters**: each category on the axis gets a bar for each of its categories, shaded light to dark and named in a legend. Clustered percentages are within each category on the axis, so each cluster adds to 100%; clustered means are drawn without error bars, and the **Bars** table gives each cell's N.
 
 ## Options
 - **Bars show**: **Counts (default)**, **Percentages**, or **Means** of the variable under **Mean of**.

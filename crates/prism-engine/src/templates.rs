@@ -13,14 +13,31 @@ use crate::apa::*;
 use crate::result::ResultBundle;
 
 /// The paragraph for any result, or None when the result may not be interpreted (or the method has no template yet).
+/// The equivalence test's sentence, when one was run: " An equivalence test (TOST) against bounds of ..." or "".
+fn tost(r: &ResultBundle) -> String {
+    let (Some(lo), Some(hi), Some(p), Some(df), Some(cl), Some(cu)) = (r.number("tost.lower"), r.number("tost.upper"), r.number("tost.p"), r.number("tost.df"), r.number("tost.ci.lower"), r.number("tost.ci.upper")) else {
+        return String::new();
+    };
+    let level = r.number("level").unwrap_or(0.95);
+    let width = num((1.0 - 2.0 * (1.0 - level)) * 100.0, 0);
+    let df = if df.fract() == 0.0 { num(df, 0) } else { num(df, 2) };
+    // The t of the one-sided test with the larger p.
+    let t = if r.number("tost.lower.p") >= r.number("tost.upper.p") { r.number("tost.lower.t") } else { r.number("tost.upper.t") }.unwrap_or(f64::NAN);
+    let verdict = if r.text("tost.equivalent") == Some("yes") { "so the difference was statistically equivalent to zero within these bounds" } else { "so equivalence was not shown" };
+    format!(
+        " An equivalence test (two one-sided tests) against bounds of {} and {} gave *t*({df}) = {}, *p* {}, {width}% CI [{}, {}], {verdict}.",
+        num(lo, 2), num(hi, 2), num(t, 2), p_clause(p), num(cl, 2), num(cu, 2)
+    )
+}
+
 pub fn paragraph(r: &ResultBundle) -> Option<String> {
     if !r.is_ok() {
         return None;
     }
     match r.method_id.as_str() {
-        ttest_independent::METHOD_ID => independent_t_paragraph(r),
-        ttest_one_sample::METHOD_ID => one_sample(r),
-        ttest_paired::METHOD_ID => paired(r),
+        ttest_independent::METHOD_ID => independent_t_paragraph(r).map(|t| t + &tost(r)),
+        ttest_one_sample::METHOD_ID => one_sample(r).map(|t| t + &tost(r)),
+        ttest_paired::METHOD_ID => paired(r).map(|t| t + &tost(r)),
         anova_oneway::METHOD_ID => anova(r),
         crosstabs::METHOD_ID => chi_square(r),
         correlation::METHOD_ID => correlations(r),
@@ -32,6 +49,7 @@ pub fn paragraph(r: &ResultBundle) -> Option<String> {
             None => t,
         }),
         trimmed::YUEN | trimmed::YUEN_PAIRED | trimmed::T1WAY => trimmed_paragraph(r),
+        crate::analysis::joint_display::JOINT_DISPLAY => joint_display_paragraph(r),
         mixed::METHOD_ID => mixed_paragraph(r),
         permutation::METHOD_ID => permutation_paragraph(r),
         survival::KM => km_paragraph(r),
@@ -105,8 +123,71 @@ pub fn paragraph(r: &ResultBundle) -> Option<String> {
     }
     .map(|text| {
         // Added here once for every paragraph, so a template never writes it itself.
-        text + &bayes_sentence(r) + &exclusion_sentence(r)
+        group_digits(&(text + &bayes_sentence(r) + &exclusion_sentence(r)))
     })
+}
+
+/// Thousands separators where APA style wants them, added once for every paragraph: a sample size after *N* = or
+/// *n* = (1,182), and a number with decimals of 1,000 or more (70,023.11). Other whole numbers (a seed, a year, a
+/// number of resamples a template already wrote) are left as they are.
+pub fn group_digits(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len() + 8);
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        let starts = c.is_ascii_digit() && (i == 0 || !(chars[i - 1].is_ascii_alphanumeric() || chars[i - 1] == '.' || chars[i - 1] == ',' || chars[i - 1] == '_'));
+        if !starts {
+            out.push(c);
+            i += 1;
+            continue;
+        }
+        let mut j = i;
+        while j < chars.len() && chars[j].is_ascii_digit() {
+            j += 1;
+        }
+        let int: String = chars[i..j].iter().collect();
+        let decimal = j + 1 < chars.len() && chars[j] == '.' && chars[j + 1].is_ascii_digit();
+        let before: String = chars[..i].iter().rev().take(6).collect::<Vec<_>>().into_iter().rev().collect();
+        let sample = before.ends_with("*N* = ") || before.ends_with("*n* = ");
+        // Not part of a name or code such as x1000 or 2026-12-12.
+        let joined = j < chars.len() && (chars[j].is_ascii_alphabetic() || chars[j] == '-' || chars[j] == '_');
+        if int.len() >= 4 && (decimal || sample) && !joined {
+            for (k, d) in int.chars().enumerate() {
+                if k > 0 && (int.len() - k) % 3 == 0 {
+                    out.push(',');
+                }
+                out.push(d);
+            }
+        } else {
+            out.push_str(&int);
+        }
+        i = j;
+        if decimal {
+            // Copy the decimals as they are.
+            out.push('.');
+            i += 1;
+            while i < chars.len() && chars[i].is_ascii_digit() {
+                out.push(chars[i]);
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod digit_tests {
+    use super::group_digits;
+
+    #[test]
+    fn sample_sizes_and_large_decimals_get_separators() {
+        assert_eq!(group_digits("(*N* = 1182), *M*<sub>t</sub> = 70023.11"), "(*N* = 1,182), *M*<sub>t</sub> = 70,023.11");
+        assert_eq!(group_digits("*n* = 236 and total 118109.63"), "*n* = 236 and total 118,109.63");
+        assert_eq!(group_digits("seed 20261212, 5000 resamples, 999.5 and 1234567.5"), "seed 20261212, 5000 resamples, 999.5 and 1,234,567.5");
+        assert_eq!(group_digits("on 2026-12-12 at x1000.5, *p* = .0012"), "on 2026-12-12 at x1000.5, *p* = .0012");
+        assert_eq!(group_digits("χ²(4, *N* = 58) = 3.11 and \u{2212}12345.6"), "χ²(4, *N* = 58) = 3.11 and \u{2212}12,345.6");
+    }
 }
 
 /// " A Bayes factor gave BF₁₀ = 4.21, moderate evidence for an effect (prior: ...)." when the result has one. Beside
@@ -312,13 +393,18 @@ fn anova(r: &ResultBundle) -> Option<String> {
         )
     };
     let test = if welch { "Welch's *F*" } else { "*F*" };
+    // ω² with its noncentral-F interval when the conventional F gave one (PS-210).
+    let omega_ci = match (welch, r.number("omega2.ci.lower"), r.number("omega2.ci.upper")) {
+        (false, Some(lo), Some(hi)) => format!(", {}% CI [{}, {}]", num(r.number("level").unwrap_or(0.95) * 100.0, 0), no_leading_zero(lo, 2), no_leading_zero(hi, 2)),
+        _ => String::new(),
+    };
     let stats = format!(
-        "{test}({}, {}) = {}, *p* {}, ω² = {}",
+        "{test}({}, {}) = {}, *p* {}, ω² = {}{omega_ci}",
         df(d1),
         df(d2),
         num(fv, 2),
         p_clause(p),
-        no_leading_zero(r.number("omega2")?, 2)
+        no_leading_zero(r.number("omega2")?.max(0.0), 2)
     );
     let mut text = format!(
         "A one-way analysis of variance{} compared {y} across the {} groups of {f}: {}. ",
@@ -395,7 +481,10 @@ fn chi_square(r: &ResultBundle) -> Option<String> {
     );
     let effect = match r.number("phi") {
         Some(phi) => format!("φ = {}", no_leading_zero(phi, 2)),
-        None => format!("Cramér's *V* = {}", no_leading_zero(r.number("V")?, 2)),
+        None => match (r.number("V.lower"), r.number("V.upper")) {
+            (Some(lo), Some(hi)) => format!("Cramér's *V* = {}, 95% CI [{}, {}]", no_leading_zero(r.number("V")?, 2), no_leading_zero(lo, 2), no_leading_zero(hi, 2)),
+            _ => format!("Cramér's *V* = {}", no_leading_zero(r.number("V")?, 2)),
+        },
     };
     let stats = format!(
         "χ²({}, *N* = {}) = {}, *p* {}, {effect}",
@@ -591,11 +680,15 @@ fn kruskal(r: &ResultBundle) -> Option<String> {
     let k = r.number("k")? as usize;
     let (h, dfv, p) = (r.number("H")?, r.number("df")?, r.number("p")?);
     let stats = format!(
-        "*H*({}) = {}, *p* {}, ε² = {}",
+        "*H*({}) = {}, *p* {}, ε² = {}{}",
         df(dfv),
         num(h, 2),
         p_clause(p),
-        no_leading_zero(r.number("epsilon2")?, 2)
+        no_leading_zero(r.number("epsilon2")?, 2),
+        match (r.number("epsilon2.ci.lower"), r.number("epsilon2.ci.upper")) {
+            (Some(lo), Some(hi)) => format!(", 95% CI [{}, {}]", no_leading_zero(lo, 2), no_leading_zero(hi, 2)),
+            _ => String::new(),
+        }
     );
     let mut text = format!(
         "A Kruskal-Wallis test compared {y} across the {} groups of {f}: {}. ",
@@ -749,6 +842,22 @@ fn friedman(r: &ResultBundle) -> Option<String> {
     } else {
         text += &format!("The measures did not differ significantly, {stats}.");
     }
+    // The pairwise signed-rank tests, when asked for (PS-144).
+    if let Some(pairs) = r.number("pairs") {
+        let mut differed = Vec::new();
+        for i in 1..=(pairs as usize) {
+            if let (Some(label), Some(ph)) = (r.text(&format!("pair.{i}.label")), r.number(&format!("pair.{i}.p_holm"))) {
+                if ph < 0.05 {
+                    differed.push(format!("{label} (*p* {}, *r* = {})", p_clause(ph), num(r.number(&format!("pair.{i}.r"))?, 2)));
+                }
+            }
+        }
+        text += &if differed.is_empty() {
+            format!(" In Wilcoxon signed-rank tests of each pair, with Holm's adjustment for the {} comparisons, no pair differed significantly.", pairs as usize)
+        } else {
+            format!(" In Wilcoxon signed-rank tests of each pair, with Holm's adjustment for the {} comparisons, these pairs differed significantly: {}.", pairs as usize, series(&differed))
+        };
+    }
     Some(text)
 }
 
@@ -784,11 +893,14 @@ fn curve_paragraph(r: &ResultBundle) -> Option<String> {
             num(f, 2),
             p_clause(pv)
         );
-        fitted.push((label.clone(), original));
+        // Adjusted for the number of terms, so a curve with more of them doesn't win by having them (PS-93):
+        // 1 − (1 − R²)(n − 1)/(n − k − 1) with k = df1 terms and n = df1 + df2 + 1 cases.
+        let n = d1 + d2 + 1.0;
+        fitted.push((label.clone(), 1.0 - (1.0 - original) * (n - 1.0) / (n - d1 - 1.0)));
     }
     if fitted.len() > 1 {
         let best = fitted.iter().max_by(|a, b| a.1.total_cmp(&b.1))?;
-        text += &format!(" On the original scale the {} curve fit most closely; a curve with more terms always fits at least as well, so the choice also rests on the scatterplot and on theory.", best.0);
+        text += &format!(" Allowing for the number of terms (adjusted *R*² on the original scale), the {} curve fit most closely; the choice also rests on the scatterplot and on theory.", best.0);
     }
     Some(text)
 }
@@ -1031,17 +1143,30 @@ fn iv_paragraph(r: &ResultBundle) -> Option<String> {
     let mut k = 1;
     let mut weak = Vec::new();
     while let Some(f) = r.number(&format!("weak.{k}.F")) {
-        weak.push(num(f, 2));
+        // With its degrees of freedom when the result has them (results made before did not).
+        weak.push(match (r.number(&format!("weak.{k}.df1")), r.number(&format!("weak.{k}.df2"))) {
+            (Some(d1), Some(d2)) => format!("*F*({}, {}) = {}", df(d1), df(d2), num(f, 2)),
+            _ => num(f, 2),
+        });
         k += 1;
     }
     if !weak.is_empty() {
-        text += &format!(" The instruments' first-stage *F* was {}{}.", series(&weak), if weak.len() > 1 { " for the endogenous predictors" } else { "" });
+        if weak[0].starts_with("*F*") {
+            text += &format!(" The instruments' first stage gave {}{}.", series(&weak), if weak.len() > 1 { " for the endogenous predictors" } else { "" });
+        } else {
+            text += &format!(" The instruments' first-stage *F* was {}{}.", series(&weak), if weak.len() > 1 { " for the endogenous predictors" } else { "" });
+        }
     }
     if let (Some(f), Some(pv)) = (r.number("hausman.F"), r.number("hausman.p")) {
-        text += &format!(" The Wu-Hausman test {} the ordinary regression, *F* = {}, *p* {}.", if pv < alpha(r) { "rejected" } else { "did not reject" }, num(f, 2), p_clause(pv));
+        let dfs = match (r.number("hausman.df1"), r.number("hausman.df2")) {
+            (Some(d1), Some(d2)) => format!("({}, {})", df(d1), df(d2)),
+            _ => String::new(),
+        };
+        text += &format!(" The Wu-Hausman test {} the ordinary regression, *F*{dfs} = {}, *p* {}.", if pv < alpha(r) { "rejected" } else { "did not reject" }, num(f, 2), p_clause(pv));
     }
     if let (Some(c), Some(pv)) = (r.number("sargan.chi2"), r.number("sargan.p")) {
-        text += &format!(" The Sargan test of the instruments gave χ² = {}, *p* {}.", num(c, 2), p_clause(pv));
+        let d = r.number("sargan.df").map(|d| format!("({})", df(d))).unwrap_or_default();
+        text += &format!(" The Sargan test of the instruments gave χ²{d} = {}, *p* {}.", num(c, 2), p_clause(pv));
     }
     Some(text)
 }
@@ -1051,7 +1176,8 @@ fn firth_paragraph(r: &ResultBundle) -> Option<String> {
     let ev = r.text("event.label")?;
     let n = r.number("n")? as usize;
     let level = r.number("level").unwrap_or(0.95);
-    let mut text = format!("A logistic regression with Firth's penalized likelihood modeled the probability that {y} was {ev} (*N* = {n}).");
+    // The outcome, then its event in parentheses: "the probability that Uses AI tools at work was Uses AI tools" read badly (PS-105).
+    let mut text = format!("A logistic regression with Firth's penalized likelihood modeled {y}, with {ev} as the event (*N* = {n}).");
     if let (Some(c), Some(d), Some(pv)) = (r.number("chi2"), r.number("df"), r.number("p")) {
         text += &format!(" The model {} better than one without predictors, penalized χ²({}) = {}, *p* {}.", if pv < alpha(r) { "fit significantly" } else { "did not fit significantly" }, df(d), num(c, 2), p_clause(pv));
     }
@@ -1095,6 +1221,7 @@ fn simulation_paragraph(r: &ResultBundle) -> Option<String> {
     Some(match r.text("kind")? {
         "sampling" => format!("Across {reps} simulated samples of {n}, the sample means averaged {} with a standard deviation of {}; the theory gives a standard error of {}.", num(r.number("mean_of_means")?, 2), num(r.number("sd_of_means")?, 3), num(r.number("se_theory")?, 3)),
         "coverage" => format!("Of {reps} simulated {} confidence intervals from samples of {n}, {} covered the true mean ({} of them; Monte Carlo *SE* = {}).", crate::analysis::common::level_text(r.number("nominal")?), num(r.number("coverage")? * 100.0, 1) + "%", (r.number("coverage")? * reps as f64).round(), num(r.number("mcse")?, 3)),
+        "power" if r.settings["effect"].as_f64() == Some(0.0) => format!("Across {reps} simulated studies with {n} per group and no true difference, the *t* test rejected in {} of them (Monte Carlo *SE* = {}): the Type I error rate, which the theory puts at {}.", num(r.number("power")? * 100.0, 1) + "%", num(r.number("mcse")?, 3), no_leading_zero(r.number("power_theory")?, 3)),
         "power" => format!("Across {reps} simulated studies with {n} per group, the *t* test rejected in {} of them (Monte Carlo *SE* = {}); the theory gives a power of {}.", num(r.number("power")? * 100.0, 1) + "%", num(r.number("mcse")?, 3), no_leading_zero(r.number("power_theory")?, 3)),
         _ => return None,
     })
@@ -1388,7 +1515,9 @@ fn sem_paragraph(r: &ResultBundle) -> Option<String> {
         let Some(label) = r.text(&format!("par.{k}.label")) else { continue };
         let Some((y, x)) = label.split_once(" ~ ") else { continue };
         let (Some(beta), Some(pv)) = (r.number(&format!("par.{k}.std")), r.number(&format!("par.{k}.p"))) else { continue };
-        paths.push(format!("{x} → {y} (β = {}, *p* {})", no_leading_zero(beta, 2), p_clause(pv)));
+        // A path that appears at both levels (or in several groups) says which one it is (PS-151).
+        let at = r.text(&format!("par.{k}.group")).map(|g| format!("{g}, ")).unwrap_or_default();
+        paths.push(format!("{x} → {y} ({at}β = {}, *p* {})", no_leading_zero(beta, 2), p_clause(pv)));
     }
     if !paths.is_empty() {
         text += &format!(" Standardized paths: {}.", series(&paths));
@@ -2163,7 +2292,12 @@ fn invariance_paragraph(r: &ResultBundle) -> Option<String> {
     }
     Some(format!(
         "Measurement invariance across {} was tested with increasingly constrained models{}. The configural model fit with CFI = {} and RMSEA = {}. In χ² difference tests against the preceding model, {}.",
-        r.text("group.label")?,
+        // The variable's name, with its label in quotes when that differs: a label such as "Where the developer
+        // works" doesn't read as the object of "across" (PS-151).
+        match (r.text("group.name"), r.text("group.label")?) {
+            (Some(name), label) if name != label => format!("the groups of {name} (\"{label}\")"),
+            (_, label) => label.to_string(),
+        },
         if r.number("robust") == Some(1.0) { " (scaled χ² difference tests; robust fit indices)" } else { "" },
         no_leading_zero(r.number("step.1.cfi")?, 3),
         no_leading_zero(r.number("step.1.rmsea")?, 3),
@@ -2232,6 +2366,9 @@ fn arima_paragraph(r: &ResultBundle) -> Option<String> {
     for i in 1..=q {
         terms.push(format!("θ{} = {} (*SE* = {})", i, num(r.number(&format!("ma{i}.est"))?, 2), num(r.number(&format!("ma{i}.se"))?, 2)));
     }
+    if let (Some(m), Some(se)) = (r.number("mean.est"), r.number("mean.se")) {
+        terms.push(format!("a mean of {} (*SE* = {})", num(m, 2), num(se, 2)));
+    }
     let mut text = format!(
         "An ARIMA({p}, {d}, {q}) model of {} ({} observations) was fitted by maximum likelihood{}: σ² = {}, AIC = {}.",
         r.text("y.label")?,
@@ -2242,6 +2379,24 @@ fn arima_paragraph(r: &ResultBundle) -> Option<String> {
     );
     if let (Some(lq), Some(ld), Some(lp)) = (r.number("lb.Q"), r.number("lb.df"), r.number("lb.p")) {
         text += &format!(" The residuals {} autocorrelated, Ljung-Box *Q*({}) = {}, *p* {}.", if lp < alpha(r) { "remained" } else { "were not significantly" }, df(ld), num(lq, 2), p_clause(lp));
+    }
+    // The forecasts: the first and the last horizon, with their intervals.
+    let mut h = 0;
+    while r.number(&format!("forecast.{}", h + 1)).is_some() {
+        h += 1;
+    }
+    if h > 0 {
+        let level = r.number("level").unwrap_or(0.95);
+        let z = prismqda_stats::dist::norm_quantile(1.0 - (1.0 - level) / 2.0);
+        let one = |k: usize| -> Option<String> {
+            let (f, se) = (r.number(&format!("forecast.{k}"))?, r.number(&format!("forecast.{k}.se"))?);
+            Some(format!("{} ({})", num(f, 2), ci(level, f - z * se, f + z * se, 2)))
+        };
+        text += &if h == 1 {
+            format!(" The forecast for the next observation was {}.", one(1)?)
+        } else {
+            format!(" The forecasts were {} for the next observation and {} {h} observations ahead.", one(1)?, one(h)?)
+        };
     }
     Some(text)
 }
@@ -2370,16 +2525,63 @@ fn permutation_paragraph(r: &ResultBundle) -> Option<String> {
     let pv = r.number("p")?;
     let stat = r.number("statistic")?;
     let name = r.text("statistic.name")?;
+    // The bootstrap interval and effect size, when there are (PS-63, PS-80).
+    let is_r = name == "Pearson r";
+    let ci = match (r.number("ci.lower"), r.number("ci.upper")) {
+        (Some(lo), Some(hi)) if is_r => format!(", 95% CI [{}, {}]", no_leading_zero(lo, 2), no_leading_zero(hi, 2)),
+        (Some(lo), Some(hi)) => format!(", 95% CI [{}, {}]", num(lo, 2), num(hi, 2)),
+        _ => String::new(),
+    };
+    let effect = match (r.text("effect.name"), r.number("effect")) {
+        (Some(e), Some(v)) => format!(", {} = {}", if e == "Cohen's dz" { "*d*<sub>z</sub>".to_string() } else { "*d*".to_string() }, num(v, 2)),
+        _ => String::new(),
+    };
+    let sided = r.text("alternative").map_or("two-sided".to_string(), str::to_string);
     Some(format!(
-        "A {}permutation test ({}) {what} (*N* = {}): {} = {}, *p* {}{}.",
-        if anova { "" } else { "two-sided " },
+        "A {}permutation test ({}) {what} (*N* = {}): {} = {}{ci}, *p* {}{effect}{}.",
+        if anova { String::new() } else { format!("{sided} ") },
         if exact { format!("exact, over all {} rearrangements", thousands(count)) } else { format!("{} random rearrangements", thousands(count)) },
         r.number("n")? as usize,
-        if name == "F" { "*F*".to_string() } else { lower_name(&name) },
+        if name == "F" {
+            match (r.number("df1"), r.number("df2")) {
+                (Some(a), Some(b)) => format!("*F*({}, {})", df(a), df(b)),
+                _ => "*F*".to_string(),
+            }
+        } else {
+            lower_name(&name)
+        },
         if name == "Pearson r" { no_leading_zero(stat, 2) } else { format!("{}{}", num(stat, 2), r.text("difference.order").map(|o| format!(" ({o})")).unwrap_or_default()) },
         p_clause(pv),
-        if pv < alpha(r) { ", a significant result" } else { "" }
+        format!("{}{}", r.number("eta2").map(|e| format!(", η² = {}", no_leading_zero(e, 2))).unwrap_or_default(), if pv < alpha(r) { ", a significant result" } else { "" })
     ))
+}
+
+/// The joint display: how many cases hold each theme, and the outcome compared with and without it.
+fn joint_display_paragraph(r: &ResultBundle) -> Option<String> {
+    let k = r.number("k")? as usize;
+    let level = r.number("level").unwrap_or(0.95);
+    let outcome = r.text("outcome.label");
+    let mut parts = Vec::new();
+    for i in 1..=k {
+        let (name, label) = (r.text(&format!("theme.{i}.name"))?, r.text(&format!("theme.{i}.label"))?);
+        let key = format!("theme.{name}");
+        let (n, cases) = (r.number(&format!("{key}.n"))? as usize, r.number(&format!("{key}.cases"))? as usize);
+        let mut s = format!("{label} appeared for {n} of the {cases} cases with documents ({}%)", num(r.number(&format!("{key}.pct"))?, 0));
+        if let (Some(o), Some(t), Some(d), Some(pv), Some(diff), Some(lo), Some(hi)) = (outcome, r.number(&format!("{key}.t")), r.number(&format!("{key}.df")), r.number(&format!("{key}.p")), r.number(&format!("{key}.diff")), r.number(&format!("{key}.ci_lower")), r.number(&format!("{key}.ci_upper"))) {
+            s += &format!(
+                "; their mean {o} was {} against {} for the others, a difference of {}, {}, *t*({}) = {}, *p* {}",
+                num(r.number(&format!("{key}.mean_with"))?, 2),
+                num(r.number(&format!("{key}.mean_without"))?, 2),
+                num(diff, 2),
+                ci(level, lo, hi, 2),
+                num(d, 2),
+                num(t, 2),
+                p_clause(pv)
+            );
+        }
+        parts.push(s);
+    }
+    Some(format!("{}.", parts.join(". ")))
 }
 
 fn mixed_paragraph(r: &ResultBundle) -> Option<String> {
@@ -2387,7 +2589,7 @@ fn mixed_paragraph(r: &ResultBundle) -> Option<String> {
     let mut re = vec!["a random intercept".to_string()];
     let mut i = 2;
     while let Some(l) = r.text(&format!("re.{i}.label")) {
-        re.push(format!("a random slope of {l}"));
+        re.push(format!("a random slope of {}", r.text(&format!("re.{i}.text")).unwrap_or(l)));
         i += 1;
     }
     let mut text = format!(
@@ -2408,7 +2610,18 @@ fn mixed_paragraph(r: &ResultBundle) -> Option<String> {
     if !items.is_empty() {
         text += &format!(" Fixed effects, with Satterthwaite's degrees of freedom: {}.", series(&items));
     }
-    text += &format!(" The random intercept had *SD* = {}; the residual *SD* was {}.", num(r.number("re.1.sd")?, 2), num(r.number("sigma2")?.sqrt(), 2));
+    // Each random slope's SD and its correlation with the intercept (PS-156).
+    let mut slopes = Vec::new();
+    for j in 2..i {
+        let l = r.text(&format!("re.{j}.text")).or(r.text(&format!("re.{j}.label")))?;
+        let sd = r.number(&format!("re.{j}.sd"))?;
+        slopes.push(match r.number(&format!("re.cor.1.{j}")) {
+            Some(c) => format!("the slope of {l} had *SD* = {} (correlation with the intercept {})", num(sd, 2), no_leading_zero(c, 2)),
+            None => format!("the slope of {l} had *SD* = {}", num(sd, 2)),
+        });
+    }
+    let slopes = if slopes.is_empty() { String::new() } else { format!(", {}", series(&slopes)) };
+    text += &format!(" The random intercept had *SD* = {}{slopes}; the residual *SD* was {}.", num(r.number("re.1.sd")?, 2), num(r.number("sigma2")?.sqrt(), 2));
     if let Some(icc) = r.number("icc") {
         text += &format!(" The intraclass correlation was {}.", no_leading_zero(icc, 2));
     }
@@ -2427,7 +2640,7 @@ fn trimmed_paragraph(r: &ResultBundle) -> Option<String> {
                 means.push(format!("{} (*M*<sub>t</sub> = {})", r.text(&format!("group.{i}.label"))?, num(r.number(&format!("group.{i}.tmean"))?, 2)));
             }
             Some(format!(
-                "A robust one-way analysis of variance of {pct}% trimmed means (Wilcox's heteroscedastic method) compared {} across the groups of {}: {}. The trimmed means {}, *F*({}, {}) = {}, *p* {}.",
+                "A robust one-way analysis of variance of {pct}% trimmed means (Wilcox's heteroscedastic method) compared {} across the groups of {}: {}. The trimmed means {}, *F*({}, {}) = {}, *p* {}{}.",
                 r.text("y.label")?,
                 r.text("factor.label")?,
                 series(&means),
@@ -2435,7 +2648,8 @@ fn trimmed_paragraph(r: &ResultBundle) -> Option<String> {
                 df(d1),
                 num(d2, 2),
                 num(f, 2),
-                p_clause(pv)
+                p_clause(pv),
+                r.number("xi").map(|x| format!(", ξ = {}", no_leading_zero(x, 2))).unwrap_or_default()
             ))
         }
         id => {
@@ -2460,13 +2674,14 @@ fn trimmed_paragraph(r: &ResultBundle) -> Option<String> {
                 )
             };
             Some(format!(
-                "{what}. They {}, *t*({}) = {}, *p* {}, difference = {}, {}.",
+                "{what}. They {}, *t*({}) = {}, *p* {}, difference = {}, {}{}.",
                 sig(pv),
                 if d.fract() == 0.0 { df(d) } else { num(d, 2) },
                 num(t, 2),
                 p_clause(pv),
                 num(diff, 2),
-                ci(level, lo, hi, 2)
+                ci(level, lo, hi, 2),
+                r.number("akp").map(|a| format!(", robust *d* = {}", num(a, 2))).unwrap_or_default()
             ))
         }
     }
@@ -2612,7 +2827,12 @@ fn partial(r: &ResultBundle) -> Option<String> {
 }
 
 fn factorial(r: &ResultBundle) -> Option<String> {
-    let y = r.text("y.label")?;
+    // A question-length label is named by its variable name after the first sentence gives both (PS-77).
+    let pairs: Vec<(String, String)> = r.text("short_names").map(|t| t.split('\u{1f}').filter_map(|p| p.split_once('\u{1e}').map(|(l, n)| (l.to_string(), n.to_string()))).collect()).unwrap_or_default();
+    let short = |t: &str| pairs.iter().fold(t.to_string(), |acc, (l, n)| acc.replace(l.as_str(), n));
+    let y_full = r.text("y.label")?;
+    let y = short(y_full);
+    let y = y.as_str();
     let m = r.number("factors")? as usize;
     let mut names = Vec::new();
     let mut dims = Vec::new();
@@ -2624,16 +2844,24 @@ fn factorial(r: &ResultBundle) -> Option<String> {
     let sst = r.text("ss_type").unwrap_or("Type III");
     let covs: Vec<String> = r.text("covariate.labels").map(|c| c.split('\u{1f}').map(str::to_string).collect()).unwrap_or_default();
     let kind = if covs.is_empty() { "analysis of variance".to_string() } else { format!("analysis of covariance, controlling for {},", series(&covs)) };
+    // The first sentence gives each long label once, with the name used after it.
+    let intro = |l: &str| if short(l) != l { format!("{} (\"{l}\")", short(l)) } else { l.to_string() };
+    let y_intro = intro(y_full);
+    let names_intro: Vec<String> = names.iter().map(|n| intro(n)).collect();
+    let kind = if covs.is_empty() { kind } else { format!("analysis of covariance, controlling for {},", series(&covs.iter().map(|c| intro(c)).collect::<Vec<_>>())) };
     let mut text = if m == 1 {
-        format!("A one-way {kind} with {sst} sums of squares examined {y} across the {} groups of {} (*N* = {}).", dims[0], names[0], r.number("n")? as usize)
+        format!("A one-way {kind} with {sst} sums of squares examined {y_intro} across the {} groups of {} (*N* = {}).", dims[0], names_intro[0], r.number("n")? as usize)
     } else {
-        format!("A {} factorial {kind} with {sst} sums of squares examined {y} by {} (*N* = {}).", dims.join(" × "), series(&names), r.number("n")? as usize)
+        format!("A {} factorial {kind} with {sst} sums of squares examined {y_intro} by {} (*N* = {}).", dims.join(" × "), series(&names_intro), r.number("n")? as usize)
     };
     for e in 1..=(r.number("effects")? as usize) {
         let key = format!("effect.{e}");
-        let label = r.text(&format!("{key}.label"))?;
+        let label = short(r.text(&format!("{key}.label"))?);
+        let label = label.as_str();
         let (fv, d, p, pes) = (r.number(&format!("{key}.F"))?, r.number(&format!("{key}.df"))?, r.number(&format!("{key}.p"))?, r.number(&format!("{key}.pes"))?);
-        let stats = format!("*F*({}, {}) = {}, *p* {}, η<sub>p</sub>² = {}", df(d), df(dfe), num(fv, 2), p_clause(p), no_leading_zero(pes, 2));
+        // An effect too small to show at two decimals is "< .01", never ".00" (PS-77).
+        let pes_text = if pes < 0.005 { "< .01".to_string() } else { format!("= {}", no_leading_zero(pes, 2)) };
+        let stats = format!("*F*({}, {}) = {}, *p* {}, η<sub>p</sub>² {pes_text}", df(d), df(dfe), num(fv, 2), p_clause(p));
         if r.number(&format!("{key}.covariate")) == Some(1.0) {
             // The slope, when the result has it (results made before it was reported have none).
             let stats = match r.number(&format!("{key}.b")) {
@@ -2665,7 +2893,7 @@ fn factorial(r: &ResultBundle) -> Option<String> {
             let key = format!("simple.{i}");
             if let (Some(pv), Some(ef), Some(w), Some(fv), Some(d1)) = (r.number(&format!("{key}.p")), r.text(&format!("{key}.effect")), r.text(&format!("{key}.within")), r.number(&format!("{key}.F")), r.number(&format!("{key}.df1"))) {
                 if pv < 0.05 {
-                    sig.push(format!("{ef} where {w}, *F*({}, {}) = {}, *p* {}", df(d1), df(dfe), num(fv, 2), p_clause(pv)));
+                    sig.push(format!("{} where {}, *F*({}, {}) = {}, *p* {}", short(ef), short(w), df(d1), df(dfe), num(fv, 2), p_clause(pv)));
                 }
             }
         }
@@ -2677,7 +2905,11 @@ fn factorial(r: &ResultBundle) -> Option<String> {
 }
 
 fn cronbach(r: &ResultBundle) -> Option<String> {
-    let items: Vec<String> = r.text("items")?.split('\u{1f}').map(str::to_string).collect();
+    let labels: Vec<String> = r.text("items")?.split('\u{1f}').map(str::to_string).collect();
+    // Item wording is for the table; a paragraph names long-worded items by their variable names (PS-122).
+    let names: Option<Vec<String>> = r.text("item.names").filter(|_| labels.iter().any(|l| l.chars().count() > 30)).map(|n| n.split('\u{1f}').map(str::to_string).collect());
+    let short = |l: &str| names.as_ref().and_then(|n| labels.iter().position(|x| x == l).and_then(|i| n.get(i).cloned())).unwrap_or_else(|| l.to_string());
+    let items: Vec<String> = labels.iter().map(|l| short(l)).collect();
     let level = r.number("level")?;
     let mut text = format!(
         "Internal consistency of the {}-item scale ({}) was estimated with Cronbach's alpha, α = {}, {}% CI [{}, {}] (*N* = {}).",
@@ -2693,7 +2925,7 @@ fn cronbach(r: &ResultBundle) -> Option<String> {
         text += &format!(" McDonald's omega, from a one-factor model, was ω = {}.", no_leading_zero(w, 2));
     }
     if let Some(rev) = r.text("reversed") {
-        let rev: Vec<String> = rev.split('\u{1f}').map(str::to_string).collect();
+        let rev: Vec<String> = rev.split('\u{1f}').map(|l| short(l)).collect();
         text += &format!(" Before the analysis, {} {} reverse-scored.", series(&rev), if rev.len() == 1 { "was" } else { "were" });
     }
     Some(text)
@@ -2722,6 +2954,19 @@ fn kirkpatrick_paragraph(r: &ResultBundle) -> Option<String> {
             s += &format!(", a normalized gain of {}", no_leading_zero(g, 2));
         }
         parts.push(s + ".");
+    }
+    // Single measures of behavior and results, after the training only (PS-113).
+    for (prefix, what) in [("behavior", "behavior"), ("results", "results")] {
+        let mut one = Vec::new();
+        for i in 1.. {
+            let k = format!("{prefix}.item.{i}");
+            let (Some(l), Some(m), Some(n)) = (r.text(&format!("{k}.label")), r.number(&format!("{k}.mean")), r.number(&format!("{k}.n"))) else { break };
+            let sd = r.number(&format!("{k}.sd")).map(|s| format!(", *SD* = {}", num(s, 2))).unwrap_or_default();
+            one.push(format!("{l} (*M* = {}{sd}, *n* = {})", num(m, 2), n as usize));
+        }
+        if !one.is_empty() {
+            parts.push(format!("Measured after the training only, the {what} {} {}.", if one.len() == 1 { "measure was" } else { "measures were" }, series(&one)));
+        }
     }
     if let (Some(pre), Some(post), Some(t), Some(df), Some(p)) = (r.number("learning.groups.pre.mean"), r.number("learning.groups.post.mean"), r.number("learning.groups.t"), r.number("learning.groups.df"), r.number("learning.groups.p")) {
         let mut s = format!("Scores after the training (*M* = {}) were compared with scores before it (*M* = {}) by Welch's test, *t*({}) = {}, *p* {}", num(post, 2), num(pre, 2), num(df, 2), num(t, 2), crate::apa::p_clause(p));
@@ -2795,7 +3040,7 @@ fn logistic_paragraph(r: &ResultBundle) -> Option<String> {
     let (chi, dfv, p, n) = (r.number("chi2")?, r.number("df")?, r.number("p")?, r.number("n")? as usize);
     let level = r.number("level")?;
     let mut text = format!(
-        "A binary logistic regression predicted the probability that {y} was {ev} (rather than {nonev}) from {}. The model {} better than one with no predictors, χ²({}, *N* = {n}) = {}, *p* {}, Nagelkerke *R*² = {}, and classified {}% of the cases correctly.",
+        "A binary logistic regression predicted {y} ({ev} rather than {nonev}) from {}. The model {} better than one with no predictors, χ²({}, *N* = {n}) = {}, *p* {}, Nagelkerke *R*² = {}, and classified {}% of the cases correctly.",
         series(&preds),
         if p < alpha(r) { "fit significantly" } else { "did not fit significantly" },
         df(dfv),
@@ -2875,6 +3120,12 @@ fn power_paragraph(r: &ResultBundle) -> Option<String> {
     // An F test has no sides; every other planned test here is two-sided.
     let sided = if test.contains("analysis of variance") { "" } else { "two-sided " };
     let sample = if groups > 2 { format!("{n} participants per group ({} groups, *N* = {total})", groups) } else if groups == 2 { format!("{n} participants per group (*N* = {total})") } else if test.starts_with("paired") { format!("{total} pairs") } else { format!("{total} participants") };
+    if r.text("solve_for")? == "effect" {
+        return Some(format!(
+            "A sensitivity power analysis for a {sided}{test} showed that {sample} gave {}% power to detect effects of {effect} or larger at α = {alpha_text}.",
+            num(r.number("target_power")? * 100.0, 0)
+        ));
+    }
     Some(if r.text("solve_for")? == "n" {
         format!(
             "An a priori power analysis for a {sided}{test} indicated that {sample} would give {}% power to detect an effect of {effect} at α = {alpha_text} (achieved power = {}).",
@@ -2993,12 +3244,21 @@ fn kappa_paragraph(r: &ResultBundle) -> Option<String> {
 
 fn fleiss_paragraph(r: &ResultBundle) -> Option<String> {
     let raters: Vec<String> = r.text("raters")?.split('\u{1f}').map(str::to_string).collect();
-    Some(format!("Agreement among {} raters ({}) for {} cases was assessed with Fleiss' kappa, κ = {}, *z* = {}, *p* {}.", count_words(raters.len()), series(&raters), r.number("n")? as usize, no_leading_zero(r.number("kappa")?, 2), num(r.number("z")?, 2), p_clause(r.number("p")?)))
+    // The bootstrap interval when there is one (PS-125).
+    let ci = match (r.number("ci.lower"), r.number("ci.upper")) {
+        (Some(lo), Some(hi)) => format!(", 95% CI [{}, {}]", no_leading_zero(lo, 2), no_leading_zero(hi, 2)),
+        _ => String::new(),
+    };
+    Some(format!("Agreement among {} raters ({}) for {} cases was assessed with Fleiss' kappa, κ = {}{ci}, *z* = {}, *p* {}.", count_words(raters.len()), series(&raters), r.number("n")? as usize, no_leading_zero(r.number("kappa")?, 2), num(r.number("z")?, 2), p_clause(r.number("p")?)))
 }
 
 fn kripp_paragraph(r: &ResultBundle) -> Option<String> {
     let raters: Vec<String> = r.text("raters")?.split('\u{1f}').map(str::to_string).collect();
-    Some(format!("Agreement among {} raters ({}) was assessed with Krippendorff's alpha for {} data, α = {}, based on {} units.", count_words(raters.len()), series(&raters), r.text("metric")?, no_leading_zero(r.number("alpha")?, 2), r.number("units")? as usize))
+    let ci = match (r.number("ci.lower"), r.number("ci.upper")) {
+        (Some(lo), Some(hi)) => format!(", 95% CI [{}, {}]", no_leading_zero(lo, 2), no_leading_zero(hi, 2)),
+        _ => String::new(),
+    };
+    Some(format!("Agreement among {} raters ({}) was assessed with Krippendorff's alpha for {} data, α = {}{ci}, based on {} units.", count_words(raters.len()), series(&raters), r.text("metric")?, no_leading_zero(r.number("alpha")?, 2), r.number("units")? as usize))
 }
 
 fn icc_paragraph(r: &ResultBundle) -> Option<String> {

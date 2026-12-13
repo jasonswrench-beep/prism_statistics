@@ -13,7 +13,7 @@ Choose **Analyze › Meta-Analysis** and pick the **Effect size**; the slots fol
 - Odds ratio, Risk ratio or Risk difference: each group's events and size.
 - Correlation (Fisher's z): **Correlation** and **Sample size**.
 
-Optionally add **Study labels**, **Moderators** for meta-regression, and a **Cluster** for several effects per study or sample.
+Optionally add **Study labels**, **Moderators** for meta-regression, and a **Cluster** for several effects per study or sample. The same variable can be both the **Study labels** and the **Cluster** (a study name shared by its effects), so a three-level model's effects are labeled by study.
 
 ## Options
 - **Model**: Random effects by REML (default), DerSimonian-Laird, Paule-Mandel, maximum likelihood, Hedges or Sidik-Jonkman; Fixed effect; or Bayesian random effects (no moderators).

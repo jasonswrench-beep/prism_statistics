@@ -118,6 +118,24 @@ pub fn pearson_interval(r: f64, n: usize, level: f64, alt: Alternative) -> Optio
     })
 }
 
+/// The Fisher-z interval of a rank correlation with Bonett and Wright's (2000) standard errors: √((1 + r²/2)/(n − 3))
+/// for Spearman's ρ and √(0.437/(n − 4)) for Kendall's τ. None when n is too small or the correlation is ±1.
+pub fn rank_interval(r: f64, n: usize, level: f64, alt: Alternative, kendall: bool) -> Option<(f64, f64)> {
+    if n <= if kendall { 4 } else { 3 } || r.abs() >= 1.0 {
+        return None;
+    }
+    let z = r.atanh();
+    let se = if kendall { (0.437 / (n as f64 - 4.0)).sqrt() } else { ((1.0 + r * r / 2.0) / (n as f64 - 3.0)).sqrt() };
+    Some(match alt {
+        Alternative::TwoSided => {
+            let h = norm_quantile(1.0 - (1.0 - level) / 2.0) * se;
+            ((z - h).tanh(), (z + h).tanh())
+        }
+        Alternative::Greater => ((z - norm_quantile(level) * se).tanh(), 1.0),
+        Alternative::Less => (-1.0, (z + norm_quantile(level) * se).tanh()),
+    })
+}
+
 /// The tail of S, the sum of squared rank differences of n untied pairs (R's `prho`, AS 89): P(S < is) when
 /// `lower_tail`, otherwise P(S >= is). Exact up to 9 pairs, the Edgeworth series above.
 fn prho(n: usize, is: f64, lower_tail: bool) -> f64 {

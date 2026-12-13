@@ -13,8 +13,13 @@ pub fn fixed(x: f64, decimals: usize) -> String {
     if !x.is_finite() {
         return format!("{x}");
     }
-    // The shortest digits that read back as x, and where the decimal point falls among them.
-    let e = format!("{:e}", x.abs());
+    // Thirteen significant digits, then trailing zeros dropped: the same value reached by two sums in a different
+    // order (13.125 and 13.124999999999998) rounds the same way in a table and its paragraph (PS-113).
+    let e = format!("{:.12e}", x.abs());
+    let e = match e.split_once('e') {
+        Some((m, x)) if m.contains('.') => format!("{}e{x}", m.trim_end_matches('0').trim_end_matches('.')),
+        _ => e,
+    };
     let (mant, exp) = e.split_once('e').expect("exponent form");
     let mut digits: Vec<u8> = mant.bytes().filter(u8::is_ascii_digit).map(|b| b - b'0').collect();
     let mut point: i64 = exp.parse::<i64>().expect("an exponent") + 1;
@@ -367,6 +372,11 @@ mod tests {
         assert_eq!(fixed(123456789.0, 1), "123456789.0");
         assert_eq!(num(62.415, 2), "62.42");
         assert_eq!(num(-1.005, 2), "\u{2212}1.01");
+        // Float noise from summing in another order doesn't change the rounding (PS-113).
+        assert_eq!(fixed(13.124999999999998, 2), "13.13");
+        assert_eq!(fixed(13.125, 2), "13.13");
+        assert_eq!(fixed(0.1 + 0.2, 17), "0.30000000000000000");
+        assert_eq!(fixed(1.23456789012345e-7, 12), "0.000000123457");
     }
 
     #[test]

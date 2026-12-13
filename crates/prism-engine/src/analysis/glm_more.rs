@@ -14,17 +14,17 @@ use prismqda_stats::dist::{chisq_sf, norm_quantile, norm_two_sided};
 use serde::{Deserialize, Serialize};
 
 use super::common::{self, *};
-use super::linalg::{invert, Mat};
+use super::linalg::{invert, mul, Mat};
 use super::regression::{self, Factor};
 use crate::apa;
 use crate::error::{Error, Result};
 use crate::model::Dataset;
-use crate::result::{Cell, ResultBundle, Table};
+use crate::result::{Cell, Diagnostic, DiagnosticState, ResultBundle, Table};
 
 pub const ORDINAL: &str = "reg.ordinal";
 pub const MULTINOMIAL: &str = "reg.multinomial";
 pub const COUNT: &str = "reg.count";
-pub const METHOD_VERSION: u32 = 1;
+pub const METHOD_VERSION: u32 = 2;
 
 fn default_level() -> f64 {
     0.95
@@ -256,8 +256,111 @@ pub fn ordinal(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     }
     b.tables.push(Table { id: "thresholds".into(), title: "Thresholds".into(), columns: vec!["Between".into(), "θ".into(), "SE".into()], rows: rows_t, footnotes: Vec::new() });
     model_fit(&mut b, ll, null_ll, pr.columns.len() as f64, n);
-    b.diagnostics.push(not_assessed("parallel", "Proportional odds", "The model assumes each predictor has the same effect at every threshold. Compare with a multinomial model, or fit binary models at each cut, to check."));
+    // Brant's test of proportional odds (PS-198, PS-99).
+    match brant(&y, &pr.columns, k) {
+        Some((omni, each)) => {
+            let mut rows_b = vec![vec![text("Omnibus"), num(omni.0, 3), num(omni.1, 0), common::p(omni.2)]];
+            set(&mut b, "brant.chi2", omni.0);
+            set(&mut b, "brant.df", omni.1);
+            set(&mut b, "brant.p", omni.2);
+            for (j, (name, t)) in pr.names.iter().zip(&each).enumerate() {
+                set(&mut b, format!("term.{}.brant.chi2", j + 1), t.0);
+                set(&mut b, format!("term.{}.brant.p", j + 1), t.2);
+                rows_b.push(vec![text(name), num(t.0, 3), num(t.1, 0), common::p(t.2)]);
+            }
+            b.tables.push(Table {
+                id: "brant".into(),
+                title: "Test of parallel lines (Brant)".into(),
+                columns: vec!["Predictor".into(), "Chi-square".into(), "df".into(), "p".into()],
+                rows: rows_b,
+                footnotes: vec!["Brant's Wald test of whether each predictor's coefficient is the same in the binary logistic regressions at every cut of the outcome (Brant, 1990). A small p value means the effect changes across the categories, against the proportional-odds assumption.".into()],
+            });
+            let off: Vec<String> = pr.names.iter().zip(&each).filter(|(_, t)| t.2 < 0.05).map(|(n, t)| format!("{n} (χ²({}) = {}, p {})", apa::num(t.1, 0), apa::num(t.0, 2), apa::p_clause(t.2))).collect();
+            let said = format!("Brant's test: χ²({}) = {}, p {}", apa::num(omni.1, 0), apa::num(omni.0, 2), apa::p_clause(omni.2));
+            b.diagnostics.push(if omni.2 < 0.05 || !off.is_empty() {
+                Diagnostic { id: "parallel".into(), title: "Proportional odds".into(), state: DiagnosticState::ReviewNeeded, message: format!("{said}.{} A predictor's effect differs across the thresholds; consider a multinomial model, or report the binary models at each cut.", if off.is_empty() { String::new() } else { format!(" Effects that differ: {}.", off.join(", ")) }) }
+            } else {
+                Diagnostic { id: "parallel".into(), title: "Proportional odds".into(), state: DiagnosticState::NoConcernDetected, message: format!("{said}: no predictor's effect differs detectably across the thresholds.") }
+            });
+        }
+        None => b.diagnostics.push(not_assessed("parallel", "Proportional odds", "Brant's test could not be computed: a binary model at one of the cuts could not be fitted (often when a category is rare or a predictor separates the categories). Compare with a multinomial model to check.")),
+    }
     Ok(b)
+}
+
+/// Brant's test (1990) of proportional odds, as R's brant package: a binary logistic regression of y > j at each cut j,
+/// the covariance of the stacked estimates (cuts j < l share cases: Cov = (X′WⱼⱼX)⁻¹ X′WⱼₗX (X′WₗₗX)⁻¹ with
+/// wⱼₗ = πₗ − πⱼπₗ), and a Wald test that each slope is the same at every cut: all slopes together, then each
+/// predictor alone. Returns (chi-square, df, p) for the omnibus test and for each predictor.
+fn brant(y: &[usize], cols: &[Vec<f64>], k: usize) -> Option<((f64, f64, f64), Vec<(f64, f64, f64)>)> {
+    let n = y.len();
+    let p = cols.len();
+    let q = p + 1;
+    let m = k - 1;
+    if p == 0 || m < 2 {
+        return None;
+    }
+    let zero = vec![0.0; n];
+    let mut fits = Vec::new();
+    for j in 0..m {
+        let z: Vec<f64> = y.iter().map(|&v| if v > j { 1.0 } else { 0.0 }).collect();
+        let f = super::glm::fit(&z, cols, &zero, super::glm::Family::Binomial, super::glm::Link::Logit)?;
+        if f.beta.iter().any(|v| !v.is_finite() || v.abs() > 30.0) {
+            return None;
+        }
+        fits.push(f);
+    }
+    let xrow = |i: usize| -> Vec<f64> { std::iter::once(1.0).chain(cols.iter().map(|c| c[i])).collect() };
+    let mut v = vec![vec![0.0; m * q]; m * q];
+    for j in 0..m {
+        for l in j..m {
+            let block: Mat = if j == l {
+                fits[j].xtwx_inv.clone()
+            } else {
+                let mut mid = vec![vec![0.0; q]; q];
+                for i in 0..n {
+                    let (pj, pl) = (fits[j].mu[i], fits[l].mu[i]);
+                    let w = pl - pj * pl;
+                    let x = xrow(i);
+                    for a in 0..q {
+                        for c in 0..q {
+                            mid[a][c] += w * x[a] * x[c];
+                        }
+                    }
+                }
+                mul(&mul(&fits[j].xtwx_inv, &mid), &fits[l].xtwx_inv)
+            };
+            for a in 0..q {
+                for c in 0..q {
+                    v[j * q + a][l * q + c] = block[a][c];
+                    v[l * q + c][j * q + a] = block[a][c];
+                }
+            }
+        }
+    }
+    let wald = |vars: &[usize]| -> Option<(f64, f64, f64)> {
+        let rows: Vec<(usize, usize)> = (1..m).flat_map(|mm| vars.iter().map(move |&a| (mm, a))).collect();
+        let idx = |mm: usize, a: usize| mm * q + 1 + a;
+        let d: Vec<f64> = rows.iter().map(|&(mm, a)| fits[0].beta[1 + a] - fits[mm].beta[1 + a]).collect();
+        let r = rows.len();
+        let s: Mat = (0..r)
+            .map(|u| {
+                (0..r)
+                    .map(|w| {
+                        let ((m1, a1), (m2, a2)) = (rows[u], rows[w]);
+                        v[idx(0, a1)][idx(0, a2)] - v[idx(0, a1)][idx(m2, a2)] - v[idx(m1, a1)][idx(0, a2)] + v[idx(m1, a1)][idx(m2, a2)]
+                    })
+                    .collect()
+            })
+            .collect();
+        let si = invert(&s)?;
+        let x2: f64 = (0..r).map(|u| (0..r).map(|w| d[u] * si[u][w] * d[w]).sum::<f64>()).sum();
+        (x2.is_finite() && x2 >= 0.0).then(|| (x2, r as f64, chisq_sf(x2, r as f64)))
+    };
+    let all: Vec<usize> = (0..p).collect();
+    let omni = wald(&all)?;
+    let each = (0..p).map(|a| wald(&[a])).collect::<Option<Vec<_>>>()?;
+    Some((omni, each))
 }
 
 /// The likelihood-ratio test against the intercept-only model, pseudo R² and AIC.
@@ -396,6 +499,27 @@ pub fn multinomial(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     }
     b.tables.push(Table { id: "lr".into(), title: "Likelihood-ratio tests".into(), columns: vec!["Predictor".into(), "Chi-square".into(), "df".into(), "p".into()], rows: rows_lr, footnotes: vec!["Each compares the full model with one that leaves out that predictor.".into()] });
     model_fit(&mut b, ll, null_ll, ((k - 1) * (q - 1)) as f64, n);
+    // Checks (PS-99, PS-198): cases in each outcome category against the predictors, and estimates so large that a
+    // predictor separates the categories.
+    let counts: Vec<(String, usize)> = (0..k).map(|c| (levels[present[c]].label.clone(), y.iter().filter(|&&v| v == c).count())).collect();
+    let (small_label, smallest) = counts.iter().min_by_key(|c| c.1).cloned().unwrap_or_default();
+    let per = smallest as f64 / (q - 1).max(1) as f64;
+    let listed = counts.iter().map(|(l, c)| format!("{l} {c}")).collect::<Vec<_>>().join(", ");
+    b.diagnostics.push(if per < 10.0 && q > 1 {
+        Diagnostic { id: "size".into(), title: "Cases per category".into(), state: DiagnosticState::ReviewNeeded, message: format!("Cases in each category: {listed}. The smallest, {small_label}, has {} per predictor term; with fewer than about 10 its coefficients are unstable. Combine rare categories or use fewer predictors.", apa::num(per, 1)) }
+    } else {
+        Diagnostic { id: "size".into(), title: "Cases per category".into(), state: DiagnosticState::NoConcernDetected, message: format!("Cases in each category: {listed}.") }
+    });
+    let huge: Vec<String> = (0..k - 1)
+        .flat_map(|c| (1..q).map(move |j| (c, j)))
+        .filter(|&(c, j)| { let i = c * q + j; par[i].abs() > 10.0 || vcov[i][i].sqrt() > 30.0 })
+        .map(|(c, j)| format!("{} for {}", pr.names[j - 1], levels[present[c + 1]].label))
+        .collect();
+    b.diagnostics.push(if huge.is_empty() {
+        Diagnostic { id: "separation".into(), title: "Separation".into(), state: DiagnosticState::NoConcernDetected, message: "No coefficient or standard error is implausibly large.".into() }
+    } else {
+        Diagnostic { id: "separation".into(), title: "Separation".into(), state: DiagnosticState::ReviewNeeded, message: format!("Implausibly large estimates or standard errors: {}. A predictor (nearly) separates a category from the reference, so its odds ratio and test can't be trusted. Combine categories or remove the predictor.", huge.join(", ")) }
+    });
     Ok(b)
 }
 

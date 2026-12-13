@@ -125,3 +125,11 @@ fn every_p_value_in_the_paragraph_keeps_its_symbol() {
     assert!(shown.contains("_t_(") && shown.contains("_p_ "), "{shown}");
     assert!(!shown.contains(", = ") && !shown.contains(", < "), "{shown}");
 }
+
+#[test]
+fn single_measures_are_in_the_paragraph() {
+    // Errors after the training only, with no before (PS-113): M = (6 + 8 + 7 + 5) / 4 = 6.50.
+    let b = kirkpatrick::run(&four(), &Spec { results_items: vec!["errors_post".into()], level: 0.95, ..Default::default() }).unwrap();
+    let text = prism_engine::templates::paragraph(&b).unwrap();
+    assert!(text.contains("Measured after the training only, the results measure was errors_post (*M* = 6.50, *SD* = 1.29, *n* = 4)."), "{text}");
+}

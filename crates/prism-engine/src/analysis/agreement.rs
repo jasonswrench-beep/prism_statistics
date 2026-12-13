@@ -21,7 +21,7 @@ pub const FLEISS: &str = "agree.fleiss";
 pub const KRIPP: &str = "agree.kripp";
 pub const ICC: &str = "agree.icc";
 /// 2: weighted kappa keeps the exact agreement apart from the weighted one; one-way consistency ICC is refused.
-pub const METHOD_VERSION: u32 = 3;
+pub const METHOD_VERSION: u32 = 4;
 
 fn level95() -> f64 {
     0.95
@@ -177,6 +177,44 @@ pub fn kappa(ds: &Dataset, spec: &KappaSpec) -> Result<ResultBundle> {
     Ok(b)
 }
 
+// ---------------------------------------------------------------- bootstrap of the units
+
+/// Resamples and seed of the units bootstrap behind the Fleiss and Krippendorff intervals (PS-125).
+const BOOT_RESAMPLES: usize = 1000;
+const BOOT_SEED: u64 = 20_260_101;
+
+/// A 95% percentile interval for a statistic of the units, from resampling the units with replacement. None when
+/// fewer than nine in ten resamples give a value (too few units or categories for the interval to mean much).
+fn units_bootstrap(units: usize, stat: impl Fn(&[usize]) -> Option<f64>) -> Option<(f64, f64)> {
+    let mut rng = prismqda_stats::rng::SplitMix64::new(BOOT_SEED);
+    let mut vals: Vec<f64> = Vec::with_capacity(BOOT_RESAMPLES);
+    let mut pick = vec![0usize; units];
+    for _ in 0..BOOT_RESAMPLES {
+        for x in pick.iter_mut() {
+            *x = rng.below(units);
+        }
+        if let Some(v) = stat(&pick).filter(|v| v.is_finite()) {
+            vals.push(v);
+        }
+    }
+    if vals.len() * 10 < BOOT_RESAMPLES * 9 {
+        return None;
+    }
+    vals.sort_by(f64::total_cmp);
+    Some((quantile7(&vals, 0.025), quantile7(&vals, 0.975)))
+}
+
+/// R's type 7 quantile of sorted values.
+fn quantile7(sorted: &[f64], q: f64) -> f64 {
+    let pos = q * (sorted.len() - 1) as f64;
+    let (lo, hi) = (pos.floor() as usize, pos.ceil() as usize);
+    sorted[lo] + (sorted[hi] - sorted[lo]) * (pos - lo as f64)
+}
+
+fn boot_note(what: &str) -> String {
+    format!("The 95% confidence interval is a percentile bootstrap of the {what} ({BOOT_RESAMPLES} resamples, seed {BOOT_SEED}), as Krippendorff suggests; it is not the z test's standard error, which holds only under no agreement.")
+}
+
 // ---------------------------------------------------------------- Fleiss' kappa
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -205,6 +243,15 @@ pub fn fleiss(ds: &Dataset, spec: &RatersSpec) -> Result<ResultBundle> {
     let pbar = counts.iter().map(|r| (r.iter().map(|x| x * x).sum::<f64>() - m) / (m * (m - 1.0))).sum::<f64>() / n;
     let pe: f64 = pj.iter().map(|x| x * x).sum();
     let kap = (pbar - pe) / (1.0 - pe);
+    // Kappa of a resample of the cases, for the bootstrap interval.
+    let kappa_of = |pick: &[usize]| -> Option<f64> {
+        let nn = pick.len() as f64;
+        let pj: Vec<f64> = (0..codes.len()).map(|j| pick.iter().map(|&i| counts[i][j]).sum::<f64>() / (nn * m)).collect();
+        let pbar = pick.iter().map(|&i| (counts[i].iter().map(|x| x * x).sum::<f64>() - m) / (m * (m - 1.0))).sum::<f64>() / nn;
+        let pe: f64 = pj.iter().map(|x| x * x).sum();
+        (pe < 1.0 - 1e-12).then(|| (pbar - pe) / (1.0 - pe))
+    };
+    let ci = units_bootstrap(counts.len(), kappa_of);
     let sq: f64 = pj.iter().map(|x| x * (1.0 - x)).sum();
     let se = 2f64.sqrt() / (sq * (n * m * (m - 1.0)).sqrt()) * (sq * sq - pj.iter().map(|x| x * (1.0 - x) * (1.0 - 2.0 * x)).sum::<f64>()).max(0.0).sqrt();
     let z = kap / se;
@@ -212,10 +259,14 @@ pub fn fleiss(ds: &Dataset, spec: &RatersSpec) -> Result<ResultBundle> {
     for (key, v) in [("kappa", kap), ("z", z), ("p", pv), ("agreement", pbar), ("chance", pe), ("rater_count", m)] {
         set(&mut b, key, v);
     }
-    b.tables.push(Table { id: "kappa".into(), title: "Fleiss' kappa".into(), columns: vec!["Kappa".into(), "z".into(), "p".into(), "Observed agreement".into(), "Chance agreement".into(), "Raters".into(), "N".into()], rows: vec![vec![num(kap, 3), num(z, 3), p(pv), num(pbar, 3), num(pe, 3), count(spec.raters.len()), count(complete.len())]], footnotes: Vec::new() });
+    if let Some((lo, hi)) = ci {
+        set(&mut b, "ci.lower", lo);
+        set(&mut b, "ci.upper", hi);
+    }
+    let cell = |v: Option<f64>| v.map_or_else(|| text("—"), |x| num(x, 3));
+    b.tables.push(Table { id: "kappa".into(), title: "Fleiss' kappa".into(), columns: vec!["Kappa".into(), "95% CI lower".into(), "95% CI upper".into(), "z".into(), "p".into(), "Observed agreement".into(), "Chance agreement".into(), "Raters".into(), "N".into()], rows: vec![vec![num(kap, 3), cell(ci.map(|c| c.0)), cell(ci.map(|c| c.1)), num(z, 3), p(pv), num(pbar, 3), num(pe, 3), count(spec.raters.len()), count(complete.len())]], footnotes: vec![if ci.is_some() { boot_note("cases") } else { "No confidence interval: too few resamples of the cases had two categories in use.".into() }] });
     b.diagnostics.push(size_diagnostic(complete.len(), format!("{} cases were rated by every rater", complete.len())));
     b.diagnostics.push(not_assessed("prevalence", "Prevalence and bias", "Kappa falls when one category is very common, even when agreement is high. Read it with the observed agreement and the share of each category."));
-    b.diagnostics.push(not_assessed("interval", "Confidence interval", "No interval is given: the z test is of no agreement (kappa = 0), and its standard error holds only under that hypothesis, as in R's irr::kappam.fleiss."));
     Ok(b)
 }
 
@@ -314,9 +365,20 @@ pub fn kripp(ds: &Dataset, spec: &KrippSpec) -> Result<ResultBundle> {
     set(&mut b, "alpha", a);
     set(&mut b, "units", units_used as f64);
     set(&mut b, "values", pairable);
-    b.tables.push(Table { id: "alpha".into(), title: "Krippendorff's alpha".into(), columns: vec!["Alpha".into(), "Metric".into(), "Units".into(), "Pairable values".into(), "Raters".into()], rows: vec![vec![num(a, 3), text(mname), count(units_used), num(pairable, 0), count(spec.raters.len())]], footnotes: vec!["Krippendorff suggests relying on data with alpha of at least .800, and drawing only tentative conclusions from .667 to .800.".into()] });
+    let pairable_units: Vec<&Vec<f64>> = units.iter().filter(|u| u.len() >= 2).collect();
+    let ci = units_bootstrap(pairable_units.len(), |pick| {
+        let sample: Vec<Vec<f64>> = pick.iter().map(|&i| pairable_units[i].clone()).collect();
+        kripp_alpha(&sample, spec.metric).map(|r| r.0)
+    });
+    if let Some((lo, hi)) = ci {
+        set(&mut b, "ci.lower", lo);
+        set(&mut b, "ci.upper", hi);
+    }
+    let cell = |v: Option<f64>| v.map_or_else(|| text("—"), |x| num(x, 3));
+    let mut notes = vec!["Krippendorff suggests relying on data with alpha of at least .800, and drawing only tentative conclusions from .667 to .800.".to_string()];
+    notes.push(if ci.is_some() { boot_note("units") } else { "No confidence interval: too few resamples of the units had more than one value.".into() });
+    b.tables.push(Table { id: "alpha".into(), title: "Krippendorff's alpha".into(), columns: vec!["Alpha".into(), "95% CI lower".into(), "95% CI upper".into(), "Metric".into(), "Units".into(), "Pairable values".into(), "Raters".into()], rows: vec![vec![num(a, 3), cell(ci.map(|c| c.0)), cell(ci.map(|c| c.1)), text(mname), count(units_used), num(pairable, 0), count(spec.raters.len())]], footnotes: notes });
     b.diagnostics.push(size_diagnostic(units_used, format!("{units_used} units had two or more ratings")));
-    b.diagnostics.push(not_assessed("interval", "Confidence interval", "No interval or test is given (as R's irr::kripp.alpha). Krippendorff suggests a bootstrap of the units for one; alpha below .667 is usually taken as too low to rely on, and .800 as good."));
     Ok(b)
 }
 

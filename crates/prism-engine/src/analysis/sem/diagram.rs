@@ -50,6 +50,10 @@ pub struct Edge {
     /// The modifier as written before the variable ("a", "1", "NA", "start(0.5)", "c(a, b)"), if any.
     #[serde(default)]
     pub modifier: Option<String>,
+    /// The level the relation is written under in a two-level model ("within", "between"); the screen's Relations
+    /// list shows it, since the same relation can appear at both levels (PS-151).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<String>,
 }
 
 impl Edge {
@@ -114,6 +118,7 @@ pub fn structure(text: &str) -> Result<Diagram> {
             add(&mut d, lhs, if *op == Op::Measured { NodeKind::Latent } else { NodeKind::Composite });
         }
     }
+    let mut level: Option<String> = None;
     for s in &statements {
         match s {
             Statement::Relation { lhs, op, rhs } => {
@@ -121,29 +126,32 @@ pub fn structure(text: &str) -> Result<Diagram> {
                 match op {
                     Op::Measured => {
                         add(&mut d, &rhs.var, NodeKind::Observed);
-                        d.edges.push(Edge { from: lhs.clone(), to: rhs.var.clone(), kind: EdgeKind::Loading, modifier });
+                        d.edges.push(Edge { from: lhs.clone(), to: rhs.var.clone(), kind: EdgeKind::Loading, modifier, level: level.clone() });
                     }
                     Op::Composite => {
                         add(&mut d, &rhs.var, NodeKind::Observed);
-                        d.edges.push(Edge { from: rhs.var.clone(), to: lhs.clone(), kind: EdgeKind::Composite, modifier });
+                        d.edges.push(Edge { from: rhs.var.clone(), to: lhs.clone(), kind: EdgeKind::Composite, modifier, level: level.clone() });
                     }
                     Op::Regression if rhs.var == "1" => d.extras.push(format!("{lhs} ~ {}", show_term(rhs))),
                     Op::Regression => {
                         add(&mut d, lhs, NodeKind::Observed);
                         add(&mut d, &rhs.var, NodeKind::Observed);
-                        d.edges.push(Edge { from: rhs.var.clone(), to: lhs.clone(), kind: EdgeKind::Regression, modifier });
+                        d.edges.push(Edge { from: rhs.var.clone(), to: lhs.clone(), kind: EdgeKind::Regression, modifier, level: level.clone() });
                     }
                     Op::Covariance if *lhs == rhs.var => d.extras.push(format!("{lhs} ~~ {}", show_term(rhs))),
                     Op::Covariance => {
                         add(&mut d, lhs, NodeKind::Observed);
                         add(&mut d, &rhs.var, NodeKind::Observed);
-                        d.edges.push(Edge { from: lhs.clone(), to: rhs.var.clone(), kind: EdgeKind::Covariance, modifier });
+                        d.edges.push(Edge { from: lhs.clone(), to: rhs.var.clone(), kind: EdgeKind::Covariance, modifier, level: level.clone() });
                     }
                 }
             }
             Statement::Defined { name, expr } => d.extras.push(format!("{name} := {}", show_expr(expr))),
             Statement::Equal { lhs, rhs } => d.extras.push(format!("{} == {}", show_expr(lhs), show_expr(rhs))),
-            Statement::Level(l) => d.extras.push(format!("level: {l}")),
+            Statement::Level(l) => {
+                level = Some(if *l == 1 { "within" } else { "between" }.to_string());
+                d.extras.push(format!("level: {l}"));
+            }
         }
     }
     Ok(d)
@@ -424,6 +432,17 @@ pub fn alt_text(d: &Diagram, labels: &BTreeMap<String, String>, what: &str) -> S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn two_level_relations_carry_their_level() {
+        let d = structure("level: 1
+burn ~ wload
+level: 2
+burn ~ wload").unwrap();
+        let levels: Vec<Option<&str>> = d.edges.iter().map(|e| e.level.as_deref()).collect();
+        assert_eq!(levels, [Some("within"), Some("between")]);
+        assert!(structure("y ~ x").unwrap().edges[0].level.is_none());
+    }
 
     #[test]
     fn structure_and_layout() {

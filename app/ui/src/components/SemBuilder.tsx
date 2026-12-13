@@ -60,6 +60,9 @@ export function SemBuilder({ kind, def, dataset, initial, initialArgs, onClose, 
   const drag = useRef<{ name: string; dx: number; dy: number } | null>(null);
   const layoutRef = useRef(layout);
   layoutRef.current = layout;
+  // Fit to view scales the whole diagram into the box; otherwise it is drawn at full size and the box scrolls (PS-138).
+  const [fit, setFit] = useState(false);
+  const scrollRef = useRef<HTMLDivElement>(null);
 
   // Text → diagram, after a pause in typing.
   useEffect(() => {
@@ -123,7 +126,11 @@ export function SemBuilder({ kind, def, dataset, initial, initialArgs, onClose, 
   const ensureNode = (name: string, k: NodeKind, at?: [number, number]): DNode => {
     const have = node(name);
     if (have) return have;
-    const pos = at ?? [80 + ((nodes.length * 97) % 700), 420 + Math.floor(nodes.length / 8) * 60];
+    // The first free spot in a grid below the model, so new boxes never touch and their arrows show (PS-138).
+    const free = (x: number, y: number) => nodes.every((m) => Math.abs(m.x - x) > (size(m.kind, m.name).w + size(k, name).w) / 2 + 24 || Math.abs(m.y - y) > (size(m.kind, m.name).h + size(k, name).h) / 2 + 20);
+    const spots: [number, number][] = [];
+    for (let row = 0; row < 40; row++) for (let col = 0; col < 6; col++) spots.push([90 + col * 150, 420 + row * 80]);
+    const pos = at ?? spots.find(([x, y]) => free(x, y)) ?? [90, 420 + nodes.length * 80];
     const n: DNode = { name, kind: k, x: pos[0], y: pos[1] };
     setPending((p) => [...p, n]);
     setLayout((l) => ({ ...l, [name]: pos }));
@@ -177,6 +184,7 @@ export function SemBuilder({ kind, def, dataset, initial, initialArgs, onClose, 
       .then((d) => {
         setDiagram(d);
         setLayout(Object.fromEntries(d.nodes.map((n) => [n.name, [n.x, n.y] as [number, number]])));
+        scrollRef.current?.scrollTo(0, 0);
         setSay('Laid out again.');
       })
       .catch((e: Error) => setParseError(e.message));
@@ -286,15 +294,19 @@ export function SemBuilder({ kind, def, dataset, initial, initialArgs, onClose, 
                 <button type="button" className="btn" onClick={relayout}>
                   Automatic layout
                 </button>
+                <button type="button" className={`btn${fit ? ' on' : ''}`} aria-pressed={fit} onClick={() => setFit((f) => !f)} title="Show the whole diagram in the box, smaller; press again for full size">
+                  Fit to view
+                </button>
               </div>
-              <div className="semscroll">
+              <div className="semscroll" ref={scrollRef}>
                 <svg
                   ref={svgRef}
                   role="group"
                   aria-label="Path diagram. Tab to a variable; arrow keys move it, Delete removes it, Enter picks it as an arrow's end."
                   viewBox={`${minX} ${minY} ${maxX - minX} ${maxY - minY}`}
-                  width={maxX - minX}
-                  height={maxY - minY}
+                  width={fit ? '100%' : maxX - minX}
+                  height={fit ? undefined : maxY - minY}
+                  style={fit ? { maxHeight: 500 } : undefined}
                   onPointerMove={(e) => {
                     if (!drag.current) return;
                     const [x, y] = toSvg(e.clientX, e.clientY);
@@ -334,7 +346,7 @@ export function SemBuilder({ kind, def, dataset, initial, initialArgs, onClose, 
                       const dx = b.x - a.x;
                       const dy = b.y - a.y;
                       const len = Math.max(Math.hypot(dx, dy), 1e-9);
-                      const ext = (n: DNode) => (Math.abs(dy / len) * size(n.kind).w) / 2 + (Math.abs(dx / len) * size(n.kind).h) / 2;
+                      const ext = (n: DNode) => (Math.abs(dy / len) * size(n.kind, n.name).w) / 2 + (Math.abs(dx / len) * size(n.kind, n.name).h) / 2;
                       const bow = 0.25 * len + 25 + Math.max(ext(a), ext(b));
                       const cx = mx - (dy / len) * bow;
                       const cy = my + (dx / len) * bow;
@@ -363,7 +375,7 @@ export function SemBuilder({ kind, def, dataset, initial, initialArgs, onClose, 
                     );
                   })}
                   {nodes.map((n) => {
-                    const { w, h } = size(n.kind);
+                    const { w, h } = size(n.kind, n.name);
                     const selected = (!!sel && 'node' in sel && sel.node === n.name) || start === n.name;
                     const missing = n.kind === 'observed' && !isVar(n.name);
                     return (
@@ -451,8 +463,10 @@ export function SemBuilder({ kind, def, dataset, initial, initialArgs, onClose, 
                   <li key={k}>
                     <button type="button" className="linkish" onClick={() => setSel({ edge: k })}>
                       {e.modifier ? `${paramName(e)} (${e.modifier})` : paramName(e)}
+                      {/* Two-level models repeat a relation at each level; the level tells them apart (PS-151). */}
+                      {e.level ? <span className="fieldhint"> {e.level} level</span> : null}
                     </button>
-                    <button type="button" className="iconbtn" aria-label={`Remove ${paramName(e)}`} onClick={() => removeEdge(k)}>
+                    <button type="button" className="iconbtn" aria-label={`Remove ${paramName(e)}${e.level ? ` at the ${e.level} level` : ''}`} onClick={() => removeEdge(k)}>
                       <Icon name="close" />
                     </button>
                   </li>

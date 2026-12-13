@@ -14,6 +14,7 @@ Choose **Analyze › Compare Means › One-Sample T Test**. Move one or more num
 - **Test value**: the mean is compared with this value; default 0.
 - **Hypothesis**: **Two-sided (default)**, **One-sided: the mean is above the test value**, or **One-sided: the mean is below the test value**.
 - **Bayes factor**: BF₁₀ with R's BayesFactor default prior; off by default. With a one-sided hypothesis it is one-sided too: BF₊₀ (an effect above zero) or BF₋₀ (below), the prior cut to that side.
+- **Equivalence test: lower bound** and **upper bound**: optional. Give the smallest differences that would matter below and above zero, in the variable's units (for example −0.5 and 0.5), decided before looking at the data. Two one-sided tests (TOST) then ask whether the mean minus the test value lies inside them: an **Equivalence test** table gives each one-sided test, and when both are significant the difference is statistically equivalent to zero. With a 95% level the tests use α = .05 and the 90% interval. A non-significant t test alone never shows that a difference is negligible; this does.
 - **Confidence interval (%)**: default 95.
 
 ## What you get
@@ -24,4 +25,4 @@ Choose **Analyze › Compare Means › One-Sample T Test**. Move one or more num
 Each test variable uses its own valid values, so N can differ between variables.
 
 ## Checked against
-R's `t.test(x, mu = ...)` and BayesFactor's `ttestBF()`, with `nullInterval` for one-sided Bayes factors.
+R's `t.test(x, mu = ...)` and BayesFactor's `ttestBF()`, with `nullInterval` for one-sided Bayes factors. Equivalence tests are `t.test` with `mu` at each bound and a one-sided alternative, as in TOSTER.

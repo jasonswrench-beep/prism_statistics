@@ -26,7 +26,7 @@ use crate::model::Dataset;
 use crate::result::{CaseAccounting, ResultBundle, Table};
 
 pub const METHOD_ID: &str = "missing.mi_analysis";
-pub const METHOD_VERSION: u32 = 2;
+pub const METHOD_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -536,7 +536,21 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
             }
             let mut qs: Vec<Vec<f64>> = vec![Vec::new(); kx + 1];
             let mut us: Vec<Vec<f64>> = vec![Vec::new(); kx + 1];
+            // Linear regression: each completed dataset's R², adjusted R² and standardized coefficients (PS-15).
+            let mut r2s: Vec<(f64, f64)> = Vec::new();
+            let mut betas: Vec<Vec<f64>> = vec![Vec::new(); kx];
+            let sd = |v: &[f64]| { let m = v.iter().sum::<f64>() / v.len() as f64; (v.iter().map(|x| (x - m).powi(2)).sum::<f64>() / (v.len() as f64 - 1.0)).sqrt() };
             for s in &c.sets {
+                if !logistic {
+                    if let Some(o) = super::process::ols(&s[0], &s[1..=kx].to_vec()) {
+                        let adj = 1.0 - (1.0 - o.r2) * (n as f64 - 1.0) / (n as f64 - kx as f64 - 1.0);
+                        r2s.push((o.r2, adj));
+                        let sy = sd(&s[0]);
+                        for j in 0..kx {
+                            betas[j].push(o.b[j + 1] * sd(&s[1 + j]) / sy);
+                        }
+                    }
+                }
                 let x: Vec<Vec<f64>> = s[1..=kx].to_vec();
                 let fit = if logistic { logit(&s[0], &x) } else { lm(&s[0], &x) };
                 let Some((bb, cov)) = fit else {
@@ -555,6 +569,32 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
                 put(&mut b, if j == 0 { "b0".into() } else { format!("term.{j}") }, label, &pl, logistic);
             }
             b.tables.push(Table { id: "pooled".into(), title: if logistic { "Pooled coefficients (log odds)".into() } else { "Pooled coefficients".into() }, columns: columns(logistic), rows: std::mem::take(&mut rows), footnotes: vec![foot.clone()] });
+            if !logistic && r2s.len() == m {
+                // R² pooled as mice's pool.r.squared does (Harel, 2009): the mean of Fisher's z of each R's square
+                // root, transformed back; each standardized coefficient is the mean over the imputations.
+                let harel = |v: &mut dyn Iterator<Item = f64>| { let z: Vec<f64> = v.map(|r2| r2.max(0.0).sqrt().min(1.0 - 1e-15).atanh()).collect(); (z.iter().sum::<f64>() / z.len() as f64).tanh().powi(2) };
+                let r2 = harel(&mut r2s.iter().map(|x| x.0));
+                let adj = harel(&mut r2s.iter().map(|x| x.1));
+                set(&mut b, "r2", r2);
+                set(&mut b, "r2.adj", adj);
+                let (lo, hi) = r2s.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), x| (l.min(x.0), h.max(x.0)));
+                let mut srows = Vec::new();
+                for j in 0..kx {
+                    let beta = betas[j].iter().sum::<f64>() / m as f64;
+                    set(&mut b, format!("term.{}.beta", j + 1), beta);
+                    srows.push(vec![text(&labels[j + 1]), num(beta, 3)]);
+                }
+                b.tables.push(Table {
+                    id: "standardized".into(),
+                    title: "Standardized coefficients and R²".into(),
+                    columns: vec!["Term".into(), "β".into()],
+                    rows: srows,
+                    footnotes: vec![format!(
+                        "β: each completed dataset's standardized coefficient, averaged over the {m} imputations. Pooled R² = {}, adjusted R² = {} (Fisher's z of R, averaged and transformed back, as mice's pool.r.squared); R² ranged from {} to {} across imputations.",
+                        apa::num(r2, 3), apa::num(adj, 3), apa::num(lo, 3), apa::num(hi, 3)
+                    )],
+                });
+            }
         }
     }
     b.diagnostics.push(not_assessed("mar", "Missing at random", "Multiple imputation assumes the values are missing at random given the variables in the imputation model. Add auxiliary variables that predict missingness or the missing values."));
@@ -613,6 +653,19 @@ mod tests {
         let within: f64 = [(3.0, 4.0), (4.0, 4.0), (5.0, 4.0), (6.0, 6.0), (5.0, 6.0), (7.0, 6.0), (8.0, 8.5), (9.0, 8.5)].iter().map(|&(v, m): &(f64, f64)| (v - m).powi(2)).sum();
         let classical = (between / 2.0) / (within / 5.0);
         assert!((f - classical).abs() < 1e-6, "{f} vs {classical}");
+        // Regression with nothing missing: R², adjusted R² and β are the complete-data ones (PS-15). y on x: y =
+        // 3,4,5,6,5,7,8,9 and x = 1..8 give r = 0.9611 (R's cor), so R² = r² and β = r.
+        ds.add_variable("x", Column::Numeric((1..=8).map(|i| Some(i as f64)).collect())).unwrap();
+        let spec: Spec = serde_json::from_value(serde_json::json!({ "analysis": "regression", "outcome": "y", "predictors": ["x"], "imputations": 3 })).unwrap();
+        let r = run(&ds, &spec).unwrap();
+        let (y, x) = ([3.0, 4.0, 5.0, 6.0, 5.0, 7.0, 8.0, 9.0], [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]);
+        let (my, mx) = (y.iter().sum::<f64>() / 8.0, 4.5);
+        let sxy: f64 = y.iter().zip(&x).map(|(a, c)| (a - my) * (c - mx)).sum();
+        let rr = sxy / (y.iter().map(|a| (a - my).powi(2)).sum::<f64>() * x.iter().map(|c| (c - mx).powi(2)).sum::<f64>()).sqrt();
+        assert!((r.number("r2").unwrap() - rr * rr).abs() < 1e-10);
+        assert!((r.number("r2.adj").unwrap() - (1.0 - (1.0 - rr * rr) * 7.0 / 6.0)).abs() < 1e-10);
+        assert!((r.number("term.1.beta").unwrap() - rr).abs() < 1e-10);
+        assert!(r.tables.iter().any(|t| t.id == "standardized"));
     }
 
     #[test]

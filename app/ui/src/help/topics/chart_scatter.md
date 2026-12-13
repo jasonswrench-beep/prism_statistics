@@ -12,6 +12,7 @@ Choose **Graphs › Scatterplot**. Put the variable to plot up and down in **Ver
 
 ## Options
 - **Fit line**: draws the least-squares line of Y on X; off by default.
+- **Logarithmic horizontal axis** and **Logarithmic vertical axis**: off by default. Each puts its axis on a log scale, with ticks at 1, 2 and 5 times powers of ten labelled in the original units, for values spread over several powers of ten. Every value on a log axis must be above zero. On a log axis the fitted line is given in the table but not drawn, since a straight line in the original units is a curve there.
 
 ## What you get
 - A scatterplot drawn as an APA-style figure, with one point per case that has both values.

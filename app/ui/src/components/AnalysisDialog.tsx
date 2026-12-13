@@ -35,7 +35,8 @@ export function AnalysisDialog({ def, dataset, initial, onClose, onDone, onPaste
   const shown = visibleRoles(def, options);
   // A variable in a box an option has hidden (another chart type, say) is free again: it is not sent, and it may be
   // moved into a box that shows.
-  const used = new Set(shown.flatMap((r) => roles[r.key] ?? []));
+  // A variable in a shared box (Study labels) stays free for another box too.
+  const used = new Set(shown.filter((r) => !r.shared).flatMap((r) => roles[r.key] ?? []));
   const source = dataset.variables.filter((v) => !used.has(v.name) && shown.some((r) => accepts(r, v)));
 
   // Group codes for two-group pickers and reference categories, fetched whenever a variable lands in such a role.
@@ -67,7 +68,7 @@ export function AnalysisDialog({ def, dataset, initial, onClose, onDone, onPaste
 
   const moveTo = (r: RoleDef, name: string | null = selected) => {
     const v = name ? byName.get(name) : undefined;
-    if (!v || used.has(v.name) || !accepts(r, v)) return false;
+    if (!v || (used.has(v.name) && !r.shared) || (roles[r.key] ?? []).includes(v.name) || !accepts(r, v)) return false;
     if (r.kind === 'pairs') {
       const first = pending[r.key];
       if (!first) setPending({ ...pending, [r.key]: v.name });
@@ -232,7 +233,7 @@ export function AnalysisDialog({ def, dataset, initial, onClose, onDone, onPaste
             names.map((n) =>
               (codes[n]?.length ?? 0) >= 2 ? (
                 <label className="groupsdef" key={n}>
-                  Category modeled (the event){' '}
+                  {r.eventLabel ?? 'Category modeled (the event)'}{' '}
                   <select value={references[r.key]?.[n] ?? String(codes[n][codes[n].length - 1].code)} onChange={(e) => setReferences({ ...references, [r.key]: { ...(references[r.key] ?? {}), [n]: e.target.value } })}>
                     {codes[n].map((c) => (
                       <option key={c.code} value={String(c.code)}>
@@ -371,19 +372,14 @@ export function OptionList({ def, options, setOptions, skip = [] }: { def: Analy
               ))}
             {o.type === 'number' && (
               <>
-                <label>
-                  {o.label}{' '}
-                  <input className="textinput" inputMode="decimal" style={{ width: 90 }} value={v as string} onChange={(e) => set(e.target.value)} />
-                </label>
+                {/* The option's name is the section's heading just above, so the field doesn't repeat it (PS-75). */}
+                <input className="textinput" inputMode="decimal" aria-label={o.label} style={{ width: 90 }} value={v as string} onChange={(e) => set(e.target.value)} />
                 {o.hint && <span className="fieldhint">{o.hint}</span>}
               </>
             )}
             {o.type === 'text' && (
               <>
-                <label>
-                  {o.label}{' '}
-                  <input className="textinput" style={{ width: 220 }} value={v as string} onChange={(e) => set(e.target.value)} />
-                </label>
+                <input className="textinput" aria-label={o.label} style={{ width: '100%', maxWidth: 420 }} value={v as string} onChange={(e) => set(e.target.value)} />
                 {o.hint && <span className="fieldhint">{o.hint}</span>}
               </>
             )}

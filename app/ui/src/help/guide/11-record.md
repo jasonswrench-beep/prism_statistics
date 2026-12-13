@@ -1,6 +1,6 @@
 # The process record
 
-The **Record** screen keeps a record of the work done in a project, in order: what PrismStatistics did (opening the data, each change, each analysis) and what the student wrote about it. Each entry is marked as PrismStatistics's, the student's or the instructor's, so text the program generated is never mistaken for the student's own.
+The **Record** screen keeps a record of the work done in a project, in order: what PrismStatistics did (opening the data, each change, each analysis) and what the student wrote about it. Each entry is marked as PrismStatistics's, the student's or the instructor's, so text the program generated is never mistaken for the student's own. An R run (**Tools › Run R Code**) shows its code under **R code**, so a reader can see exactly what was run.
 
 ## For students
 

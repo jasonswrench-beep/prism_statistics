@@ -27,6 +27,8 @@ pub struct Item<'a> {
     pub parts: Parts,
     /// The writer's headings and text placed before this result.
     pub before: Vec<Block>,
+    /// What the plan, the families and a sensitivity analysis say about the result, printed under its heading (PS-204).
+    pub notes: Vec<String>,
 }
 
 /// The parts of a result an export shows. All of them unless the Report Builder says otherwise.
@@ -77,12 +79,13 @@ pub fn cell_text(c: &Cell) -> String {
         Cell::Text { text } => text.clone(),
         Cell::Number { value, decimals } => {
             if value.is_finite() {
-                apa::num(*value, *decimals as usize)
+                // Thousands separators, as APA style has them for 1,000 and above.
+                apa::grouped(*value, *decimals as usize)
             } else {
                 "—".into()
             }
         }
-        Cell::Count { value } => value.to_string(),
+        Cell::Count { value } => apa::thousands(*value),
         Cell::P { value } => {
             if value.is_finite() {
                 apa::p_cell(*value)
@@ -279,6 +282,9 @@ pub fn html(header: &Header, items: &[Item]) -> String {
         let b = it.bundle;
         s += &blocks(&it.before);
         s += &format!("<section>\n<h2>{}</h2>\n<p class=\"meta\">{}</p>\n", esc(&b.title), esc(&cases_line(b)));
+        for note in &it.notes {
+            s += &format!("<p class=\"meta\">{}</p>\n", html_runs(&runs(note)));
+        }
         for c in b.charts.iter().filter(|_| it.parts.charts) {
             fig += 1;
             // APA: a bold figure number, the title in italic title case on the next line, then the figure.
@@ -421,6 +427,9 @@ fn document_xml(header: &Header, items: &[Item]) -> (String, Vec<Vec<u8>>) {
         body += &blocks(&it.before);
         body += &w_para(Some("Heading1"), &w_runs(&plain(&b.title), false));
         body += &w_para(Some("Meta"), &w_runs(&plain(&cases_line(b)), false));
+        for note in &it.notes {
+            body += &w_para(Some("Meta"), &w_runs(&runs(note), false));
+        }
         for (k, c) in b.charts.iter().enumerate().filter(|_| it.parts.charts) {
             let fig = media.len() + 1;
             body += &w_para(Some("TableNumber"), &w_runs(&plain(&format!("Figure {fig}")), false));
@@ -550,5 +559,8 @@ mod tests {
         assert!(!heading_runs("Mean")[0].italic);
         assert_eq!(cell_text(&Cell::P { value: 0.0001 }), "< .001");
         assert_eq!(cell_text(&Cell::Number { value: -1.5, decimals: 2 }), "\u{2212}1.50");
+        assert_eq!(cell_text(&Cell::Number { value: -118109.6293, decimals: 2 }), "\u{2212}118,109.63");
+        assert_eq!(cell_text(&Cell::Count { value: 1182 }), "1,182");
+        assert_eq!(cell_text(&Cell::Number { value: 999.5, decimals: 1 }), "999.5");
     }
 }

@@ -7,6 +7,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { call } from '../bridge';
 import type { DatasetInfo, GroupCode, OutputItem, TTestSpec, VariableInfo } from '../types';
 import { Icon } from './Icon';
+import { EquivalenceOption, equivalenceBounds } from './Equivalence';
 
 export function TTestDialog({ dataset, initial, onClose, onDone, onPaste }: { dataset: DatasetInfo; initial?: Partial<TTestSpec>; onClose: () => void; onDone: (items: OutputItem[]) => void; onPaste?: (command: string, args: unknown) => void }) {
   const numeric = useMemo(() => dataset.variables.filter((v) => v.type === 'numeric'), [dataset]);
@@ -22,6 +23,8 @@ export function TTestDialog({ dataset, initial, onClose, onDone, onPaste }: { da
   const [level, setLevel] = useState(initial?.level ? String(Math.round(initial.level * 1e6) / 1e4) : String(getSettings().level));
   const [alternative, setAlternative] = useState<'two_sided' | 'greater' | 'less'>(initial?.alternative ?? 'two_sided');
   const [bayes, setBayes] = useState<boolean>(initial?.bayes ?? false);
+  const [eqLo, setEqLo] = useState(initial?.equivalence ? String(initial.equivalence[0]) : '');
+  const [eqHi, setEqHi] = useState(initial?.equivalence ? String(initial.equivalence[1]) : '');
   const [error, setError] = useState<string | null>(null);
   const [running, setRunning] = useState(false);
 
@@ -72,10 +75,13 @@ export function TTestDialog({ dataset, initial, onClose, onDone, onPaste }: { da
   if (g1 !== null && g1 === g2) problems.push('Choose two different groups.');
   const levelNum = Number(level);
   if (!(levelNum > 0 && levelNum < 100)) problems.push('The confidence level must be between 0 and 100.');
+  const eq = equivalenceBounds(eqLo, eqHi);
+  if (eq === 'bad') problems.push('Give both equivalence bounds as numbers, the lower below the upper (for example −0.5 and 0.5).');
+  const equivalence = eq === 'bad' ? null : eq;
 
   const run = async () => {
     if (problems.length || codeError || !group || g1 === null || g2 === null) return;
-    const spec: TTestSpec = { test_variables: tests, grouping_variable: group, groups: [g1, g2], estimator, alternative, bayes, level: levelNum / 100 };
+    const spec: TTestSpec = { test_variables: tests, grouping_variable: group, groups: [g1, g2], estimator, alternative, bayes, level: levelNum / 100, equivalence };
     setRunning(true);
     try {
       onDone(await call<OutputItem[]>('ttest_independent', spec));
@@ -242,6 +248,7 @@ export function TTestDialog({ dataset, initial, onClose, onDone, onPaste }: { da
               </label>
             </div>
           </details>
+          <EquivalenceOption lo={eqLo} hi={eqHi} setLo={setEqLo} setHi={setEqHi} what="the mean difference" />
 
           {error && <div className="errbox" role="alert">{error}</div>}
           {problems.length > 0 && (
@@ -259,7 +266,7 @@ export function TTestDialog({ dataset, initial, onClose, onDone, onPaste }: { da
             Cancel
           </button>
           {onPaste && (
-            <button type="button" className="btn" disabled={problems.length > 0 || !!codeError || !group || g1 === null || g2 === null} onClick={() => group && g1 !== null && g2 !== null && onPaste('ttest_independent', { test_variables: tests, grouping_variable: group, groups: [g1, g2], estimator, alternative, bayes, level: levelNum / 100 })} title="Add this analysis to the script without running it">
+            <button type="button" className="btn" disabled={problems.length > 0 || !!codeError || !group || g1 === null || g2 === null} onClick={() => group && g1 !== null && g2 !== null && onPaste('ttest_independent', { test_variables: tests, grouping_variable: group, groups: [g1, g2], estimator, alternative, bayes, level: levelNum / 100, equivalence })} title="Add this analysis to the script without running it">
               Paste
             </button>
           )}

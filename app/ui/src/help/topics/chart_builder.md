@@ -7,7 +7,7 @@ Draws a chart from the variables you choose: it suggests one from what the varia
 - For the charts the other Graphs dialogs don't draw: density curves, dot plots, line charts of means and correlation heatmaps.
 
 ## How to run it
-Choose **Graphs › Chart Builder**. Move the variables into **Variables**, in order. For a scatterplot or line chart, the first goes across and the second up. For a box plot or dot plot by group, also fill **Group**. Choose the **Chart**, or leave **Suggest from the variables**.
+Choose **Graphs › Chart Builder**. Move the variables into **Variables**, in order. For a scatterplot or line chart, the first goes across and the second up. For a box plot or dot plot by group, or clustered bars (a bar for each of the group's categories within each category of the first variable), also fill **Group**. Choose the **Chart**, or leave **Suggest from the variables**.
 
 ## What it suggests
 | Variables | Chart |

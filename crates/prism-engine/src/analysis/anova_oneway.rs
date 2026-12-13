@@ -15,7 +15,7 @@ use crate::result::{Diagnostic, DiagnosticState, ResultBundle, Table};
 
 pub const METHOD_ID: &str = "anova.oneway";
 /// 3: Holm comparisons carry Bonferroni intervals rather than unadjusted ones.
-pub const METHOD_VERSION: u32 = 3;
+pub const METHOD_VERSION: u32 = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -156,6 +156,8 @@ impl Default for Spec {
 /// The values of an outcome split by the categories of a factor, with the categories that have data.
 pub(crate) struct Split {
     pub groups: Vec<Vec<f64>>,
+    /// Each value's row in the data (0-based), in the same order as `groups`.
+    pub rows: Vec<Vec<usize>>,
     pub levels: Vec<Level>,
     pub tally: Tally,
     pub total: usize,
@@ -171,11 +173,14 @@ pub(crate) fn split(ds: &Dataset, outcome: &str, factor: &str) -> Result<Split> 
     let ys = numeric(ds, outcome)?;
     let mut tally = Tally::default();
     let mut groups = vec![Vec::new(); levels.len()];
-    for (g, y) in slots.iter().zip(&ys) {
+    let mut rows = vec![Vec::new(); levels.len()];
+    for (r, (g, y)) in slots.iter().zip(&ys).enumerate() {
         if tally.check(g, factor) || tally.check(y, outcome) {
             continue;
         }
-        groups[g.value().expect("checked")].push(y.value().expect("checked"));
+        let gi = g.value().expect("checked");
+        groups[gi].push(y.value().expect("checked"));
+        rows[gi].push(r);
     }
     // A category whose cases all lack the outcome is not a group.
     let keep: Vec<bool> = groups.iter().map(|g| !g.is_empty()).collect();
@@ -185,9 +190,11 @@ pub(crate) fn split(ds: &Dataset, outcome: &str, factor: &str) -> Result<Split> 
         .filter(|(_, k)| **k)
         .map(|(l, _)| l)
         .collect();
+    let rows = rows.into_iter().zip(&keep).filter(|(_, k)| **k).map(|(r, _)| r).collect();
     let groups = groups.into_iter().filter(|g| !g.is_empty()).collect();
     Ok(Split {
         groups,
+        rows,
         levels,
         tally,
         total: ys.len(),
@@ -215,6 +222,7 @@ fn run_one(ds: &Dataset, spec: &Spec, name: &str) -> Result<ResultBundle> {
         levels,
         tally,
         total,
+        ..
     } = split(ds, name, &spec.factor)?;
     let analyzed: usize = groups.iter().map(Vec::len).sum();
     let lv = level_text(spec.level);
@@ -415,15 +423,32 @@ fn run_one(ds: &Dataset, spec: &Spec, name: &str) -> Result<ResultBundle> {
             super::bayes::add(&mut b, lbf, &format!("g prior on the fixed effects, scale {}", apa::num(r, 3)));
         }
     }
+    // Intervals from the noncentral F (Steiger 2004), each bound of λ turned into the measure as the estimate is made
+    // from F: ω² = (λ − df1) / (λ + df2 + 1), at least 0, and η² = λ / (λ + df2) (PS-210).
+    let (d1, d2) = (a.test.df1, a.test.df2);
+    let (lam_lo, lam_hi) = super::power::f_ncp_interval(a.test.f, d1, d2, spec.level);
+    let omega = |l: f64| ((l - d1) / (l + d2 + 1.0)).max(0.0);
+    let eta = |l: f64| l / (l + d2);
+    for (k, v) in [("omega2.ci.lower", omega(lam_lo)), ("omega2.ci.upper", omega(lam_hi)), ("eta2.ci.lower", eta(lam_lo)), ("eta2.ci.upper", eta(lam_hi))] {
+        set(&mut b, k, v);
+    }
+    let lv = level_text(spec.level);
     b.tables.push(Table {
         id: "effect".into(),
         title: "Effect size".into(),
-        columns: vec!["Measure".into(), "Estimate".into()],
+        columns: vec!["Measure".into(), "Estimate".into(), format!("{lv} CI lower"), format!("{lv} CI upper")],
+        // A negative ω² estimates an effect of zero: it is reported as 0, in the table and the paragraph alike (PS-76).
         rows: vec![
-            vec![text("Omega squared (ω²)"), num(a.omega_squared, 3)],
-            vec![text("Eta squared (η²)"), num(a.eta_squared, 3)],
+            vec![text("Omega squared (ω²)"), num(a.omega_squared.max(0.0), 3), num(omega(lam_lo), 3), num(omega(lam_hi), 3)],
+            vec![text("Eta squared (η²)"), num(a.eta_squared, 3), num(eta(lam_lo), 3), num(eta(lam_hi), 3)],
         ],
-        footnotes: vec!["Both come from the conventional sums of squares.".into()],
+        footnotes: {
+            let mut f = vec!["Both come from the conventional sums of squares. The intervals come from the noncentral F distribution (Steiger's method), each bound of the noncentrality turned into ω² or η² as the estimate is.".to_string()];
+            if a.omega_squared < 0.0 {
+                f.push(format!("ω² came out below zero ({}), which estimates no effect; it is reported as 0.", crate::apa::num(a.omega_squared, 4)));
+            }
+            f
+        },
     });
     if let Some(post) = spec.post_hoc.into_stats() {
         let pairs = prismqda_stats::anova::compare_pairs(&a, post, spec.level);

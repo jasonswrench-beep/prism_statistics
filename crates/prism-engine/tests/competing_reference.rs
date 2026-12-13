@@ -40,4 +40,22 @@ fn cumulative_incidence_and_fine_gray_match_survival() {
         close(b.number(&format!("term.{}.se.naive", j + 1)).unwrap(), r["se_naive"][j].as_f64().unwrap(), 1e-6, &format!("se{j}"));
     }
     close(b.number("loglik").unwrap(), r["loglik"].as_f64().unwrap(), 1e-8, "log partial likelihood");
+    // Chosen times with the event's interval (PS-164), against summary(survfit(Surv(time, factor(status)) ~ grp),
+    // times = c(2, 5)): risk, incidence, infinitesimal-jackknife SE and the log-scale 95% limits, and the competing
+    // event's incidence and SE.
+    let t = run(&ds, &serde_json::from_value(serde_json::json!({ "time": "time", "status": "status", "events": [1], "competing": [2], "group": "grp", "times": [2, 5] })).unwrap()).unwrap();
+    let want = [
+        ("1", 1, 52.0, 0.217391304347826, 0.0496556731061009, 0.138935757949862, 0.340149864249515, 0.115942028985507, 0.0385421799621562),
+        ("1", 2, 17.0, 0.353859142959385, 0.0583564098801039, 0.256126886339634, 0.488883829594948, 0.353378287707998, 0.0595670603298778),
+        ("2", 1, 47.0, 0.333333333333333, 0.0523782800878924, 0.244977008352205, 0.453557302615787, 0.160493827160494, 0.0407848250955240),
+        ("2", 2, 20.0, 0.455335603803037, 0.0564547995429638, 0.357104529955856, 0.580587740279591, 0.232277919682134, 0.0483208719097163),
+    ];
+    for (g, q, risk, e, se, lo, hi, c, cse) in want {
+        let k = format!("cif.{g}.at.{q}");
+        let v = |f: &str| t.number(&format!("{k}.{f}")).unwrap_or_else(|| panic!("no {k}.{f}"));
+        close(v("risk"), risk, 0.0, &format!("{k} risk"));
+        for (f, w) in [("event", e), ("event.se", se), ("event.lower", lo), ("event.upper", hi), ("competing", c), ("competing.se", cse)] {
+            close(v(f), w, 1e-9, &format!("{k}.{f}"));
+        }
+    }
 }

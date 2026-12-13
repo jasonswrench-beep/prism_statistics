@@ -26,7 +26,8 @@ export function PowerDialog({ initial, onClose, onDone, onPaste }: { initial?: R
   const a = initial ?? {};
   const given = (k: string) => (a[k] == null ? undefined : String(a[k]));
   const [test, setTest] = useState<Test>((a.test as Test) ?? 'independent');
-  const [solve, setSolve] = useState<'n' | 'power'>((a.solve_for as 'n' | 'power') ?? 'n');
+  const [solve, setSolve] = useState<'n' | 'power' | 'effect'>((a.solve_for as 'n' | 'power' | 'effect') ?? 'n');
+  const [source, setSource] = useState<string>((a.effect_source as string) ?? 'unstated');
   const [raw, setRaw] = useState(a.effect_size == null);
   const DEFAULTS: Record<string, string> = { es: '0.5', diff: '5', sd: '10', means: '10, 12, 14', groups: '3', p1: '0.6', p2: '0.4', r: '0.3', alpha: '0.05', power: '0.80', n: '50' };
   const [f, setF] = useState<Record<string, string>>({
@@ -62,8 +63,14 @@ export function PowerDialog({ initial, onClose, onDone, onPaste }: { initial?: R
     };
     try {
       const args: Record<string, unknown> = { test, solve_for: solve, alpha: num('alpha', 'Alpha') };
-      if (solve === 'n') args.power = num('power', 'Power');
-      else args.n = Math.round(num('n', 'The sample size'));
+      if (solve !== 'power') args.power = num('power', 'Power');
+      if (solve !== 'n') args.n = Math.round(num('n', 'The sample size'));
+      // A sensitivity analysis finds the effect, so none is given (ANOVA still needs its number of groups).
+      if (solve === 'effect') {
+        if (test === 'anova') args.groups = Math.round(num('groups', 'The number of groups'));
+        return args;
+      }
+      if (source !== 'unstated') args.effect_source = source;
       if (test === 'correlation') args.effect_size = num('r', 'The correlation');
       else if (!raw) {
         args.effect_size = num('es', `Cohen's ${symbol}`);
@@ -108,7 +115,7 @@ export function PowerDialog({ initial, onClose, onDone, onPaste }: { initial?: R
       footer={
         <>
           {/* Reset, as the other dialogs have: the defaults, not the settings it was opened with. */}
-          <button type="button" className="btn" onClick={() => (setTest('independent'), setSolve('n'), setRaw(true), setF(DEFAULTS), setError(null))}>
+          <button type="button" className="btn" onClick={() => (setTest('independent'), setSolve('n'), setSource('unstated'), setRaw(true), setF(DEFAULTS), setError(null))}>
             Reset
           </button>
           <button type="button" className="btn" onClick={onClose}>
@@ -153,8 +160,22 @@ export function PowerDialog({ initial, onClose, onDone, onPaste }: { initial?: R
           <label className="radio">
             <input type="radio" name="solve" checked={solve === 'power'} onChange={() => setSolve('power')} /> <span>The power of a sample size</span>
           </label>
+          <label className="radio">
+            <input type="radio" name="solve" checked={solve === 'effect'} onChange={() => setSolve('effect')} /> <span>The smallest effect a sample size detects (sensitivity)</span>
+          </label>
         </fieldset>
-        {test !== 'correlation' && (
+        {solve !== 'effect' && (
+          <label className="powerfield">
+            <span>The effect size comes from</span>
+            <select className="textinput" value={source} onChange={(e) => setSource(e.target.value)}>
+              <option value="unstated">Not said</option>
+              <option value="prior">Earlier studies or a meta-analysis</option>
+              <option value="smallest">The smallest effect that would matter</option>
+              <option value="this_study">This study&rsquo;s own results (observed power)</option>
+            </select>
+          </label>
+        )}
+        {solve !== 'effect' && test !== 'correlation' && (
           <fieldset className="powerset">
             <legend>Give the effect as</legend>
             <label className="radio">
@@ -166,17 +187,18 @@ export function PowerDialog({ initial, onClose, onDone, onPaste }: { initial?: R
             </label>
           </fieldset>
         )}
-        {test === 'correlation' && field('r', 'Expected correlation (r)')}
-        {test !== 'correlation' && !raw && field('es', `Cohen’s ${symbol}`)}
-        {test === 'anova' && !raw && field('groups', 'Number of groups')}
-        {isT(test) && raw && field('diff', test === 'one_sample' ? 'Difference from the test value' : test === 'paired' ? 'Mean of the differences' : 'Difference between the group means')}
-        {isT(test) && raw && field('sd', test === 'paired' ? 'SD of the differences' : test === 'independent' ? 'SD within each group' : 'SD of the scores')}
-        {test === 'anova' && raw && field('means', 'Expected group means', 'separated by commas')}
-        {test === 'anova' && raw && field('sd', 'SD within each group')}
-        {isP(test) && raw && field('p1', test === 'one_proportion' ? 'Expected proportion' : 'Proportion in group 1')}
-        {isP(test) && raw && field('p2', test === 'one_proportion' ? 'Proportion it is compared with' : 'Proportion in group 2')}
+        {solve !== 'effect' && test === 'correlation' && field('r', 'Expected correlation (r)')}
+        {solve !== 'effect' && test !== 'correlation' && !raw && field('es', `Cohen’s ${symbol}`)}
+        {test === 'anova' && (solve === 'effect' || !raw) && field('groups', 'Number of groups')}
+        {solve !== 'effect' && isT(test) && raw && field('diff', test === 'one_sample' ? 'Difference from the test value' : test === 'paired' ? 'Mean of the differences' : 'Difference between the group means')}
+        {solve !== 'effect' && isT(test) && raw && field('sd', test === 'paired' ? 'SD of the differences' : test === 'independent' ? 'SD within each group' : 'SD of the scores')}
+        {solve !== 'effect' && test === 'anova' && raw && field('means', 'Expected group means', 'separated by commas')}
+        {solve !== 'effect' && test === 'anova' && raw && field('sd', 'SD within each group')}
+        {solve !== 'effect' && isP(test) && raw && field('p1', test === 'one_proportion' ? 'Expected proportion' : 'Proportion in group 1')}
+        {solve !== 'effect' && isP(test) && raw && field('p2', test === 'one_proportion' ? 'Proportion it is compared with' : 'Proportion in group 2')}
         {field('alpha', test === 'anova' ? 'Alpha' : 'Alpha (two-sided)')}
-        {solve === 'n' ? field('power', 'Power wanted') : field('n', grouped(test) ? 'N per group' : test === 'paired' ? 'Number of pairs' : 'N')}
+        {solve !== 'power' && field('power', 'Power wanted')}
+        {solve !== 'n' && field('n', grouped(test) ? 'N per group' : test === 'paired' ? 'Number of pairs' : 'N')}
       </div>
       <p className="fieldhint">Base the effect on earlier studies or on the smallest effect that would matter, not on a label like &ldquo;medium&rdquo;. Groups are assumed to be the same size.</p>
       {error && (

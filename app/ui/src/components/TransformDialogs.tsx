@@ -298,7 +298,7 @@ export function RecodeDialog({ dataset, onClose, onDone, onPaste }: { dataset: D
     <Modal
       title="Recode"
       onClose={onClose}
-      width={700}
+      width={840}
       footer={
         <>
           {onPaste && (
@@ -329,28 +329,34 @@ export function RecodeDialog({ dataset, onClose, onDone, onPaste }: { dataset: D
       )}
       <div className="fieldlabel">Rules, applied in order (the first that matches a value wins)</div>
       {rules.map((r, i) => (
-        <div key={i} style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', marginBottom: 4 }}>
+        // Each part of a rule keeps its own width, so the arrows, new values and Remove buttons line up from row to row
+        // whatever kind of old value a row has (PS-25).
+        <div key={i} className="rulerow">
           <select aria-label={`Rule ${i + 1}: old`} value={r.from} onChange={(e) => set(i, { from: e.target.value as FromKind })}>
             <option value="value">Value</option>
             <option value="range">Range</option>
             <option value="missing">Missing</option>
             <option value="else">All other values</option>
           </select>
-          {r.from === 'value' && <input aria-label="Old value" className="textinput" style={{ width: 80 }} value={r.a} onChange={(e) => set(i, { a: e.target.value })} />}
-          {r.from === 'range' && (
-            <>
-              <input aria-label="From (empty: lowest)" placeholder="lowest" className="textinput" style={{ width: 80 }} value={r.a} onChange={(e) => set(i, { a: e.target.value })} /> to
-              <input aria-label="To (empty: highest)" placeholder="highest" className="textinput" style={{ width: 80 }} value={r.b} onChange={(e) => set(i, { b: e.target.value })} />
-            </>
-          )}
-          →
+          <span className="ruleold">
+            {r.from === 'value' && <input aria-label="Old value" className="textinput" style={{ width: 80 }} value={r.a} onChange={(e) => set(i, { a: e.target.value })} />}
+            {r.from === 'range' && (
+              <>
+                <input aria-label="From (empty: lowest)" placeholder="lowest" className="textinput" style={{ width: 80 }} value={r.a} onChange={(e) => set(i, { a: e.target.value })} /> to
+                <input aria-label="To (empty: highest)" placeholder="highest" className="textinput" style={{ width: 80 }} value={r.b} onChange={(e) => set(i, { b: e.target.value })} />
+              </>
+            )}
+          </span>
+          <span aria-hidden="true">→</span>
           <select aria-label={`Rule ${i + 1}: new`} value={r.to} onChange={(e) => set(i, { to: e.target.value as ToKind })}>
             <option value="value">Value</option>
             <option value="missing">Missing (empty)</option>
             <option value="copy">Same value</option>
           </select>
-          {r.to === 'value' && <input aria-label="New value" className="textinput" style={{ width: 80 }} value={r.v} onChange={(e) => set(i, { v: e.target.value })} />}
-          {r.to === 'value' && <input aria-label={`Rule ${i + 1}: label of the new value (optional)`} placeholder="label (optional)" className="textinput" style={{ width: 150 }} value={r.label} onChange={(e) => set(i, { label: e.target.value })} />}
+          <span className="rulenew">
+            {r.to === 'value' && <input aria-label="New value" className="textinput" style={{ width: 80 }} value={r.v} onChange={(e) => set(i, { v: e.target.value })} />}
+            {r.to === 'value' && <input aria-label={`Rule ${i + 1}: label of the new value (optional)`} placeholder="label (optional)" className="textinput" style={{ width: 120 }} value={r.label} onChange={(e) => set(i, { label: e.target.value })} />}
+          </span>
           <button type="button" className="btn" aria-label={`Remove rule ${i + 1}`} disabled={rules.length === 1} onClick={() => setRules((rs) => rs.filter((_, j) => j !== i))}>
             Remove
           </button>

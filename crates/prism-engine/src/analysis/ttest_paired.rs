@@ -27,6 +27,10 @@ pub struct Spec {
     /// Two-sided, or one-sided in either direction.
     #[serde(default)]
     pub alternative: super::sided::Alternative,
+    /// Bounds for an equivalence test (TOST): the smallest differences of interest below and above zero, in the
+    /// variable's units. Left out, no equivalence test.
+    #[serde(default)]
+    pub equivalence: Option<super::equivalence::Bounds>,
     #[serde(default = "default_level")]
     pub level: f64,
 }
@@ -66,6 +70,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<Vec<ResultBundle>> {
         ));
     }
     check_level(spec.level)?;
+    super::equivalence::check(spec.equivalence)?;
     spec.pairs
         .iter()
         .map(|(a, c)| run_one(ds, spec, a, c))
@@ -210,6 +215,9 @@ fn run_one(ds: &Dataset, spec: &Spec, first: &str, second: &str) -> Result<Resul
     b.diagnostics
         .push(size_diagnostic(x.len(), format!("{} pairs", x.len())));
     b.diagnostics.push(not_assessed("shape", "Shape of the differences", "Look at a histogram of the differences. The test is about their mean, so an outlying difference matters most with few pairs."));
+    if let Some(bounds) = spec.equivalence {
+        super::equivalence::add(&mut b, bounds, t.estimate, t.se, t.df, 1.0 - spec.level, "Mean difference");
+    }
     Ok(b)
 }
 

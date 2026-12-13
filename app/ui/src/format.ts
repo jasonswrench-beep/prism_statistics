@@ -9,7 +9,9 @@ const MINUS = '−';
  * 70.765 both round up, though toFixed rounds the first down because its binary value lies just below the half. */
 export function fixed(x: number, decimals: number): string {
   if (!Number.isFinite(x)) return String(x);
-  const [mant, exp] = Math.abs(x).toExponential().split('e');
+  // Thirteen significant digits first, as apa.rs: float noise (13.124999999999998) rounds as the value it stands for.
+  const [m13, exp] = Math.abs(x).toExponential(12).split('e');
+  const mant = m13.includes('.') ? m13.replace(/0+$/, '').replace(/\.$/, '') : m13;
   const digits = mant.replace('.', '').split('').map(Number);
   let point = Number(exp) + 1;
   while (point < 1) {
@@ -50,6 +52,14 @@ export function num(x: number, decimals: number): string {
   return s.replace('-', MINUS);
 }
 
+/** A number with thousands separators from 1,000 up, as APA style writes them in tables: 118,109.63, −1,250.5. */
+export function grouped(x: number, decimals: number): string {
+  const s = num(x, decimals);
+  const m = /^(\u2212?)(\d+)(\.\d+)?$/.exec(s);
+  if (!m || m[2].length < 4) return s;
+  return m[1] + m[2].replace(/\B(?=(\d{3})+(?!\d))/g, ',') + (m[3] ?? '');
+}
+
 export function pCell(p: number): string {
   if (p < 0.001) return '< .001';
   return num(p, 3).replace(/^0\./, '.');
@@ -60,9 +70,9 @@ export function cellText(c: ResultCell): string {
     case 'text':
       return c.text;
     case 'number':
-      return Number.isFinite(c.value) ? num(c.value, c.decimals) : '—';
+      return Number.isFinite(c.value) ? grouped(c.value, c.decimals) : '—';
     case 'count':
-      return String(c.value);
+      return grouped(c.value, 0);
     case 'p':
       return pCell(c.value);
     case 'empty':
@@ -72,6 +82,14 @@ export function cellText(c: ResultCell): string {
 
 
 /** Splits text with *italic* and <sub>subscript</sub> markers into runs. */
+/** Marks the statistical symbols of plain text for italics (as *p*), where one stands before a comparison or its
+ *  degrees of freedom: "p < .05", "t(28) = 2.1", "n = 40", "SD = 1.2". Text that already carries markers is left
+ *  as it is. */
+export function italicStats(text: string): string {
+  if (text.includes('*')) return text;
+  return text.replace(/(^|[\s([,;])(p|t|F|r|z|n|N|M|SD|d|U|W|H)(?=\s?[<=>≤≥]|\()/g, (_m, pre: string, sym: string) => `${pre}*${sym}*`);
+}
+
 export function italicRuns(text: string): { text: string; italic: boolean; sub?: boolean }[] {
   return text
     .split(/(\*[^*]+\*|<sub>[^<]*<\/sub>)/)

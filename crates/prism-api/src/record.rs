@@ -214,6 +214,10 @@ impl Session {
                         "new_dataset" => "Started a new dataset".to_string(),
                         "impute_missing" => format!("Imputed missing values in {} ({} datasets, seed {})", op.args["from"].as_str().unwrap_or("the data"), op.args["imputations"], op.args["seed"]),
                         "open_example" => "Opened example data".to_string(),
+                        "r_run" => match op.args["title"].as_str().filter(|t| !t.trim().is_empty()) {
+                            Some(t) => format!("Ran R code: {t}"),
+                            None => "Ran R code".to_string(),
+                        },
                         "practice_data" => match op.args["student"].as_str() {
                             Some(who) => format!("Made practice data for {who} (seed {})", op.args["random"]["seed"]),
                             None => format!("Made practice data (seed {})", op.args["random"]["seed"]),
@@ -225,7 +229,12 @@ impl Session {
                             None => continue,
                         },
                     };
-                    entries.push(json!({ "seq": op.seq, "kind": "step", "by": "program", "text": what, "command": c, "results": results }));
+                    let mut e = json!({ "seq": op.seq, "kind": "step", "by": "program", "text": what, "command": c, "results": results });
+                    // An R run keeps its code in the record, so a reader can see what was run without opening Settings….
+                    if c == "r_run" {
+                        e["code"] = op.args["code"].clone();
+                    }
+                    entries.push(e);
                 }
             }
         }
@@ -319,6 +328,17 @@ mod tests {
         let mut s = Session::new();
         s.handle("open_text", json!({ "name": "study.csv", "text": "g,y\n1,3\n1,4\n1,6\n2,5\n2,7\n2,9\n" })).unwrap();
         s
+    }
+
+    #[test]
+    fn an_r_run_shows_its_code_in_the_record() {
+        let mut s = session();
+        let p = s.project.as_mut().unwrap();
+        let seq = p.operations.iter().map(|o| o.seq).max().unwrap_or(0) + 1;
+        p.operations.push(prism_engine::project::Operation { before: None, seq, command: "r_run".into(), args: json!({ "code": "summary(d$y)", "title": "Summary" }) });
+        let v = s.handle("record_get", json!({})).unwrap();
+        let step = v["entries"].as_array().unwrap().iter().find(|e| e["command"] == "r_run").expect("the R run is listed");
+        assert_eq!(step["code"], "summary(d$y)");
     }
 
     #[test]

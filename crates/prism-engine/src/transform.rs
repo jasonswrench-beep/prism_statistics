@@ -579,6 +579,10 @@ pub fn date_parts(ds: &mut Dataset, spec: &DatePartsSpec) -> Result<Report> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Unit {
+    /// Seconds, minutes and hours, from the times of day the dates carry (PS-16).
+    Seconds,
+    Minutes,
+    Hours,
     Days,
     Weeks,
     /// Whole months completed.
@@ -598,8 +602,8 @@ pub struct DateDiffSpec {
     pub label: Option<String>,
 }
 
-/// The time from `start` to `end` in each case (negative when end comes first). Days and weeks keep a fraction for the
-/// time of day; months and years count whole ones completed.
+/// The time from `start` to `end` in each case (negative when end comes first). Seconds, minutes, hours, days and
+/// weeks keep a fraction; months and years count whole ones completed.
 pub fn date_difference(ds: &mut Dataset, spec: &DateDiffSpec) -> Result<Report> {
     let (a, bad_a, ex_a) = dates(ds, &spec.start, spec.source)?;
     let (b, bad_b, ex_b) = dates(ds, &spec.end, spec.source)?;
@@ -623,6 +627,10 @@ pub fn date_difference(ds: &mut Dataset, spec: &DateDiffSpec) -> Result<Report> 
         .map(|(x, y)| {
             let (x, y) = ((*x)?, (*y)?);
             Some(match spec.unit {
+                // Rounded to the millisecond, so a difference of whole minutes doesn't come out as 29.999999.
+                Unit::Seconds => ((y - x) * 86_400_000.0).round() / 1000.0,
+                Unit::Minutes => ((y - x) * 86_400_000.0).round() / 60_000.0,
+                Unit::Hours => ((y - x) * 86_400_000.0).round() / 3_600_000.0,
                 Unit::Days => y - x,
                 Unit::Weeks => (y - x) / 7.0,
                 Unit::Months => whole(x, y, true),
@@ -631,6 +639,9 @@ pub fn date_difference(ds: &mut Dataset, spec: &DateDiffSpec) -> Result<Report> 
         })
         .collect();
     let words = match spec.unit {
+        Unit::Seconds => "Seconds",
+        Unit::Minutes => "Minutes",
+        Unit::Hours => "Hours",
         Unit::Days => "Days",
         Unit::Weeks => "Weeks",
         Unit::Months => "Whole months",
@@ -718,6 +729,16 @@ mod tests {
         assert_eq!(col(&d, "age"), vec![Some(25.0), Some(26.0), None, None], "the day before a 29 February birthday in a common year is not yet the birthday");
         date_difference(&mut d, &DateDiffSpec { start: "born".into(), end: "seen".into(), source: DateSource::TextYmd, unit: Unit::Days, target: "days".into(), label: None }).unwrap();
         assert_eq!(col(&d, "days")[0], Some((days_from_civil(2026, 2, 28) - days_from_civil(2000, 2, 29)) as f64));
+        // Below a day (PS-16): 1999-12-31 23:30 to 2000-01-01 00:15 is 45 minutes, 0.75 hours, 2700 seconds.
+        let mut t = Dataset::new("t");
+        t.add_variable("a", Column::Text(vec![Some("1999-12-31 23:30".into()), Some("2026-03-01 08:00".into())])).unwrap();
+        t.add_variable("b", Column::Text(vec![Some("2000-01-01 00:15".into()), Some("2026-03-01 07:20".into())])).unwrap();
+        for (unit, name, want) in [(Unit::Minutes, "m", [45.0, -40.0]), (Unit::Hours, "h", [0.75, -40.0 / 60.0]), (Unit::Seconds, "s", [2700.0, -2400.0])] {
+            date_difference(&mut t, &DateDiffSpec { start: "a".into(), end: "b".into(), source: DateSource::TextYmd, unit, target: name.into(), label: None }).unwrap();
+            let got = col(&t, name);
+            assert!(got.iter().zip(want).all(|(g, w)| (g.unwrap() - w).abs() < 1e-9), "{name}: {got:?}");
+        }
+        assert_eq!(t.variable("m").unwrap().label, "Minutes from a to b");
         // Numbers from files: a spreadsheet's 45000 is 2023-03-15; .sav seconds; .dta days.
         let mut n = Dataset::new("n");
         n.add_variable("xl", Column::Numeric(vec![Some(45000.5)])).unwrap();

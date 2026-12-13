@@ -56,6 +56,95 @@ The fixes below came from working through every lesson of the book with the prog
 - **Descriptives: skewness and kurtosis** (G1 and excess G2, as Explore).
 - **Rank Cases names its new variables**: a name box for each, defaulting to `r_<name>`, or `r_<name>_2` when that is taken, so a variable can be ranked again.
 - **Recode: labels for new values**, typed beside each rule. **Restructure to long** labels the index ("Position in the stack", with value labels naming the source variables) and the stacked variables.
+- **Equivalence tests (TOST) in the t tests.** Give the smallest differences that matter and the one-sample, paired and independent t tests add two one-sided tests and the 90% interval, with a sentence in the paragraph and the R export. Checked against R's `t.test`.
+- **Paste in Add Cases and Add Variables**, naming the other file by path as a recorded script does.
+- **Identifiers such as ResponseId or StudentID** open as nominal and are flagged by Data Health when measured as scale.
+- **Charts**: large tick values have thousands separators (1,200,000), the last x-axis label stays inside the chart, long y-axis labels shrink rather than run into the axis title, and histograms count in whole numbers whatever the axis is called.
+- **Data View** shows numbers to four decimals at most, with the whole value in the tooltip and the editor.
+- **Power Analysis: sensitivity and observed power.** It can find the smallest effect a sample size detects (checked against R's `power.t.test`), and asks where the effect size comes from: power computed from a finished study's own effect is flagged in Checks as observed power.
+- **Yuen's test gives a robust d** (Algina, Keselman and Penfield, as WRS2::akp.effect), and Yuen, Paired Yuen, Robust ANOVA and the permutation tests have Checks (group sizes, shape, exchangeability).
+- **Permutation ANOVA** lists each group's N, mean and SD and gives the F's degrees of freedom and η², in the table and the paragraph.
+- **Spearman and Kendall correlations have confidence intervals** (Fisher's z with Bonett and Wright's standard errors), in the table and the paragraph.
+- **Explore lists extreme values**: each group's five highest and lowest values with their case numbers.
+- **Box plots show tied outliers**: each outlier mark names its value when pointed at, and a mark several cases share says how many (×3).
+- **ARIMA's paragraph** gives the mean and the first and last forecasts with their intervals.
+- **Linear mixed models**: the paragraph names a random slope by its label and gives its SD and its correlation with the intercept.
+- **Aggregate** labels a new variable in words, with the source's label ("Mean of Overtime hours").
+- **Joint Display** shows Welch's t, df and p beside each theme's difference, and has a paragraph.
+- **Curve charts** (survival, incidence, ROC, curve estimation, simple slopes, IRT and others) put the legend in the corner the curves cross least; survival, incidence and ROC charts no longer draw a stray dot at the top right.
+- **Decision tree diagrams** keep each split's two rules apart, the left one beside its branch on the left and the right one on the right, with room for long rules.
+- **Profile and scree plots** make room for the whole legend, however long its entries or title.
+- **Item Analysis**: the Answer key is a full-width box, so a long key shows whole.
+- **Frequencies** leaves out cumulative percent for nominal variables, whose categories have no order.
+- **One-way ANOVA** reports a negative ω² as 0 in the table and the paragraph alike, with a note giving the value.
+- **Factorial ANOVA**: a partial η² too small to show at two decimals is written "< .01" in the paragraph; the method note's grammar is fixed.
+- **Moderation**: the Johnson-Neyman note says where the slope is significant within the data, and says so when a boundary lies outside it.
+- **Reliability** lists items in the data's order, reverse-scored ones included, and its paragraph names long-worded items by their variable names.
+- **Latent growth models** no longer report composite reliability, AVE or HTMT for the growth factors, which describe change rather than measure a construct.
+- **Curve Estimation** names the closest curve by adjusted R², so a curve doesn't win by having more terms, and a new option fits the log curves to the cases above zero instead of leaving them out.
+- **Run R Code**: tables keep R's own column headers and the decimals R wrote, rather than padding to four.
+- **Fleiss' kappa** and **Krippendorff's alpha** give a 95% confidence interval, a percentile bootstrap of the cases or units (1,000 resamples, fixed seed), in the table and the write-up.
+- **Friedman test** has a Pairwise comparisons option: Wilcoxon signed-rank tests of each pair on the same cases, Holm-adjusted, with the rank-biserial r, in the table and the write-up.
+- **Permutation tests** (two groups, paired, correlation) can be one-sided, and give a 95% bootstrap confidence interval for the difference or r, with Cohen's d (two groups) or dz (paired), in the table and the write-up.
+- **One-way ANOVA** gives confidence intervals for ω² and η² from the noncentral F distribution, in the effect-size table and (for ω²) the write-up.
+- **Kruskal-Wallis** gives a 95% bootstrap confidence interval for ε², in the table and the write-up.
+- **Repeated-Measures ANOVA**'s confidence level now shows: each mean and each paired comparison has its interval.
+- **Robust ANOVA** (trimmed means) gives Wilcox and Tian's explanatory effect size ξ, in the table and the write-up.
+- **Custom Tables** print each category's label once, on its first line, rather than on every Count, % or summary line.
+- **Compute Variable** has `rank(x)`: each case's rank on one variable, ties sharing their average rank and missing values left missing, as R's rank; the R script export writes it as R's rank.
+- **Box Plot** has a Logarithmic axis option, labeled in the original units, so one extreme value doesn't flatten every box.
+- **Mediation** draws a path diagram with the a, b, direct and total coefficients on their arrows.
+- **Profile plots** (Factorial ANOVA, RM ANOVA) show each mean's confidence interval, give each of up to 12 lines its own dash and marker in the legend too, and wrap long category labels and legend titles.
+- **Bar Chart** and **Chart Builder** draw clustered bars: counts, percentages within each axis category, or means, a bar for each category of a second variable, with a legend.
+- **Date and Time** differences can be in hours, minutes or seconds, and the R script export writes them the same way.
+- **Analysis with Multiple Imputation** reports standardized coefficients and a pooled R² and adjusted R² for linear regression.
+- **Variable View** renames, deletes and retypes variables (numeric or text), and **Data View** deletes the selected cases; each can be undone, goes into the R script and a script, and is refused for a variable that Select, Split or Weight Cases uses.
+- **ROC Analysis** compares two or more test variables' AUCs with DeLong's paired test.
+- **Kaplan-Meier** adds Breslow, Tarone-Ware and Peto-Peto tests beside the log-rank, censoring ticks on the curves, and a survival table at chosen times.
+- **Layout**: result card buttons sit together with even gaps, Recode's rules line up row by row, and the Output outline stays in view while the output scrolls.
+- **Sensitivity…** suggests trimmed means after Mann-Whitney, Kruskal-Wallis and Wilcoxon tests and a bootstrap for a regression with an influential case, and shows only on results whose checks can suggest something.
+- **Checks** write statistic symbols (p, t, F, n, SD) in italics, as the tables do.
+- **Dialogs**: number and text options no longer repeat the option's name beside the field.
+- **Checks** on more analyses: linear mixed models and GLMMs (number of groups, singular fit, residuals; Poisson GLMM overdispersion), Kaplan-Meier (censoring by group, crossing curves), competing risks (events per predictor), the survey procedures (design degrees of freedom, Kish's design effect of weighting and effective sample size) and multinomial regression (cases per category, separation).
+- **Ordinal Regression** adds Brant's test of parallel lines, for all predictors and each alone.
+- **Repeated-Measures ANOVA** with a between-subjects factor adds Levene's test of each measure and Box's M.
+- **Yuen's tests** print means of 1,000 and more with two decimals.
+- **Robust ANOVA** offers pairwise comparisons of the trimmed means: Yuen's test per pair, Hochberg-adjusted p values and familywise intervals, as WRS2's lincon.
+- **Repeated-measures ANOVA** with a between-subjects factor gives a simple-effects table: the factor tested at each measure, Holm-adjusted.
+- **Correlation** takes equivalence bounds (two one-sided tests on Fisher's z) and draws a scatterplot of each pair on request.
+- **Scatterplot** offers logarithmic horizontal and vertical axes.
+- **Competing risks** gives intervals for the event's cumulative incidence (as R's survival package) and takes chosen times for its table.
+- **Simulation** calls the rejection rate with no effect the Type I error rate, not power.
+- **Dialogs** opened again from the menu start from their last run in the session, the same way for every analysis.
+- **Wide tables**: Variable View keeps each variable's number and name in view while it scrolls sideways, and a result table too wide for its card keeps its first column in view.
+- **SEM diagram**: **Fit to view** shrinks a large diagram to fit the canvas, and **Automatic layout** scrolls back to the top-left corner.
+- **Charts with many curves**: penalized regression's coefficient paths name the ten largest paths at their ends and mark λ min and λ 1SE (also on the cross-validation curve, whose lower SE line now matches its legend entry); item curves for more than eight items are named on the chart.
+- **Two-level SEM** paragraphs say which level each path belongs to.
+- **Binary and Firth logistic** paragraphs name the outcome and then its event ("predicted smoker (Yes rather than No)").
+- **Rounding**: a value that differs from another only in its 16th digit (13.125 and 13.124999999999998, from summing in another order) rounds the same way, so a table and its paragraph agree.
+- **Sample size** checks start with a capital letter.
+- **Training evaluation**: the paragraph reports behavior and results measures taken after the training only.
+- **Explore**'s method note names percentiles and normality tests only when they were run.
+- **Plan labels**: a remedy run from Sensitivity… is labeled a sensitivity analysis; an analysis of a planned kind on other variables is Exploratory; the planned analysis with other settings, or under Select Cases, Split File or Weight Cases the plan didn't name, is "Changed from the plan"; one named in a later plan is "Added in an amended plan".
+- **Exports** print the plan label, family and sensitivity lines under the result's heading (they had printed above it, as if they belonged to the result before).
+- **Testing families**: each test has its own Remove button; re-saving a result keeps its tests in their places, and unticking a test takes it out.
+- **Simulation** cards no longer show Sensitivity… and Family… buttons, which had nothing to offer there.
+- **Result headers** keep their buttons on one row: a long title wraps within its own space.
+- **SEM diagram**: Add to diagram puts each new box in a free spot, so boxes don't touch and their arrows show; boxes widen to fit long names.
+- **Dialogs** hold their content to their own width: a wide import preview scrolls inside its box instead of pushing the options off screen.
+- The **Sensitivity…** menu opens rightward when there's no room for it on the left of its card.
+- **Regression** calls its residual-spread check "Equal spread", as the t test and ANOVAs do.
+- Short text cells in result tables, such as "< .001", stay on one line.
+- **Kruskal-Wallis shows η²_H** beside ε².
+- **Cramér's V has a 95% confidence interval** (noncentral chi-square, as DescTools::CramerV), in the table note and the paragraph.
+- **The Record shows R code**: an R run lists its code under **R code**.
+- **Meta-analysis: one variable can be both Study labels and Cluster**, so three-level models label their effects by study.
+- **Select Cases counts the cases it keeps**, in the dialog as the condition is typed and in the status bar once applied; Data View greys the cases it leaves out.
+- **Thousands separators in tables and paragraphs**: table numbers and counts of 1,000 or more (on screen and in .html and .docx exports), and sample sizes and large decimal numbers in the written paragraphs (*N* = 1,182; *M*<sub>t</sub> = 70,023.11).
+- **Design of Experiments**: the run sheet shows axial points as ±1.4142 (the design's data keep full precision), and a long list of terms left out as aliased is shortened.
+- **Instrumental variables**: the paragraph gives the degrees of freedom of the first-stage *F*, the Wu-Hausman test and the Sargan test.
+- **Control charts** stop the axis at 0 when nothing is below it (no −0.05 on a p chart); CUSUM and EWMA with a typed center and σ no longer ask for 20 samples.
+- **Propensity scores**: the treatment's selector is called **Treated group**.
 - **Dialogs.** These changes:
   - A dialog no longer opens showing an error before anything was chosen.
   - Power Analysis has Reset.

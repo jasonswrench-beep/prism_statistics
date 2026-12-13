@@ -77,6 +77,16 @@ fn frequencies_count_like_r_and_keep_missing_apart() {
     assert!(eth.number("cat.-9.n").is_none());
     let rows: Vec<String> = eth.tables[0].rows.iter().map(|r| format!("{:?}", r[0])).collect();
     assert!(rows.iter().any(|r| r.contains("Missing: Refused (-9)")), "{rows:?}");
+    // Cumulative percent only where the categories have an order (PS-59).
+    for (o, name) in out.iter().zip(["sex", "ethnicity"]) {
+        let nominal = ds.variable(name).unwrap().measure == prism_engine::model::Measure::Nominal;
+        assert_eq!(o.tables[0].columns.iter().any(|c| c == "Cumulative percent"), !nominal, "{name}");
+        assert!(o.tables[0].rows.iter().all(|r| r.len() == o.tables[0].columns.len()));
+    }
+    let mut ord = ds.clone();
+    ord.variable_mut("sex").unwrap().measure = prism_engine::model::Measure::Ordinal;
+    let o = frequencies::run(&ord, &frequencies::Spec { variables: vec!["sex".into()] }).unwrap();
+    assert!(o[0].tables[0].columns.iter().any(|c| c == "Cumulative percent"));
 }
 
 #[test]

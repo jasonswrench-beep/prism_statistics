@@ -42,28 +42,62 @@ pub(crate) fn plan_status(p: &Project, r: &StoredResult) -> Option<&'static str>
         return None;
     }
     let op = p.operations.iter().find(|o| o.seq == r.operation)?;
+    // A remedy run from Sensitivity… is that, whatever the plan says (PS-204).
+    if p.operations.iter().any(|o| o.command == "sensitivity" && o.args["made"].as_array().is_some_and(|m| m.iter().any(|x| x.as_u64() == Some(u64::from(r.id))))) {
+        return Some("sensitivity");
+    }
     let before: Vec<&&prism_engine::project::Operation> = plans.iter().filter(|o| o.seq < op.seq).collect();
     if before.is_empty() {
         return Some("before_plan");
     }
     let lines = |plan: &prism_engine::project::Operation| crate::script::parse(plan.args["text"].as_str().unwrap_or("")).unwrap_or_default();
     let mine = core(&op.args);
+    // Cases selected, split or weighted when the plan line names none: not the analysis as planned (PS-208).
+    let cases_differ = |l: &Value| {
+        let set = |a: &Value| a.get("data").filter(|d| d.as_object().is_some_and(|o| o.values().any(|v| !v.is_null()))).cloned();
+        set(&op.args) != set(l)
+    };
     // The first plan, and any amendments after it.
     let first = before[0];
-    if lines(first).iter().any(|l| l.command == op.command && core(&l.args) == mine) {
-        return Some("planned");
+    if let Some(l) = lines(first).iter().find(|l| l.command == op.command && core(&l.args) == mine) {
+        return Some(if cases_differ(&l.args) { "changed" } else { "planned" });
     }
-    let amended = before[1..].iter().any(|plan| lines(plan).iter().any(|l| l.command == op.command && core(&l.args) == mine));
-    let same_kind = before.iter().any(|plan| lines(plan).iter().any(|l| l.command == op.command));
-    Some(if amended || same_kind { "amended" } else { "exploratory" })
+    if before[1..].iter().any(|plan| lines(plan).iter().any(|l| l.command == op.command && core(&l.args) == mine)) {
+        return Some("amended");
+    }
+    // The same kind of analysis on the same variables, with other settings, is the planned one changed; on other
+    // variables it is another analysis, so exploratory (PS-204).
+    let vars = |a: &Value| {
+        let mut out = std::collections::BTreeSet::new();
+        strings(a, &mut out);
+        out.retain(|s| p.dataset.find(s).is_some());
+        out
+    };
+    let mine_vars = vars(&mine);
+    let changed = before.iter().any(|plan| lines(plan).iter().any(|l| l.command == op.command && vars(&core(&l.args)) == mine_vars));
+    Some(if changed { "changed" } else { "exploratory" })
+}
+
+/// Every string in a value (the variable names among them).
+fn strings(v: &Value, out: &mut std::collections::BTreeSet<String>) {
+    match v {
+        Value::String(s) => {
+            out.insert(s.clone());
+        }
+        Value::Array(a) => a.iter().for_each(|x| strings(x, out)),
+        Value::Object(o) => o.values().for_each(|x| strings(x, out)),
+        _ => {}
+    }
 }
 
 /// The words for a plan status.
 pub(crate) fn plan_words(s: &str) -> &'static str {
     match s {
         "planned" => "Planned analysis",
-        "amended" => "Amended: not as first planned",
+        "amended" => "Added in an amended plan",
+        "changed" => "Changed from the plan: other settings or cases than planned",
         "exploratory" => "Exploratory: not in the plan",
+        "sensitivity" => "Sensitivity analysis",
         _ => "Run before the plan was recorded",
     }
 }
@@ -193,7 +227,8 @@ pub(crate) fn families(p: &Project) -> Vec<Value> {
 /// is a sensitivity analysis.
 pub(crate) fn notes_for(p: &Project, r: &StoredResult) -> Vec<String> {
     let mut out = Vec::new();
-    if let Some(s) = plan_status(p, r) {
+    // A sensitivity analysis says so in its own line below, with the result it checks.
+    if let Some(s) = plan_status(p, r).filter(|s| *s != "sensitivity") {
         out.push(format!("{}.", plan_words(s)));
     }
     for f in families(p) {
@@ -289,7 +324,31 @@ fn remedies(p: &Project, r: &StoredResult) -> Vec<Remedy> {
                 out.push(Remedy { key: "bootstrap", label: "Bootstrap of the regression coefficients", reason: format!("{t}; bootstrap intervals don't assume normal residuals"), command: "bootstrap", args: with_data(json!({ "statistic": "regression", "dependent": a["dependent"], "variables": a["covariates"] })) });
             }
         }
+        "mann_whitney" => {
+            // The rank test compares whole distributions; trimmed means compare the groups' centres (PS-199).
+            if let Some(t) = shape() {
+                out.push(Remedy { key: "yuen", label: "Yuen's test of 20% trimmed means", reason: format!("{t}; when the groups' shapes or spreads differ, the rank test isn't a comparison of medians, and trimmed means compare the centres directly"), command: "yuen", args: with_data(json!({ "test_variables": [nth("test_variables")], "grouping_variable": a["grouping_variable"], "groups": a["groups"], "trim": 0.2 })) });
+            }
+        }
+        "kruskal" => {
+            if let Some(t) = shape() {
+                out.push(Remedy { key: "trimmed_anova", label: "ANOVA of 20% trimmed means", reason: format!("{t}; when the groups' shapes or spreads differ, the rank test isn't a comparison of medians, and trimmed means compare the centres directly"), command: "trimmed_anova", args: with_data(json!({ "dependent": [nth("dependent")], "factor": a["factor"], "trim": 0.2 })) });
+            }
+        }
+        "wilcoxon" => {
+            if let Some(t) = shape() {
+                out.push(Remedy { key: "yuen_paired", label: "Paired test of 20% trimmed means", reason: format!("{t}; the signed-rank test assumes symmetric differences, and the trimmed-means test doesn't"), command: "yuen_paired", args: with_data(json!({ "pairs": a["pairs"], "trim": 0.2 })) });
+            }
+        }
         _ => {}
+    }
+    // Influential cases in a regression: bootstrapping the cases shows how far the coefficients move when particular
+    // cases are left out or repeated (PS-199).
+    if op.command == "regression" {
+        let plain = a["factors"].as_array().is_none_or(|v| v.is_empty()) && a["interactions"].as_array().is_none_or(|v| v.is_empty()) && a["blocks"].as_array().is_none_or(|v| v.is_empty());
+        if let Some(t) = flagged("influence").filter(|_| plain && a["covariates"].as_array().is_some_and(|v| !v.is_empty()) && !out.iter().any(|r| r.key == "bootstrap")) {
+            out.push(Remedy { key: "bootstrap", label: "Bootstrap of the regression coefficients", reason: format!("{t}; resampling the cases shows how much the coefficients depend on a few of them (check the flagged cases for errors too)"), command: "bootstrap", args: with_data(json!({ "statistic": "regression", "dependent": a["dependent"], "variables": a["covariates"] })) });
+        }
     }
     out
 }
@@ -435,9 +494,16 @@ mod tests {
         assert!(s.handle("plan_set", json!({ "text": "frequencies {\"variables\": [\"g\"]}" })).unwrap_err().contains("why"));
         s.handle("plan_set", json!({ "text": "correlation {\"variables\": [\"y\", \"z\"]}", "reason": "The reviewer asked for it." })).unwrap();
         let later = s.handle("correlation", json!({ "variables": ["y", "z"] })).unwrap()[0]["id"].as_u64().unwrap();
+        // The planned t test with another setting is the plan changed; under a case selection, too (PS-204, PS-208).
+        let welch = s.handle("ttest_independent", json!({ "test_variables": ["y"], "grouping_variable": "g", "groups": [1, 2], "level": 0.99 })).unwrap()[0]["id"].as_u64().unwrap();
+        s.handle("set_data_settings", json!({ "filter": "z >= 2" })).unwrap();
+        let subset = s.handle("ttest_independent", json!({ "test_variables": ["y"], "grouping_variable": "g", "groups": [1, 2] })).unwrap()[0]["id"].as_u64().unwrap();
         let v = s.handle("plan_get", json!({})).unwrap();
         let status = |id: u64| v["results"].as_array().unwrap().iter().find(|r| r["id"] == id).unwrap()["status"].as_str().unwrap().to_string();
-        assert_eq!((status(early), status(planned), status(other), status(explore), status(later)), ("before_plan".into(), "planned".into(), "amended".into(), "exploratory".into(), "amended".into()));
+        assert_eq!((status(early), status(planned), status(other), status(explore), status(later)), ("before_plan".into(), "planned".into(), "exploratory".into(), "exploratory".into(), "amended".into()));
+        let v = s.handle("plan_get", json!({})).unwrap();
+        let status = |id: u64| v["results"].as_array().unwrap().iter().find(|r| r["id"] == id).unwrap()["status"].as_str().unwrap().to_string();
+        assert_eq!((status(welch), status(subset)), ("changed".into(), "changed".into()));
         assert_eq!(v["plans"].as_array().unwrap().len(), 2);
         // The plan isn't a data change: the history script leaves it out, and the export says it.
         assert!(!crate::script::from_history(&s).unwrap().contains("plan "));
@@ -445,6 +511,11 @@ mod tests {
         use base64::Engine as _;
         let text = String::from_utf8(base64::engine::general_purpose::STANDARD.decode(html["base64"].as_str().unwrap()).unwrap()).unwrap();
         assert!(text.contains("Exploratory: not in the plan") && text.contains("Planned analysis"), "the export labels the results");
+        // Each label sits under its own result's heading, not above it where it reads as the previous result's (PS-204).
+        let planned_at = text.find("Planned analysis").unwrap();
+        let heading_before = text[..planned_at].rfind("<h2>").unwrap();
+        assert!(text[heading_before..planned_at].contains("Independent") || text[heading_before..planned_at].contains("t Test") || text[heading_before..planned_at].contains("t test"), "{}", &text[heading_before..planned_at]);
+        assert!(!text[heading_before..planned_at].contains("<section>"), "the label follows the heading inside its section");
     }
 
     #[test]
@@ -490,8 +561,21 @@ mod tests {
         let order: Vec<u64> = r["results"].as_array().unwrap().iter().map(|o| o["id"].as_u64().unwrap()).collect();
         let made = r["ids"][0].as_u64().unwrap();
         assert_eq!(order[1], made, "right after the original: {order:?}");
+        // The rank tests offer trimmed means in turn, and each remedy runs (PS-199).
+        let keys_of = |s: &mut crate::Session, id: u64| -> Vec<String> { s.handle("remedies", json!({ "id": id })).unwrap().as_array().unwrap().iter().filter_map(|r| r["key"].as_str().map(str::to_string)).collect() };
+        assert_eq!(keys_of(&mut s, made), ["yuen"]);
+        s.handle("sensitivity", json!({ "id": made, "remedy": "yuen" })).unwrap();
+        let kw = s.handle("kruskal", json!({ "dependent": ["y"], "factor": "g" })).unwrap()[0]["id"].as_u64().unwrap();
+        assert_eq!(keys_of(&mut s, kw), ["trimmed_anova"]);
+        s.handle("sensitivity", json!({ "id": kw, "remedy": "trimmed_anova" })).unwrap();
         let p = s.project().unwrap();
         let res = p.results.iter().find(|x| u64::from(x.id) == made).unwrap();
         assert!(notes_for(p, res).iter().any(|n| n.starts_with("Sensitivity analysis for result")));
+        // With a plan, a remedy is labeled a sensitivity analysis, not exploratory, and says so once (PS-204).
+        s.handle("plan_set", json!({ "text": r#"ttest_independent {"test_variables": ["y"], "grouping_variable": "g", "groups": [1, 2]}"# })).unwrap();
+        let p = s.project().unwrap();
+        let res = p.results.iter().find(|x| u64::from(x.id) == made).unwrap();
+        assert_eq!(plan_status(p, res), Some("sensitivity"));
+        assert!(!notes_for(p, res).iter().any(|n| n.contains("Exploratory") || n == "Sensitivity analysis."), "{:?}", notes_for(p, res));
     }
 }

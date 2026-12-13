@@ -46,6 +46,7 @@ struct ResultOut {
     before: Vec<BlockOut>,
     title: String,
     cases: String,
+    notes: Vec<Vec<Run>>,
     warnings: Vec<String>,
     tables: Vec<TableOut>,
     figures: Vec<FigureOut>,
@@ -124,6 +125,7 @@ fn document(header: &Header, items: &[Item]) -> Doc {
                 before: blocks(&it.before),
                 title: b.title.clone(),
                 cases: cases_line(b),
+                notes: it.notes.iter().map(|n| runs(n)).collect(),
                 warnings,
                 tables,
                 figures,
@@ -285,7 +287,7 @@ mod tests {
     #[test]
     fn writes_a_tagged_pdf_ua_file_whatever_the_text() {
         let b = bundle();
-        let items = [Item { bundle: &b, paragraph: Some("*t*(9) = 2.10, *p* = .049, *d*<sub>z</sub> = 0.45"), stale: true, ai_model: None, images: Vec::new(), parts: Default::default(), before: Vec::new() }];
+        let items = [Item { bundle: &b, paragraph: Some("*t*(9) = 2.10, *p* = .049, *d*<sub>z</sub> = 0.45"), stale: true, ai_model: None, images: Vec::new(), parts: Default::default(), before: Vec::new(), notes: vec!["Planned analysis.".into()] }];
         let header = Header { title: "study: Output".into(), source: Some("study.csv".into()), date: "November 11, 2026".into(), after: Vec::new() };
         let bytes = pdf(&header, &items).unwrap();
         assert!(bytes.starts_with(b"%PDF-"));

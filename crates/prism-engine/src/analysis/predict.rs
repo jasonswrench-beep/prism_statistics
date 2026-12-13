@@ -578,10 +578,12 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         ("".to_string(), logl.iter().zip(cvm.iter().zip(&cvsd)).map(|(a, (c, s))| (*a, c - s)).collect()),
     ];
     let alt = format!("Cross-validated {} against log λ; it is lowest at log λ = {} and the one-SE choice is log λ = {}.", err_name.to_lowercase(), apa::num(logl[imin], 2), apa::num(logl[i1se], 2));
-    b.charts.push(chart::Chart { id: "cv".into(), title: "Cross-validation curve".into(), svg: chart::scatter_curves(&[], &curves, "log λ", &format!("CV {}", err_name.to_lowercase()), &alt), alt });
+    b.charts.push(chart::Chart { id: "cv".into(), title: "Cross-validation curve".into(), svg: chart::curves_marked(&curves, "log λ", &format!("CV {}", err_name.to_lowercase()), &alt, &[(logl[imin], "λ min".to_string()), (logl[i1se], "λ 1SE".to_string())], chart::CurveNames::Legend), alt });
     let paths: Vec<(String, Vec<(f64, f64)>)> = (1..=p).map(|j| (names[j].clone(), logl.iter().zip(&fit_path).map(|(a, bs)| (*a, bs[j])).collect())).collect();
-    let alt2 = format!("Standardized coefficient paths of {p} predictors against log λ: each shrinks toward zero as λ grows.");
-    b.charts.push(chart::Chart { id: "path".into(), title: "Coefficient paths".into(), svg: chart::scatter_curves(&[], &paths, "log λ", "Standardized coefficient", &alt2), alt: alt2 });
+    let named = if p > 10 { " The ten paths furthest from zero at the smallest λ are named at their left ends; the coefficient table gives every predictor." } else { "" };
+    let alt2 = format!("Standardized coefficient paths of {p} predictors against log λ: each shrinks toward zero as λ grows; dotted lines mark λ min and λ 1SE.{named}");
+    // Many paths: names at the curves' left ends instead of a legend box over the plot (PS-120).
+    b.charts.push(chart::Chart { id: "path".into(), title: "Coefficient paths".into(), svg: chart::curves_marked(&paths, "log λ", "Standardized coefficient", &alt2, &[(logl[imin], "λ min".to_string()), (logl[i1se], "λ 1SE".to_string())], if p > 8 { chart::CurveNames::LeftEnd } else { chart::CurveNames::Legend }), alt: alt2 });
     if chosen == 0 {
         b.diagnostics.push(Diagnostic { id: "null".into(), title: "No predictive signal".into(), state: DiagnosticState::ReviewNeeded, message: "The chosen λ removes every predictor: by cross-validation, none of them improves prediction over the mean.".into() });
     }

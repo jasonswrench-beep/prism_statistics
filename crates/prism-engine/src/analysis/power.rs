@@ -18,7 +18,7 @@ use prismqda_stats::dist::{beta_inc_pair, norm_cdf, norm_quantile, t_quantile};
 use prismqda_stats::noncentral::t_cdf_noncentral;
 
 pub const METHOD_ID: &str = "power";
-pub const METHOD_VERSION: u32 = 1;
+pub const METHOD_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -40,6 +40,8 @@ pub enum Solve {
     N,
     /// The power a given sample size has.
     Power,
+    /// Sensitivity: the smallest effect a given sample size detects with the power asked for.
+    Effect,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -75,6 +77,24 @@ pub struct Spec {
     /// For solving power: the sample size (per group for the independent t test, ANOVA and two proportions).
     #[serde(default)]
     pub n: Option<usize>,
+    /// Where the effect size comes from. Power computed from the effect a finished study found ("observed" or post
+    /// hoc power) is only a restatement of its p value, so the Checks say so.
+    #[serde(default)]
+    pub effect_source: EffectSource,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum EffectSource {
+    /// Not said.
+    #[default]
+    Unstated,
+    /// Earlier studies or a meta-analysis.
+    Prior,
+    /// The smallest effect that would matter in practice.
+    Smallest,
+    /// The effect this same study found once its data were in.
+    ThisStudy,
 }
 
 fn default_alpha() -> f64 {
@@ -83,6 +103,32 @@ fn default_alpha() -> f64 {
 
 fn default_power() -> f64 {
     0.80
+}
+
+/// The confidence interval for the noncentrality of an observed F (Steiger's method): the λ whose noncentral F puts
+/// the observed value at the upper and lower tail points. A bound that no λ ≥ 0 reaches is 0.
+pub fn f_ncp_interval(f: f64, d1: f64, d2: f64, level: f64) -> (f64, f64) {
+    let solve = |target: f64| -> f64 {
+        // P(F' <= f) falls as λ grows; at λ = 0 it is the central probability.
+        if f_cdf_noncentral(f, d1, d2, 0.0) <= target {
+            return 0.0;
+        }
+        let mut hi = (d1 * f).max(1.0);
+        while f_cdf_noncentral(f, d1, d2, hi) > target && hi < 1e7 {
+            hi *= 2.0;
+        }
+        let mut lo = 0.0;
+        for _ in 0..200 {
+            let mid = (lo + hi) / 2.0;
+            if f_cdf_noncentral(f, d1, d2, mid) > target { lo = mid } else { hi = mid }
+            if hi - lo < 1e-10 * hi.max(1.0) {
+                break;
+            }
+        }
+        (lo + hi) / 2.0
+    };
+    let a = (1.0 - level) / 2.0;
+    (solve(1.0 - a), solve(a))
 }
 
 /// P(F' <= x) for the noncentral F with noncentrality `lambda`: the Poisson mixture of central (beta) distributions.
@@ -117,6 +163,69 @@ pub fn f_cdf_noncentral(x: f64, d1: f64, d2: f64, lambda: f64) -> f64 {
         j -= 1;
     }
     total.min(1.0)
+}
+
+/// The noncentral chi-square CDF with noncentrality `lambda`: a Poisson(λ/2) mixture of central chi-squares (R's
+/// `pchisq(x, df, ncp)`).
+pub fn chisq_cdf_noncentral(x: f64, df: f64, lambda: f64) -> f64 {
+    if x <= 0.0 {
+        return 0.0;
+    }
+    let half = lambda / 2.0;
+    if half == 0.0 {
+        return prismqda_stats::dist::gamma_p(df / 2.0, x / 2.0);
+    }
+    let mode = half.floor() as i64;
+    let term = |j: i64| (-half + j as f64 * half.ln() - prismqda_stats::dist::ln_gamma(j as f64 + 1.0)).exp() * prismqda_stats::dist::gamma_p(df / 2.0 + j as f64, x / 2.0);
+    let mut total = term(mode);
+    let mut j = mode + 1;
+    loop {
+        let t = term(j);
+        total += t;
+        if (t < 1e-17 && j > mode + 10) || j > mode + 100_000 {
+            break;
+        }
+        j += 1;
+    }
+    let mut j = mode - 1;
+    while j >= 0 {
+        let t = term(j);
+        total += t;
+        if t < 1e-17 && j < mode - 10 {
+            break;
+        }
+        j -= 1;
+    }
+    total.min(1.0)
+}
+
+/// The noncentrality λ at which a chi-square of `df` has CDF `target` at `x` (the CDF falls as λ grows); 0 when even
+/// λ = 0 gives less. Used for the intervals of Cramér's V.
+pub fn chisq_ncp_for(x: f64, df: f64, target: f64) -> f64 {
+    let cdf = |l: f64| chisq_cdf_noncentral(x, df, l);
+    if cdf(0.0) <= target {
+        return 0.0;
+    }
+    let mut hi = x.max(1.0);
+    while cdf(hi) > target {
+        hi *= 2.0;
+        if hi > 1e9 {
+            return hi;
+        }
+    }
+    let mut lo = 0.0;
+    for _ in 0..200 {
+        let mid = 0.5 * (lo + hi);
+        if cdf(mid) > target {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+        if hi - lo < 1e-10 * hi.max(1.0) {
+            break;
+        }
+    }
+    0.5 * (lo + hi)
 }
 
 /// The F distribution's quantile, by bisection on its CDF.
@@ -252,17 +361,55 @@ fn symbol(t: Test) -> &'static str {
     }
 }
 
+/// Sensitivity: the smallest standardized effect that `n` (per group where there are groups) detects with `target`
+/// power, by bisection (power rises with the effect).
+fn solve_effect(test: Test, n: usize, alpha: f64, target: f64, k: usize) -> Option<f64> {
+    let top = match test {
+        Test::Correlation => 0.9999,
+        Test::OneProportion | Test::TwoProportions => std::f64::consts::PI,
+        _ => 20.0,
+    };
+    let pw = |e: f64| power_at(test, n, e, alpha, k).map(|p| p.power);
+    if pw(top)? < target {
+        return None;
+    }
+    let (mut lo, mut hi) = (1e-9, top);
+    for _ in 0..200 {
+        let mid = 0.5 * (lo + hi);
+        if pw(mid)? < target {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+        if hi - lo < 1e-12 {
+            break;
+        }
+    }
+    Some(0.5 * (lo + hi))
+}
+
 pub fn run(spec: &Spec) -> Result<ResultBundle> {
     let bad = |m: &str| Err(Error::Invalid(m.into()));
     if !(spec.alpha > 0.0 && spec.alpha < 0.5) {
         return bad("Alpha must be between 0 and .5.");
     }
-    if spec.solve_for == Solve::N && !(spec.power > spec.alpha && spec.power < 1.0) {
+    if matches!(spec.solve_for, Solve::N | Solve::Effect) && !(spec.power > spec.alpha && spec.power < 1.0) {
         return bad("The power asked for must be above alpha and below 1.");
     }
     let mut k = 2;
-    // The standardized effect, and how it was given.
-    let (es, given) = match (spec.test, spec.effect_size) {
+    let grouped = matches!(spec.test, Test::Independent | Test::Anova | Test::TwoProportions);
+    // The standardized effect, and how it was given (or, in a sensitivity analysis, found).
+    let (es, given) = if spec.solve_for == Solve::Effect {
+        if spec.test == Test::Anova {
+            k = spec.groups.or(spec.means.as_ref().map(Vec::len)).ok_or(Error::Invalid("Give the number of groups.".into()))?;
+            if k < 2 {
+                return bad("ANOVA needs at least two groups.");
+            }
+        }
+        let n = spec.n.ok_or(Error::Invalid(format!("Give the sample size{}.", if grouped { " per group" } else { "" })))?;
+        let e = solve_effect(spec.test, n, spec.alpha, spec.power, k).ok_or(Error::Invalid("That sample size is too small for this test to reach that power with any effect.".into()))?;
+        (e, format!("by solving for the smallest Cohen's {} that {} {} detect with the power asked for", symbol(spec.test), n, if grouped { "cases per group" } else { "cases" }))
+    } else { match (spec.test, spec.effect_size) {
         (Test::Anova, _) => {
             if let Some(m) = &spec.means {
                 let sd = spec.sd.ok_or(Error::Invalid("Give the SD within each group along with the group means.".into()))?;
@@ -299,7 +446,7 @@ pub fn run(spec: &Spec) -> Result<ResultBundle> {
         }
         (Test::Correlation, None) => return bad("Give the expected correlation."),
         (_, Some(e)) => (e, format!("as Cohen's {}", symbol(spec.test))),
-    };
+    } };
     if !es.is_finite() || es == 0.0 {
         return bad("The effect size must be a number other than zero.");
     }
@@ -307,10 +454,9 @@ pub fn run(spec: &Spec) -> Result<ResultBundle> {
         return bad("A correlation must be between −1 and 1.");
     }
     let es_abs = es.abs();
-    let grouped = matches!(spec.test, Test::Independent | Test::Anova | Test::TwoProportions);
     let point = match spec.solve_for {
         Solve::N => solve_n(spec.test, es_abs, spec.alpha, spec.power, k).ok_or(Error::Invalid("No sample size up to 100 million reaches that power; the effect is too small.".into()))?,
-        Solve::Power => {
+        Solve::Power | Solve::Effect => {
             let n = spec.n.ok_or(Error::Invalid(format!("Give the sample size{}.", if grouped { " per group" } else { "" })))?;
             power_at(spec.test, n, es_abs, spec.alpha, k).ok_or(Error::Invalid("That sample size is too small for this test.".into()))?
         }
@@ -331,11 +477,12 @@ pub fn run(spec: &Spec) -> Result<ResultBundle> {
     let title = match spec.solve_for {
         Solve::N => format!("Power Analysis: sample size for {}", with_article(test_name(spec.test))),
         Solve::Power => format!("Power Analysis: power of {}", with_article(test_name(spec.test))),
+        Solve::Effect => format!("Power Analysis: smallest detectable effect for {}", with_article(test_name(spec.test))),
     };
     let mut b = common::bundle(METHOD_ID, METHOD_VERSION, title, serde_json::to_value(spec).expect("a spec always serializes"), CaseAccounting::default(), note);
     set_text(&mut b, "test", test_name(spec.test));
     set_text(&mut b, "symbol", sym);
-    set_text(&mut b, "solve_for", if spec.solve_for == Solve::N { "n" } else { "power" });
+    set_text(&mut b, "solve_for", match spec.solve_for { Solve::N => "n", Solve::Power => "power", Solve::Effect => "effect" });
     set(&mut b, "effect", es);
     set(&mut b, "alpha", spec.alpha);
     set(&mut b, "target_power", spec.power);
@@ -351,7 +498,7 @@ pub fn run(spec: &Spec) -> Result<ResultBundle> {
     if spec.test == Test::Anova {
         rows.push(vec![text("Groups"), count(k)]);
     }
-    if spec.solve_for == Solve::N {
+    if spec.solve_for != Solve::Power {
         rows.push(vec![text("Power asked for"), num(spec.power, 3)]);
     }
     if grouped {
@@ -378,6 +525,21 @@ pub fn run(spec: &Spec) -> Result<ResultBundle> {
         }
     }
     b.tables.push(Table { id: "curve".into(), title: "Power at other sample sizes".into(), columns: vec![if grouped { "N per group".into() } else { "N".into() }, "Total N".into(), "Power".into()], rows: curve, footnotes: Vec::new() });
+    match (spec.effect_source, spec.solve_for) {
+        (EffectSource::ThisStudy, Solve::Power) => b.diagnostics.push(Diagnostic {
+            id: "observed_power".into(),
+            title: "Observed (post hoc) power".into(),
+            state: DiagnosticState::ReviewNeeded,
+            message: "The effect size is the one this study found, so this is observed power: it follows directly from the study's own p value (a result with p near .05 always has power near .50) and says nothing the p value doesn't. To say what the study could detect, solve for the effect size it had 80% power to find from the smallest effect that would matter (or report the confidence interval of the effect). For a replication, solving for N from this effect is fine, though an effect from one study is usually too large.".into(),
+        }),
+        (EffectSource::ThisStudy, _) => b.diagnostics.push(Diagnostic {
+            id: "observed_power".into(),
+            title: "Observed (post hoc) power".into(),
+            state: DiagnosticState::NotAssessed,
+            message: "The effect size is the one a study found. Planning a new study on it is reasonable, but a single study's effect tends to be larger than the true one, so the N may be too small; a smaller effect, such as the lower end of its confidence interval, is safer.".into(),
+        }),
+        _ => {}
+    }
     b.diagnostics.push(Diagnostic { id: "effect".into(), title: "Effect size".into(), state: DiagnosticState::NotAssessed, message: "The answer is only as good as the effect size it assumes. Base it on earlier studies or the smallest effect that would matter in practice, not on a label like \"medium\" or on the effect a finished study found.".into() });
     if spec.solve_for == Solve::N && point.total > 0 {
         b.diagnostics.push(Diagnostic { id: "attrition".into(), title: "Missing data and dropout".into(), state: DiagnosticState::NotAssessed, message: "This is the number of complete cases needed. Recruit more to allow for dropout and missing answers.".into() });

@@ -23,7 +23,7 @@ Choose **Analyze › Compare Means › One-Way ANOVA**. Put numeric outcomes in 
 ## What you get
 - **Descriptive statistics** for each group.
 - **Analysis of variance**: F, df and p. A small p value says at least one group mean differs.
-- **Effect size**: omega squared (less biased) and eta squared, the share of variance explained by group.
+- **Effect size**: omega squared (less biased) and eta squared, the share of variance explained by group, each with a confidence interval from the noncentral F distribution (Steiger's method). A lower bound of 0 means the data are compatible with no effect.
 - An **Equal spread** check using Levene's test (Brown-Forsythe version). The test is never switched for you.
 - **Multiple comparisons** and **Planned contrasts** when asked, plus optional means and residual plots.
 

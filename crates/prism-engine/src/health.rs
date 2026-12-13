@@ -112,7 +112,9 @@ fn distinct(vals: &[f64]) -> usize {
 
 fn id_like_name(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
-    n == "id" || n.ends_with("_id") || n.ends_with("id") && n.len() <= 6 || n.starts_with("id_") || ["key", "case", "caseid", "respondent", "participant", "subject", "pid", "sid", "record"].contains(&n.as_str())
+    // A name in camel case ending in Id or ID (ResponseId, StudentID): a lowercase letter, then the suffix.
+    let camel = [name.strip_suffix("Id"), name.strip_suffix("ID")].into_iter().flatten().any(|stem| stem.chars().last().is_some_and(|c| c.is_ascii_lowercase()));
+    n == "id" || n.ends_with("_id") || n.ends_with(".id") || n.ends_with("id") && n.len() <= 6 || camel || n.starts_with("id_") || ["key", "case", "caseid", "respondent", "responseid", "participant", "subject", "pid", "sid", "record"].contains(&n.as_str())
 }
 
 /// Common codes for "missing" in survey data.
@@ -549,4 +551,23 @@ pub fn paste(ds: &mut Dataset, row: usize, name: &str, text: &str, apply: bool) 
         }
     }
     Ok(plan)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn identifier_names() {
+        for n in ["id", "ResponseId", "StudentID", "participant_id", "pid"] {
+            assert!(id_like_name(n), "{n}");
+        }
+        for n in ["score", "Rapids", "Paidup"] {
+            assert!(!id_like_name(n), "{n}");
+        }
+        // Unique whole numbers not in a run, under a name such as ResponseId.
+        let vals: Vec<f64> = (0..50).map(|i| (1000 + i * 37) as f64).collect();
+        assert!(looks_like_identifier("ResponseId", &vals));
+        assert!(!looks_like_identifier("income", &vals));
+    }
 }

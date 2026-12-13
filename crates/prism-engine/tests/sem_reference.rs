@@ -278,6 +278,17 @@ fn reliability_and_validity() {
     assert_eq!(n, 12);
 }
 
+/// The paragraph names the grouping variable, with a label that differs in quotes (PS-151).
+#[test]
+fn invariance_paragraph_names_the_group_variable() {
+    let mut hs = data("holzinger.csv");
+    let spec = serde_json::from_value(serde_json::json!({ "model": HS, "group": "school" })).unwrap();
+    assert!(paragraph(&sem::invariance::run(&hs, &spec).unwrap()).unwrap().starts_with("Measurement invariance across school was tested"));
+    hs.variable_mut("school").unwrap().label = "Where the pupils go to school".into();
+    let text = paragraph(&sem::invariance::run(&hs, &spec).unwrap()).unwrap();
+    assert!(text.starts_with("Measurement invariance across the groups of school (\"Where the pupils go to school\") was tested"), "{text}");
+}
+
 #[test]
 fn measurement_invariance() {
     let hs = data("holzinger.csv");
@@ -291,6 +302,11 @@ fn measurement_invariance() {
     assert_eq!(b.number("steps"), Some(4.0));
     let text = paragraph(&b).unwrap();
     assert!(text.contains("metric invariance was not rejected (Δχ²(6) = 8.19, *p* = .224; ΔCFI = −.002") && text.contains("scalar invariance was rejected"), "{text}");
+    // The checks (PS-198): the configural model fits poorly by the usual cut-offs (lavaan: CFI .923, RMSEA .097), and
+    // CFI drops by more than .010 at the scalar step.
+    let check = |id: &str| b.diagnostics.iter().find(|d| d.id == id).unwrap();
+    assert_eq!(check("baseline").state, prism_engine::result::DiagnosticState::ReviewNeeded, "{}", check("baseline").message);
+    assert!(check("steps").message.contains("not the scalar (equal loadings and intercepts) one"), "{}", check("steps").message);
     for (k, step) in ["configural", "metric", "scalar", "strict"].iter().enumerate() {
         let key = format!("step.{}", k + 1);
         close(b.number(&format!("{key}.chisq")).unwrap(), &format!("mg{step}.fit.chisq"), 1e-8);
@@ -465,6 +481,9 @@ s =~ 0*t1 + 1*t2 + 2*t3 + 3*t4";
     assert!(compare(&b, "lgm", 1e-6, 1e-5) > 70);
     assert_eq!(b.title, "Latent Growth Model");
     assert!(paragraph(&b).unwrap().starts_with("A latent growth model was estimated by maximum likelihood"));
+    // Growth factors are not measured constructs: no composite reliability, AVE or HTMT (PS-151).
+    assert!(b.number("rel.omega.i").is_none() && b.number("rel.omega.s").is_none() && !b.tables.iter().any(|t| t.id.contains("htmt")), "{:?}", b.tables.iter().map(|t| &t.id).collect::<Vec<_>>());
+    assert!(!paragraph(&b).unwrap().contains("Composite reliability"));
     let b = fit(&g, serde_json::json!({ "model": format!("{lg}
 i + s ~ x1 + x2
 t1 ~ c1
@@ -484,7 +503,7 @@ fn two_level_models() {
     assert!(b.number("fit.chisq").unwrap() <= r()["ml.fit.chisq"].as_f64().unwrap() + 1e-9);
     assert!(compare(&b, "ml", 2e-4, 2e-4) > 100);
     let text = paragraph(&b).unwrap();
-    assert!(text.starts_with("A two-level structural equation model was estimated by maximum likelihood (*N* = 2500 in 200 clusters)"), "{text}");
+    assert!(text.starts_with("A two-level structural equation model was estimated by maximum likelihood (*N* = 2,500 in 200 clusters)"), "{text}");
     assert_eq!(b.charts.len(), 2);
     let b = fit(&d, serde_json::json!({ "model": "level: 1\n  fw =~ y1 + y2 + y3\nlevel: 2\n  fb =~ y1 + y2 + y3", "cluster": "cluster" }));
     assert!(compare(&b, "mlcfa", 2e-4, 2e-4) > 40);

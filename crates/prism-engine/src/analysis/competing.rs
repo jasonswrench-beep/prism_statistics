@@ -22,10 +22,10 @@ use crate::apa;
 use crate::chart::{self, Chart};
 use crate::error::{Error, Result};
 use crate::model::Dataset;
-use crate::result::{Cell, ResultBundle, Table};
+use crate::result::{Cell, Diagnostic, DiagnosticState, ResultBundle, Table};
 
 pub const METHOD_ID: &str = "surv.competing";
-pub const METHOD_VERSION: u32 = 2;
+pub const METHOD_VERSION: u32 = 3;
 
 fn d_level() -> f64 {
     0.95
@@ -49,6 +49,9 @@ pub struct Spec {
     pub factors: Vec<Factor>,
     #[serde(default = "d_level")]
     pub level: f64,
+    /// The times the cumulative incidence table gives (PS-164); empty, each quarter of the follow-up.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub times: Vec<f64>,
 }
 
 /// 0 censored, 1 the event, 2 a competing event.
@@ -71,6 +74,35 @@ pub fn cumulative_incidence(d: &[Obs]) -> Vec<(f64, usize, usize, usize, f64, f6
         out.push((t, n, d1, d2, f1, f2));
     }
     out
+}
+
+/// The cumulative incidences at time `at` with their standard errors (PS-164): (at risk, F1, SE1, F2, SE2). The SE is
+/// survival's for a multi-state survfit: the infinitesimal jackknife, the square root of the summed squared derivatives
+/// of the Aalen-Johansen estimate with respect to each case's weight, carried through the product exactly.
+pub fn incidence_at(d: &[Obs], at: f64) -> (usize, f64, f64, f64, f64) {
+    let mut times: Vec<f64> = d.iter().filter(|o| o.1 > 0 && o.0 <= at).map(|o| o.0).collect();
+    times.sort_by(f64::total_cmp);
+    times.dedup();
+    let n = d.len();
+    let (mut s, mut f1, mut f2) = (1.0, 0.0, 0.0);
+    let (mut ds, mut df1, mut df2) = (vec![0.0; n], vec![0.0; n], vec![0.0; n]);
+    for t in times {
+        let nr = d.iter().filter(|o| o.0 >= t).count() as f64;
+        let d1 = d.iter().filter(|o| o.0 == t && o.1 == 1).count() as f64;
+        let d2 = d.iter().filter(|o| o.0 == t && o.1 == 2).count() as f64;
+        for (i, o) in d.iter().enumerate() {
+            let dn = if o.0 >= t { 1.0 } else { 0.0 };
+            let (e1, e2) = (if o.0 == t && o.1 == 1 { 1.0 } else { 0.0 }, if o.0 == t && o.1 == 2 { 1.0 } else { 0.0 });
+            df1[i] += ds[i] * d1 / nr + s * (e1 / nr - d1 * dn / (nr * nr));
+            df2[i] += ds[i] * d2 / nr + s * (e2 / nr - d2 * dn / (nr * nr));
+            ds[i] = ds[i] * (1.0 - (d1 + d2) / nr) + s * (-(e1 + e2) / nr + (d1 + d2) * dn / (nr * nr));
+        }
+        f1 += s * d1 / nr;
+        f2 += s * d2 / nr;
+        s *= 1.0 - (d1 + d2) / nr;
+    }
+    let se = |v: &[f64]| v.iter().map(|x| x * x).sum::<f64>().sqrt();
+    (d.iter().filter(|o| o.0 >= at).count(), f1, se(&df1), f2, se(&df2))
 }
 
 /// The censoring distribution G(t) as a step function: (time, G just after it), censoring counted after events at
@@ -222,6 +254,9 @@ pub(crate) fn fine_gray(d: &[Obs], x: &[Vec<f64>]) -> Option<FineGray> {
 
 pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     check_level(spec.level)?;
+    if spec.times.iter().any(|t| !t.is_finite() || *t < 0.0) {
+        return Err(Error::Invalid("The times for the table must be numbers of zero or more.".into()));
+    }
     if spec.events.is_empty() || spec.competing.is_empty() {
         return Err(Error::Invalid("Give the status codes of the event studied and of the competing events.".into()));
     }
@@ -307,13 +342,20 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
             set(&mut b, format!("cif.{key}.{j}.event"), c.4);
             set(&mut b, format!("cif.{key}.{j}.competing"), c.5);
         }
-        // A row at each quarter of the follow-up.
+        // A row at each time asked for, or at each quarter of the follow-up; the event's incidence with its interval on
+        // the log scale, as survival's survfit (PS-164).
         let tmax = part.iter().map(|o| o.0).fold(0.0, f64::max);
-        for q in [0.25, 0.5, 0.75, 1.0] {
-            let at = tmax * q;
-            let c = ci.iter().take_while(|c| c.0 <= at).last();
-            few_at_risk |= part.iter().filter(|o| o.0 >= at).count() < 10;
-            rows.push(vec![text(label), num(at, 2), count(part.iter().filter(|o| o.0 >= at).count()), num(c.map_or(0.0, |c| c.4), 3), num(c.map_or(0.0, |c| c.5), 3)]);
+        let ats: Vec<f64> = if spec.times.is_empty() { [0.25, 0.5, 0.75, 1.0].iter().map(|q| tmax * q).collect() } else { spec.times.clone() };
+        let z = norm_quantile(1.0 - (1.0 - spec.level) / 2.0);
+        for (q, at) in ats.iter().enumerate() {
+            let (risk, e1, se1, e2, se2) = incidence_at(part, *at);
+            let (lo, hi) = if e1 > 0.0 && se1 > 0.0 { (e1 * (-z * se1 / e1).exp(), (e1 * (z * se1 / e1).exp()).min(1.0)) } else { (e1, e1) };
+            few_at_risk |= risk < 10;
+            let k = format!("cif.{key}.at.{}", q + 1);
+            for (f, v) in [("time", *at), ("risk", risk as f64), ("event", e1), ("event.se", se1), ("event.lower", lo), ("event.upper", hi), ("competing", e2), ("competing.se", se2)] {
+                set(&mut b, format!("{k}.{f}"), v);
+            }
+            rows.push(vec![text(label), num(*at, 2), count(risk), num(e1, 3), num(lo, 3), num(hi, 3), num(e2, 3)]);
         }
         let mut pts = vec![(0.0, 0.0)];
         for c in &ci {
@@ -327,10 +369,10 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     b.tables.push(Table {
         id: "cif".into(),
         title: "Cumulative incidence".into(),
-        columns: vec!["Group".into(), t_label.clone(), "At risk".into(), "Event".into(), "Competing events".into()],
+        columns: vec!["Group".into(), t_label.clone(), "At risk".into(), "Event".into(), format!("{} CI lower", level_text(spec.level)), format!("{} CI upper", level_text(spec.level)), "Competing events".into()],
         rows,
         footnotes: {
-            let mut f = vec![format!("The probability of having had the event (or a competing event) by each time (each quarter of the follow-up), from the Aalen-Johansen estimator. {n1} cases had the event and {n2} a competing event; the rest were censored. Unlike 1 − Kaplan-Meier, it doesn't count the competing events as censoring.")];
+            let mut f = vec![format!("The probability of having had the event (or a competing event) by each time ({}), from the Aalen-Johansen estimator; the event's interval is on the log scale with the infinitesimal-jackknife standard error, as R's survival::survfit. {n1} cases had the event and {n2} a competing event; the rest were censored. Unlike 1 − Kaplan-Meier, it doesn't count the competing events as censoring.", if spec.times.is_empty() { "each quarter of the follow-up" } else { "the times asked for" })];
             if few_at_risk {
                 f.push("Rows with fewer than 10 cases at risk rest on few cases: read them with care.".into());
             }
@@ -339,7 +381,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     });
     let tmax = obs.iter().map(|o| o.0).fold(0.0, f64::max);
     let alt = format!("Cumulative incidence of the event over {t_label}{}, ending at {}.", spec.group.as_ref().map_or(String::new(), |_| " by group".into()), parts.iter().zip(&curves).map(|(p, c)| format!("{} {}", p.0, apa::num(c.1.last().map_or(0.0, |x| x.1), 2))).collect::<Vec<_>>().join(", "));
-    b.charts.push(Chart { id: "cif".into(), title: "Cumulative incidence of the event".into(), alt: alt.clone(), svg: chart::scatter_curves(&[(0.0, 0.0), (tmax, 1.0)], &curves, &t_label, "Cumulative incidence", &alt) });
+    b.charts.push(Chart { id: "cif".into(), title: "Cumulative incidence of the event".into(), alt: alt.clone(), svg: chart::curves_in(&[(0.0, 0.0), (tmax, 1.0)], &curves, &t_label, "Cumulative incidence", &alt) });
     if has_x {
         let x: Vec<Vec<f64>> = cols.iter().map(|c| keep.iter().map(|&(k, _)| c[k]).collect()).collect();
         let Some(fg) = fine_gray(&obs, &x) else {
@@ -368,7 +410,18 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
             footnotes: vec!["A subdistribution hazard ratio above 1 means the event's cumulative incidence rises faster with the predictor. It describes the incidence in the presence of the competing events, not the event's own (cause-specific) hazard.".into()],
         });
         let _ = Cell::Empty;
+        // About ten events per predictor keep a regression's estimates stable (PS-198).
+        let per = n1 as f64 / names.len() as f64;
+        let said = format!("{n1} cases had the event, {} per predictor", apa::num(per, 1));
+        b.diagnostics.push(if per < 10.0 {
+            Diagnostic { id: "events".into(), title: "Events per predictor".into(), state: DiagnosticState::ReviewNeeded, message: format!("{said}. With fewer than about 10 the subdistribution hazard ratios can be biased and their intervals unreliable; use fewer predictors.") }
+        } else {
+            Diagnostic { id: "events".into(), title: "Events per predictor".into(), state: DiagnosticState::NoConcernDetected, message: format!("{said}.") }
+        });
+    } else {
+        b.diagnostics.push(Diagnostic { id: "events".into(), title: "Events".into(), state: if n1 < 10 { DiagnosticState::ReviewNeeded } else { DiagnosticState::NoConcernDetected }, message: format!("{n1} cases had the event and {n2} a competing event.{}", if n1 < 10 { " With so few events the incidence curve is imprecise." } else { "" }) });
     }
+    b.diagnostics.push(not_assessed("independent", "Censoring unrelated to the outcome", "The estimates assume that cases censored at a time had the same outlook as those still followed. That can't be tested from the data; consider why follow-up ended."));
     Ok(b)
 }
 

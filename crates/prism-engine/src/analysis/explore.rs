@@ -16,7 +16,7 @@ use crate::model::Dataset;
 use crate::result::{Cell, Diagnostic, DiagnosticState, ResultBundle, Table};
 
 pub const METHOD_ID: &str = "desc.explore";
-pub const METHOD_VERSION: u32 = 1;
+pub const METHOD_VERSION: u32 = 2;
 
 const PERCENTILES: [f64; 7] = [0.05, 0.10, 0.25, 0.50, 0.75, 0.90, 0.95];
 
@@ -32,6 +32,9 @@ pub struct Spec {
     pub normality: bool,
     #[serde(default = "yes")]
     pub plots: bool,
+    /// The five highest and five lowest values of each group, with their case numbers (PS-52).
+    #[serde(default = "yes")]
+    pub extremes: bool,
     #[serde(default = "level95")]
     pub level: f64,
 }
@@ -106,17 +109,17 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<Vec<ResultBundle>> {
 fn run_one(ds: &Dataset, spec: &Spec, name: &str) -> Result<ResultBundle> {
     let yl = ds.variable(name)?.display_name().to_string();
     // The groups: one per category of the factor, or everyone.
-    let (groups, labels, tally, total, fl) = match &spec.factor {
+    let (groups, group_rows, labels, tally, total, fl) = match &spec.factor {
         Some(f) => {
             let s = super::anova_oneway::split(ds, name, f)?;
             let fl = ds.variable(f)?.display_name().to_string();
-            (s.groups, s.levels.iter().map(|l| l.label.clone()).collect::<Vec<_>>(), s.tally, s.total, Some(fl))
+            (s.groups, s.rows, s.levels.iter().map(|l| l.label.clone()).collect::<Vec<_>>(), s.tally, s.total, Some(fl))
         }
         None => {
             let cells = numeric(ds, name)?;
             let mut tally = Tally::default();
-            let v: Vec<f64> = cells.iter().filter(|c| !tally.check(*c, name)).map(|c| c.value().expect("checked")).collect();
-            (vec![v], vec!["All cases".to_string()], tally, cells.len(), None)
+            let (r, v): (Vec<usize>, Vec<f64>) = cells.iter().enumerate().filter(|(_, c)| !tally.check(*c, name)).map(|(i, c)| (i, c.value().expect("checked"))).unzip();
+            (vec![v], vec![r], vec!["All cases".to_string()], tally, cells.len(), None)
         }
     };
     let analyzed: usize = groups.iter().map(Vec::len).sum();
@@ -125,7 +128,13 @@ fn run_one(ds: &Dataset, spec: &Spec, name: &str) -> Result<ResultBundle> {
         Some(f) => format!("Explore: {yl} by {f}"),
         None => format!("Explore: {yl}"),
     };
-    let mut b = common::bundle(METHOD_ID, METHOD_VERSION, title, serde_json::to_value(spec).expect("a spec always serializes"), tally.accounting(total, analyzed), format!("Descriptive statistics{}, with a {lv} t-based interval of the mean, the 5% trimmed mean, skewness (G1) and excess kurtosis (G2) with their standard errors. Percentiles by R's default (type 7). Normality: Shapiro-Wilk (Royston's algorithm, as R's shapiro.test) and Kolmogorov-Smirnov with Lilliefors' correction (as R's nortest::lillie.test). Computed by PrismStatistics.", fl.as_ref().map(|f| format!(" within each group of {f}")).unwrap_or_default()));
+    let mut b = common::bundle(METHOD_ID, METHOD_VERSION, title, serde_json::to_value(spec).expect("a spec always serializes"), tally.accounting(total, analyzed), format!(
+            "Descriptive statistics{}, with a {lv} t-based interval of the mean, the 5% trimmed mean, skewness (G1) and excess kurtosis (G2) with their standard errors.{}{} Computed by PrismStatistics.",
+            fl.as_ref().map(|f| format!(" within each group of {f}")).unwrap_or_default(),
+            // Only what was asked for (PS-56).
+            if spec.percentiles { " Percentiles by R's default (type 7)." } else { "" },
+            if spec.normality { " Normality: Shapiro-Wilk (Royston's algorithm, as R's shapiro.test) and Kolmogorov-Smirnov with Lilliefors' correction (as R's nortest::lillie.test)." } else { "" }
+        ));
     set_text(&mut b, "y.label", yl.clone());
     set(&mut b, "level", spec.level);
     set(&mut b, "k", groups.len() as f64);
@@ -205,6 +214,28 @@ fn run_one(ds: &Dataset, spec: &Spec, name: &str) -> Result<ResultBundle> {
         } else {
             Diagnostic { id: "normality".into(), title: "Normality".into(), state: DiagnosticState::ReviewNeeded, message: format!("Shapiro-Wilk p < .05 for {}. Check the Q-Q plots: with large samples a small departure is often harmless; with small samples a rank-based test may suit better.", apa::series(&non_normal)) }
         });
+    }
+    if spec.extremes {
+        // The five highest and five lowest values in each group, with the case (row) each comes from; ties are listed
+        // case by case, so a value shared by several cases appears for each.
+        let mut erows = Vec::new();
+        for ((g, r), lab) in groups.iter().zip(&group_rows).zip(&labels) {
+            let mut order: Vec<usize> = (0..g.len()).collect();
+            order.sort_by(|&a, &c| g[c].total_cmp(&g[a]).then(r[a].cmp(&r[c])));
+            let k = 5.min(g.len() / 2).max(if g.len() == 1 { 1 } else { 0 });
+            for (side, picks) in [("Highest", order[..k].to_vec()), ("Lowest", order.iter().rev().take(k).copied().collect::<Vec<_>>())] {
+                for (i, &j) in picks.iter().enumerate() {
+                    erows.push(vec![text(if i == 0 { lab.clone() } else { String::new() }), text(if i == 0 { side } else { "" }), count(i + 1), count(r[j] + 1), num(g[j], 3)]);
+                }
+            }
+        }
+        if !erows.is_empty() {
+            let mut cols = vec![if first.is_empty() { "Group".to_string() } else { first.clone() }, "".into(), "Rank".into(), "Case".into(), "Value".into()];
+            if fl.is_none() {
+                cols[0] = String::new();
+            }
+            b.tables.push(Table { id: "extremes".into(), title: "Extreme values".into(), columns: cols, rows: erows, footnotes: vec!["Case is the row number in Data View. A value shared by several cases is listed once for each. These are the most extreme values, not necessarily outliers: compare them with the box plot.".into()] });
+        }
     }
     if spec.plots && !boxes.is_empty() {
         let alt = format!("Box plots of {yl}{}.", fl.as_ref().map(|f| format!(" for each group of {f}")).unwrap_or_default());

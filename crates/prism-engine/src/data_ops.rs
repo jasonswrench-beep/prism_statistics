@@ -79,14 +79,108 @@ pub fn compute(ds: &mut Dataset, target: &str, text: &str, label: Option<&str>, 
     Ok(r)
 }
 
+/// Each `rank(name)` in a formula: (start, end, the variable's name). `rank` takes one variable name, plain or in
+/// backticks; quoted text is skipped. Err when a call holds anything else (PS-11).
+pub fn rank_calls(text: &str) -> Result<Vec<(usize, usize, String)>> {
+    let b = text.as_bytes();
+    let ident = |c: u8| c.is_ascii_alphanumeric() || c == b'.' || c == b'_';
+    let mut found = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            q @ (b'"' | b'\'') => {
+                i += 1;
+                while i < b.len() && b[i] != q {
+                    i += if b[i] == b'\\' { 2 } else { 1 };
+                }
+                i += 1;
+            }
+            b'`' => {
+                i += 1;
+                while i < b.len() && b[i] != b'`' {
+                    i += 1;
+                }
+                i += 1;
+            }
+            _ if text[i..].starts_with("rank") && (i == 0 || !ident(b[i - 1])) && !b.get(i + 4).is_some_and(|c| ident(*c)) => {
+                let start = i;
+                let mut j = i + 4;
+                while j < b.len() && b[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if b.get(j) != Some(&b'(') {
+                    i += 4;
+                    continue;
+                }
+                let close = text[j..].find(')').map(|k| j + k).ok_or_else(|| Error::Invalid("The formula can't be read: rank( is not closed.".into()))?;
+                let inner = text[j + 1..close].trim();
+                let name = inner.strip_prefix('`').and_then(|x| x.strip_suffix('`')).map_or(inner, |x| x);
+                if name.is_empty() || (inner == name && !name.bytes().all(ident)) {
+                    return invalid("rank() takes one variable name, such as rank(score).");
+                }
+                found.push((start, close + 1, name.to_string()));
+                i = close + 1;
+            }
+            _ => i += 1,
+        }
+    }
+    Ok(found)
+}
+
+/// The ranks of a variable's valid values, 1 for the smallest, ties sharing their average rank; a missing value stays
+/// missing (as R's rank(x, na.last = "keep")).
+fn ranks_of(values: &[Value]) -> Vec<Value> {
+    let mut idx: Vec<(usize, f64)> = values.iter().enumerate().filter_map(|(i, v)| match v {
+        Value::Num(x) if x.is_finite() => Some((i, *x)),
+        Value::Bool(b) => Some((i, f64::from(u8::from(*b)))),
+        _ => None,
+    }).collect();
+    idx.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let mut out = vec![Value::Na; values.len()];
+    let mut k = 0;
+    while k < idx.len() {
+        let mut e = k;
+        while e + 1 < idx.len() && idx[e + 1].1 == idx[k].1 {
+            e += 1;
+        }
+        let avg = (k + e) as f64 / 2.0 + 1.0;
+        for item in &idx[k..=e] {
+            out[item.0] = Value::Num(avg);
+        }
+        k = e + 1;
+    }
+    out
+}
+
 /// What Compute would make, without changing the data: the column, worked out as [`compute`] works it out.
 pub fn compute_column(ds: &Dataset, target: &str, text: &str, replace: bool, seed: Option<u64>) -> Result<Column> {
     let n = ds.n_rows();
     // Random draws (random.rs) come in as columns of their own.
     let (text, draws) = crate::random::expand(text, n, seed)?;
-    let f = formula::parse(&crate::dates::expand(ds, &text)?).map_err(|e| Error::Invalid(format!("The formula can't be read: {}.", e.message)))?;
     let mut names: Vec<String> = ds.variables.iter().map(|v| v.name.clone()).collect();
     let mut columns: Vec<Vec<Value>> = (0..ds.variables.len()).map(|i| formula_column(ds, i)).collect();
+    // rank(name) becomes a column of its own, as the random draws do.
+    let mut text = text;
+    let calls = rank_calls(&text)?;
+    if !calls.is_empty() {
+        let mut out = String::new();
+        let mut at = 0;
+        for (k, (start, end, name)) in calls.iter().enumerate() {
+            let i = ds.find(name).ok_or_else(|| Error::Invalid(format!("There is no variable named {name} to rank.")))?;
+            if matches!(ds.columns[i], Column::Text(_)) {
+                return invalid(format!("{name} holds text; rank() ranks numbers."));
+            }
+            let col = format!(".rank{}", k + 1);
+            out.push_str(&text[at..*start]);
+            out.push_str(&format!("`{col}`"));
+            at = *end;
+            names.push(col);
+            columns.push(ranks_of(&columns[i]));
+        }
+        out.push_str(&text[at..]);
+        text = out;
+    }
+    let f = formula::parse(&crate::dates::expand(ds, &text)?).map_err(|e| Error::Invalid(format!("The formula can't be read: {}.", e.message)))?;
     for (name, values) in draws {
         names.push(name);
         columns.push(values.into_iter().map(Value::Num).collect());
@@ -323,4 +417,204 @@ pub fn scale_score(ds: &mut Dataset, spec: &ScaleSpec) -> Result<Report> {
     });
     put(ds, &spec.target, column, Some(&label), spec.replace)?;
     Ok(r)
+}
+
+// ------------------------------------------------------------ Rename, delete and change type (PS-10)
+
+/// Whether a formula (a Select Cases condition) names a variable, plain or in backticks; quoted text doesn't count.
+pub fn formula_names(text: &str, name: &str) -> bool {
+    let b: Vec<char> = text.chars().collect();
+    let ident = |c: char| c.is_alphanumeric() || c == '.' || c == '_';
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            q @ ('"' | '\'') => {
+                i += 1;
+                while i < b.len() && b[i] != q {
+                    i += if b[i] == '\\' { 2 } else { 1 };
+                }
+                i += 1;
+            }
+            '`' => {
+                let start = i + 1;
+                i = start;
+                while i < b.len() && b[i] != '`' {
+                    i += 1;
+                }
+                if b[start..i.min(b.len())].iter().collect::<String>().eq_ignore_ascii_case(name) {
+                    return true;
+                }
+                i += 1;
+            }
+            c if ident(c) => {
+                let start = i;
+                while i < b.len() && ident(b[i]) {
+                    i += 1;
+                }
+                if b[start..i].iter().collect::<String>().eq_ignore_ascii_case(name) {
+                    return true;
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    false
+}
+
+/// Gives a variable a new name; its label, codes and ID stay, so results already made keep pointing at it.
+pub fn rename_variable(ds: &mut Dataset, from: &str, to: &str) -> Result<()> {
+    let to = to.trim();
+    let i = ds.find(from).ok_or_else(|| Error::UnknownVariable(from.to_string()))?;
+    if !crate::model::valid_name(to) {
+        return invalid(format!("\"{to}\" can't be a variable name: start with a letter, then letters, digits or underscores, up to 64 characters."));
+    }
+    if ds.find(to).is_some_and(|j| j != i) {
+        return invalid(format!("There is already a variable named {to}."));
+    }
+    ds.variables[i].name = to.to_string();
+    Ok(())
+}
+
+/// Removes variables and their values.
+pub fn delete_variables(ds: &mut Dataset, names: &[String]) -> Result<()> {
+    if names.is_empty() {
+        return invalid("Choose the variables to delete.");
+    }
+    let mut idx: Vec<usize> = names.iter().map(|n| ds.find(n).ok_or_else(|| Error::UnknownVariable(n.clone()))).collect::<Result<_>>()?;
+    idx.sort_unstable();
+    idx.dedup();
+    for i in idx.into_iter().rev() {
+        ds.variables.remove(i);
+        ds.columns.remove(i);
+    }
+    Ok(())
+}
+
+/// Removes cases by their row numbers (0 for the first); returns how many were removed.
+pub fn delete_cases(ds: &mut Dataset, rows: &[usize]) -> Result<usize> {
+    let n = ds.n_rows();
+    if rows.is_empty() {
+        return invalid("Choose the cases to delete.");
+    }
+    if let Some(r) = rows.iter().find(|r| **r >= n) {
+        return invalid(format!("There is no case {} (the data have {n}).", r + 1));
+    }
+    let mut gone = vec![false; n];
+    for r in rows {
+        gone[*r] = true;
+    }
+    for c in ds.columns.iter_mut() {
+        match c {
+            Column::Numeric(v) => {
+                let mut k = 0;
+                v.retain(|_| { k += 1; !gone[k - 1] });
+            }
+            Column::Text(v) => {
+                let mut k = 0;
+                v.retain(|_| { k += 1; !gone[k - 1] });
+            }
+        }
+    }
+    Ok(gone.iter().filter(|g| **g).count())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ValueType {
+    Numeric,
+    Text,
+}
+
+/// What changing a variable's type did: values kept, and values that could not be read as numbers (left empty), with
+/// the first of them.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct TypeReport {
+    pub converted: usize,
+    pub unreadable: usize,
+    pub example: Option<String>,
+}
+
+/// Makes a variable numeric or text. Numbers become their codes as text (dates their ISO form); text becomes numbers
+/// where it reads as one, and empty where it doesn't. Value labels, missing codes and the date kind go with a change to
+/// text; text that becomes numbers is a scale variable.
+pub fn change_type(ds: &mut Dataset, name: &str, to: ValueType) -> Result<TypeReport> {
+    let i = ds.find(name).ok_or_else(|| Error::UnknownVariable(name.to_string()))?;
+    let date = ds.variables[i].date;
+    let (column, report) = match (&ds.columns[i], to) {
+        (Column::Numeric(_), ValueType::Numeric) | (Column::Text(_), ValueType::Text) => return invalid(format!("{name} is already {}.", if to == ValueType::Numeric { "numeric" } else { "text" })),
+        (Column::Numeric(v), ValueType::Text) => {
+            let t: Vec<Option<String>> = v.iter().map(|x| x.map(|x| date.map_or_else(|| crate::model::format_code(x), |k| crate::dates::format(k, x)))).collect();
+            let converted = t.iter().flatten().count();
+            (Column::Text(t), TypeReport { converted, unreadable: 0, example: None })
+        }
+        (Column::Text(v), ValueType::Numeric) => {
+            let mut unreadable = 0;
+            let mut example = None;
+            let x: Vec<Option<f64>> = v
+                .iter()
+                .map(|s| {
+                    let s = s.as_deref()?.trim();
+                    if s.is_empty() {
+                        return None;
+                    }
+                    match s.parse::<f64>() {
+                        Ok(x) if x.is_finite() => Some(x),
+                        _ => {
+                            unreadable += 1;
+                            example.get_or_insert_with(|| s.to_string());
+                            None
+                        }
+                    }
+                })
+                .collect();
+            let converted = x.iter().flatten().count();
+            (Column::Numeric(x), TypeReport { converted, unreadable, example })
+        }
+    };
+    ds.columns.set(i, column);
+    let v = &mut ds.variables[i];
+    v.value_labels.clear();
+    v.missing_values.clear();
+    v.missing_ranges.clear();
+    v.date = None;
+    v.measure = if to == ValueType::Numeric { crate::model::Measure::Scale } else { crate::model::Measure::Nominal };
+    Ok(report)
+}
+
+#[cfg(test)]
+mod edit_tests {
+    use super::*;
+
+    fn ds() -> Dataset {
+        let mut d = Dataset::new("t");
+        d.add_variable("x", Column::Numeric(vec![Some(1.0), Some(2.5), None, Some(9.0)])).unwrap();
+        d.add_variable("s", Column::Text(vec![Some("3".into()), Some(" 4.5 ".into()), Some("n/a".into()), None])).unwrap();
+        d.variable_mut("x").unwrap().missing_values = vec![9.0];
+        d
+    }
+
+    #[test]
+    fn rename_delete_and_retype() {
+        let mut d = ds();
+        let id = d.variable("x").unwrap().id;
+        rename_variable(&mut d, "x", "score").unwrap();
+        assert_eq!(d.variable("score").unwrap().id, id, "the ID stays");
+        assert!(rename_variable(&mut d, "score", "S").unwrap_err().to_string().contains("already"), "names are unique ignoring case");
+        assert!(rename_variable(&mut d, "score", "2nd").is_err());
+        let r = change_type(&mut d, "s", ValueType::Numeric).unwrap();
+        assert_eq!((r.converted, r.unreadable, r.example.as_deref()), (2, 1, Some("n/a")));
+        assert_eq!(d.columns[1], Column::Numeric(vec![Some(3.0), Some(4.5), None, None]));
+        change_type(&mut d, "score", ValueType::Text).unwrap();
+        assert_eq!(d.columns[0], Column::Text(vec![Some("1".into()), Some("2.5".into()), None, Some("9".into())]));
+        assert!(d.variable("score").unwrap().missing_values.is_empty());
+        assert!(change_type(&mut d, "score", ValueType::Text).is_err());
+        assert_eq!(delete_cases(&mut d, &[0, 2]).unwrap(), 2);
+        assert_eq!(d.n_rows(), 2);
+        assert_eq!(d.columns[1], Column::Numeric(vec![Some(4.5), None]));
+        assert!(delete_cases(&mut d, &[5]).is_err());
+        delete_variables(&mut d, &["S".into()]).unwrap();
+        assert_eq!(d.variables.len(), 1);
+        d.check().unwrap();
+        assert!(formula_names("score > 1 & `s` == 2", "S") && formula_names("Score > 1", "score") && !formula_names("t == \"score\"", "score") && !formula_names("scores > 1", "score"));
+    }
 }

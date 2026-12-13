@@ -16,7 +16,7 @@ use crate::result::{Cell, ResultBundle, Table};
 pub const MANN_WHITNEY: &str = "np.mann_whitney";
 pub const WILCOXON: &str = "np.wilcoxon";
 pub const KRUSKAL: &str = "np.kruskal";
-pub const METHOD_VERSION: u32 = 4;
+pub const METHOD_VERSION: u32 = 5;
 
 // ---------------------------------------------------------------- Mann-Whitney
 
@@ -431,6 +431,7 @@ fn kruskal_one(ds: &Dataset, spec: &KruskalSpec, name: &str) -> Result<ResultBun
         levels,
         tally,
         total,
+        ..
     } = super::anova_oneway::split(ds, name, &spec.factor)?;
     let analyzed: usize = groups.iter().map(Vec::len).sum();
     let note = format!(
@@ -521,6 +522,33 @@ fn kruskal_one(ds: &Dataset, spec: &KruskalSpec, name: &str) -> Result<ResultBun
     ] {
         set(&mut b, k, v);
     }
+    // A percentile bootstrap of ε², resampling within each group so the group sizes stay as observed (PS-210).
+    let eps_ci = {
+        const RESAMPLES: usize = 2000;
+        let mut rng = prismqda_stats::rng::SplitMix64::new(20_260_101);
+        let mut vals: Vec<f64> = Vec::with_capacity(RESAMPLES);
+        for _ in 0..RESAMPLES {
+            let sample: Vec<Vec<f64>> = groups.iter().map(|g| (0..g.len()).map(|_| g[rng.below(g.len())]).collect()).collect();
+            if let Some(k) = prismqda_stats::nonparametric::kruskal_wallis(&sample) {
+                if k.epsilon_squared.is_finite() {
+                    vals.push(k.epsilon_squared);
+                }
+            }
+        }
+        (vals.len() * 10 >= RESAMPLES * 9).then(|| {
+            vals.sort_by(f64::total_cmp);
+            let q = |p: f64| {
+                let pos = p * (vals.len() - 1) as f64;
+                let (lo, hi) = (pos.floor() as usize, pos.ceil() as usize);
+                vals[lo] + (vals[hi] - vals[lo]) * (pos - lo as f64)
+            };
+            (q(0.025), q(0.975))
+        })
+    };
+    if let Some((lo, hi)) = eps_ci {
+        set(&mut b, "epsilon2.ci.lower", lo);
+        set(&mut b, "epsilon2.ci.upper", hi);
+    }
     b.tables.push(Table {
         id: "test".into(),
         title: "Kruskal-Wallis test".into(),
@@ -530,6 +558,9 @@ fn kruskal_one(ds: &Dataset, spec: &KruskalSpec, name: &str) -> Result<ResultBun
             "df".into(),
             "p".into(),
             "Epsilon squared (ε²)".into(),
+            "ε² 95% CI lower".into(),
+            "ε² 95% CI upper".into(),
+            "Eta squared (η²_H)".into(),
         ],
         rows: vec![vec![
             text(y_var.display_name()),
@@ -537,8 +568,14 @@ fn kruskal_one(ds: &Dataset, spec: &KruskalSpec, name: &str) -> Result<ResultBun
             num(kw.df, 0),
             p(kw.p),
             num(kw.epsilon_squared, 3),
+            eps_ci.map_or_else(|| text("—"), |c| num(c.0, 3)),
+            eps_ci.map_or_else(|| text("—"), |c| num(c.1, 3)),
+            num(kw.eta_squared_h, 3),
         ]],
-        footnotes: vec!["H is compared with the chi-square distribution.".into()],
+        footnotes: vec![
+            "H is compared with the chi-square distribution. ε² = H / (N − 1); η²_H = (H − k + 1) / (N − k), as R's rstatix::kruskal_effsize, where k is the number of groups.".into(),
+            "The ε² interval is a percentile bootstrap, resampling within each group (2,000 resamples, seed 20260101). ε² cannot fall below 0, so an interval near 0 is only a rough guide.".into(),
+        ],
     });
     if spec.post_hoc == KruskalPostHoc::Dunn {
         let pairs =

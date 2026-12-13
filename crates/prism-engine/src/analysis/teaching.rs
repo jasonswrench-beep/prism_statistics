@@ -256,7 +256,12 @@ pub fn simulation(spec: &SimulationSpec) -> Result<ResultBundle> {
             b.tables.push(Table {
                 id: "power".into(),
                 title: "How often the t test rejected".into(),
-                columns: vec!["Repetitions".into(), "Rejected".into(), "Power (simulated)".into(), "Monte Carlo SE".into(), "Power (theory)".into()],
+                // With no effect every rejection is a false positive: the rate is the Type I error rate, not power (PS-205).
+                columns: if spec.effect == 0.0 {
+                    vec!["Repetitions".into(), "Rejected".into(), "Type I error rate (simulated)".into(), "Monte Carlo SE".into(), "Type I error rate (theory)".into()]
+                } else {
+                    vec!["Repetitions".into(), "Rejected".into(), "Power (simulated)".into(), "Monte Carlo SE".into(), "Power (theory)".into()]
+                },
                 rows: vec![vec![count(spec.reps), count(rejected), num(rate, 3), num(mcse, 4), num(theory, 3)]],
                 footnotes: vec![format!("Two groups of {n}, the second shifted by d = {} SDs; two-sided Student's t test at α = {}. Theory: the noncentral t distribution (as R's power.t.test). With a population far from normal, the simulated power can differ from the theory.", apa::num(spec.effect, 2), apa::num(spec.alpha, 3))],
             });
@@ -412,6 +417,11 @@ mod tests {
         assert!((b.number("power_theory").unwrap() - 0.8014596).abs() < 1e-5);
         assert!((b.number("power").unwrap() - 0.8014596).abs() < 4.0 * b.number("mcse").unwrap());
         assert_eq!(simulation(&spec(serde_json::json!({ "kind": "power", "seed": 9 }))).unwrap(), simulation(&spec(serde_json::json!({ "kind": "power", "seed": 9 }))).unwrap());
+        // With no effect the rate is the Type I error rate, and the table and paragraph say so (PS-205).
+        let z = simulation(&spec(serde_json::json!({ "kind": "power", "n": 20, "effect": 0.0, "reps": 500 }))).unwrap();
+        assert!(z.tables[0].columns.iter().any(|c| c == "Type I error rate (simulated)"), "{:?}", z.tables[0].columns);
+        let para = crate::templates::paragraph(&z).unwrap();
+        assert!(para.contains("Type I error rate") && !para.contains("a power of"), "{para}");
     }
 
     #[test]

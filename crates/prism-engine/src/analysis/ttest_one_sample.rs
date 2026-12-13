@@ -28,6 +28,10 @@ pub struct Spec {
     /// Two-sided, or one-sided in either direction.
     #[serde(default)]
     pub alternative: super::sided::Alternative,
+    /// Bounds for an equivalence test (TOST): the smallest differences of interest below and above zero, in the
+    /// variable's units. Left out, no equivalence test.
+    #[serde(default)]
+    pub equivalence: Option<super::equivalence::Bounds>,
     #[serde(default = "default_level")]
     pub level: f64,
 }
@@ -40,6 +44,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<Vec<ResultBundle>> {
     if spec.test_variables.is_empty() {
         return Err(Error::Invalid("Choose at least one test variable.".into()));
     }
+    super::equivalence::check(spec.equivalence)?;
     if !spec.test_value.is_finite() {
         return Err(Error::Invalid("The test value must be a number.".into()));
     }
@@ -165,6 +170,9 @@ fn run_one(ds: &Dataset, spec: &Spec, name: &str) -> Result<ResultBundle> {
         format!("{} valid values", x.len()),
     ));
     b.diagnostics.push(not_assessed("shape", "Shape and outliers", "Look at a histogram or boxplot of the values. With a small sample, a skewed shape or an outlier can move the mean a long way."));
+    if let Some(bounds) = spec.equivalence {
+        super::equivalence::add(&mut b, bounds, t.estimate - mu, t.se, t.df, 1.0 - spec.level, "Mean minus the test value");
+    }
     Ok(b)
 }
 

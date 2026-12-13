@@ -24,7 +24,7 @@ Cross-validation estimates how the model does on new data; a test set measures i
 - **Choice of λ**: λ at the minimum error and by the one-standard-error rule.
 - **Coefficients at** the chosen λ, on the predictors' original scale. Zeros mean the lasso dropped that predictor.
 - **Predictive performance**: cross-validated error (and accuracy measures for two categories) from out-of-fold predictions, an honest guide to performance on new data.
-- A **Cross-validation curve** and **Coefficient paths** showing how estimates shrink as λ grows, with notes on **Fold size** and on **No predictive signal** when nothing beats the intercept.
+- A **Cross-validation curve** and **Coefficient paths** showing how estimates shrink as λ grows (dotted lines mark λ min and λ 1SE on both; with more than eight predictors the ten largest paths are named at their left ends instead of in a legend), with notes on **Fold size** and on **No predictive signal** when nothing beats the intercept.
 
 ## Checked against
 R's `glmnet::cv.glmnet()`, with pROC for the area under the curve.

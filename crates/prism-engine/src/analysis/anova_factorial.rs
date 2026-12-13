@@ -171,7 +171,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     let sstype = if spec.ss_type == SsType::Two { "Type II" } else { "Type III" };
     let lv_text = level_text(spec.level);
     let note = format!(
-        "{} of {y_label} by {}{}{}. {sstype} sums of squares{}. Effect size: partial eta squared (SS effect / (SS effect + SS error)). Equal spread checked with the Brown-Forsythe test (Levene's test from the cell medians). Cases were used when the outcome, every factor{} had valid values (listwise). Computed by PrismStatistics.",
+        "{} of {y_label} by {}{}{}. {sstype} sums of squares{}. Effect size: partial eta squared (SS effect / (SS effect + SS error)). Equal spread checked with the Brown-Forsythe test (Levene's test from the cell medians). Cases were used when the outcome and every factor{} had valid values (listwise). Computed by PrismStatistics.",
         if spec.covariates.is_empty() { "Factorial ANOVA" } else { "Factorial ANCOVA" },
         apa::series(&f_labels),
         if spec.interactions { " with every interaction" } else { ", main effects only" },
@@ -182,6 +182,18 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     let title = format!("Factorial {}: {y_label} by {}", if spec.covariates.is_empty() { "ANOVA" } else { "ANCOVA" }, f_labels.join(" and "));
     let mut b = common::bundle(METHOD_ID, METHOD_VERSION, title, serde_json::to_value(spec).expect("a spec always serializes"), tally.accounting(total, used.len()), note);
     set_text(&mut b, "y.label", y_label.clone());
+    // Long labels (questions, more than 30 characters) with their variable names, so the paragraph can name each
+    // variable briefly instead of repeating the question in every sentence (PS-77).
+    let long: Vec<String> = std::iter::once(&spec.dependent)
+        .chain(&spec.factors)
+        .chain(&spec.covariates)
+        .filter_map(|n| ds.variable(n).ok().map(|v| (v.display_name().to_string(), v.name.clone())))
+        .filter(|(l, n)| l.chars().count() > 30 && l != n)
+        .map(|(l, n)| format!("{l}\u{1e}{n}"))
+        .collect();
+    if !long.is_empty() {
+        set_text(&mut b, "short_names", long.join("\u{1f}"));
+    }
     set_text(&mut b, "ss_type", sstype);
     set(&mut b, "n", y.len() as f64);
     set(&mut b, "level", spec.level);
@@ -522,10 +534,14 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
 
     // Plots: the profile of marginal means (first factor across, second as lines), and the residuals.
     if spec.plots {
-        let series: Vec<(String, Vec<f64>)> = (0..sizes[1]).map(|bl| (levels[1][bl].label.clone(), (0..sizes[0]).map(|al| est(&avg(&|cl: &[usize]| cl[0] == al && cl[1] == bl)).0).collect())).collect();
+        let cell = |al: usize, bl: usize| est(&avg(&|cl: &[usize]| cl[0] == al && cl[1] == bl));
+        let series: Vec<(String, Vec<f64>)> = (0..sizes[1]).map(|bl| (levels[1][bl].label.clone(), (0..sizes[0]).map(|al| cell(al, bl).0).collect())).collect();
+        // Error bars: each marginal mean's confidence interval (PS-73).
+        let bars: Vec<Vec<(f64, f64)>> = (0..sizes[1]).map(|bl| (0..sizes[0]).map(|al| { let (m, se) = cell(al, bl); (m - tcrit * se, m + tcrit * se) }).collect()).collect();
         let cats: Vec<String> = levels[0].iter().map(|l| l.label.clone()).collect();
-        let alt = format!("Profile plot of the estimated marginal means of {y_label}: {} across, a line for each category of {}.", f_labels[0], f_labels[1]);
-        b.charts.push(Chart { id: "profile".into(), title: format!("Estimated marginal means of {y_label}"), alt: alt.clone(), svg: chart::profile(&cats, &series, &f_labels[0], &format!("Estimated mean {y_label}"), &f_labels[1], &alt) });
+        let lv = level_text(spec.level);
+        let alt = format!("Profile plot of the estimated marginal means of {y_label}: {} across, a line for each category of {}, with {lv} confidence intervals.", f_labels[0], f_labels[1]);
+        b.charts.push(Chart { id: "profile".into(), title: format!("Estimated marginal means of {y_label} ({lv} CI)"), alt: alt.clone(), svg: chart::profile_bars(&cats, &series, Some(&bars), &f_labels[0], &format!("Estimated mean {y_label}"), &f_labels[1], &alt) });
         let pts: Vec<(f64, f64)> = full.fitted.iter().copied().zip(full.residuals.iter().copied()).collect();
         let alt = "Residuals against predicted values, with a horizontal line at zero.".to_string();
         b.charts.push(Chart { id: "resid_fitted".into(), title: "Residuals against predicted values".into(), alt: alt.clone(), svg: chart::scatter(&pts, Some((0.0, 0.0)), "Predicted value", "Residual", &alt) });

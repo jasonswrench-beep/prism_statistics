@@ -13,10 +13,11 @@ Choose **Analyze › Permutation Tests › Paired Measures**. Put one measure in
 ## Options
 - **Random rearrangements**: default 10000. Used when there are too many to list them all.
 - **List every rearrangement up to**: default 100000. With n pairs there are 2ⁿ sign flips; if that is within this limit, every one is listed and the p value is exact.
-- **Seed**: default 20260101. The same seed gives the same p value.
+- **Seed**: default 20260101. The same seed gives the same p value. The bootstrap interval uses the seed too.
+- **Hypothesis**: two-sided (default), or one-sided: the first measure is higher, or lower. A one-sided p counts only the rearrangements on the side named.
 
 ## What you get
-**Permutation test**: the **Mean difference**, the two-sided p value, and the number of rearrangements used.
+**Permutation test**: the **Mean difference** with a 95% bootstrap confidence interval (2,000 resamples of the differences), Cohen's dz (the mean difference over the SD of the differences), the p value (two-sided or one-sided, as chosen), and the number of rearrangements used.
 
 If the two measures don't differ, each case's difference is as likely to be positive as negative. The test flips the signs in every possible way (or at random) and asks how often the mean difference is at least as far from zero as the observed one. When random rearrangements are used, the footnote gives the p value's Monte Carlo standard error.
 

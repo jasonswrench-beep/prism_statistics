@@ -631,13 +631,28 @@ pub fn aggregate(ds: &mut Dataset, spec: &AggregateSpec) -> Result<AggregateRepo
     }
     let label_for = |s: &Summary| -> String {
         s.label.clone().filter(|l| !l.trim().is_empty()).unwrap_or_else(|| {
-            let f = format!("{:?}", s.function).to_lowercase();
+            // Words a reader knows, and the source variable's label when it has one: "Mean of Overtime hours".
+            let f = match s.function {
+                Fun::Mean => "Mean",
+                Fun::Sum => "Sum",
+                Fun::Median => "Median",
+                Fun::Min => "Lowest",
+                Fun::Max => "Highest",
+                Fun::Sd => "SD",
+                Fun::N => "Valid values",
+                Fun::Nmiss => "Missing values",
+                Fun::Cases => "Cases",
+                Fun::First => "First",
+                Fun::Last => "Last",
+            };
             match &s.source {
-                Some(src) if s.function != Fun::Cases => format!("{f} of {src}"),
-                _ => "cases".into(),
+                Some(src) if s.function != Fun::Cases => format!("{f} of {}", ds.variable(src).map(|v| v.display_name().to_string()).unwrap_or_else(|_| src.clone())),
+                _ => "Cases".into(),
             }
         })
     };
+    // Worked out before the data change, as they read the source variables' labels.
+    let labels: Vec<String> = spec.summaries.iter().map(label_for).collect();
     if spec.add_to_cases {
         for s in &spec.summaries {
             if ds.find(&s.target).is_some() {
@@ -648,7 +663,7 @@ pub fn aggregate(ds: &mut Dataset, spec: &AggregateSpec) -> Result<AggregateRepo
             ds.add_variable(&sum.target, Column::Numeric((0..n).map(|r| group_of[r].and_then(|g| values[s][g])).collect()))?;
             let kind = summary_date(ds, sum);
             let v = ds.variable_mut(&sum.target)?;
-            v.label = label_for(sum);
+            v.label = labels[s].clone();
             v.date = kind;
         }
         return Ok(AggregateReport { groups: ng, rows: n, names: spec.summaries.iter().map(|s| s.target.clone()).collect() });
@@ -680,7 +695,7 @@ pub fn aggregate(ds: &mut Dataset, spec: &AggregateSpec) -> Result<AggregateRepo
         }
         out.add_variable(&sum.target, Column::Numeric(order.iter().map(|&g| values[s][g]).collect()))?;
         let v = out.variable_mut(&sum.target)?;
-        v.label = label_for(sum);
+        v.label = labels[s].clone();
         v.date = summary_date(ds, sum);
     }
     *ds = out;

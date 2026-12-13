@@ -16,7 +16,7 @@ Choose **Analyze › Compare Means › Factorial ANOVA**. Put the outcome in **D
 - **Estimated marginal means**: on by default.
 - **Post hoc comparisons of main effects**: **None (default)**, **Tukey**, **Bonferroni** or **Holm**.
 - **Simple effects**: each factor within each category of the other (two factors with the interaction); off by default.
-- **Profile and residual plots**: off by default.
+- **Profile and residual plots**: off by default. The profile plot shows each estimated marginal mean with its confidence interval as an error bar.
 - **Confidence interval (%)**: default 95.
 
 ## What you get

@@ -14,7 +14,7 @@ use crate::model::Dataset;
 use crate::result::{Cell, ResultBundle, Table};
 
 pub const METHOD_ID: &str = "regression.curve";
-pub const METHOD_VERSION: u32 = 2;
+pub const METHOD_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Spec {
@@ -28,6 +28,10 @@ pub struct Spec {
     pub plot: bool,
     #[serde(default = "default_level")]
     pub level: f64,
+    /// Fit the curves that take a logarithm to the cases where it can be taken (y above zero, or x above zero), rather
+    /// than leaving those curves out (PS-93). The other curves keep every case.
+    #[serde(default)]
+    pub drop_nonpositive: bool,
 }
 
 fn default_models() -> Vec<CurveKind> {
@@ -159,12 +163,35 @@ fn run_one(ds: &Dataset, spec: &Spec, outcome: &str) -> Result<ResultBundle> {
     set(&mut b, "level", spec.level);
     set(&mut b, "models", models.len() as f64);
 
-    let fits: Vec<std::result::Result<CurveFit, CurveError>> = models.iter().map(|k| fit(*k, &x, &y, spec.level)).collect();
+    // Each curve with the cases it was fitted to, when the option drops cases its logarithm can't take.
+    let mut dropped: Vec<usize> = vec![0; models.len()];
+    let fits: Vec<std::result::Result<CurveFit, CurveError>> = models
+        .iter()
+        .enumerate()
+        .map(|(i, k)| {
+            let (mut xs, mut ys) = (x.clone(), y.clone());
+            let mut r = fit(*k, &xs, &ys, spec.level);
+            for _ in 0..2 {
+                let keep: Vec<bool> = match r {
+                    Err(CurveError::NeedsPositiveY) if spec.drop_nonpositive => ys.iter().map(|v| *v > 0.0).collect(),
+                    Err(CurveError::NeedsPositiveX) if spec.drop_nonpositive => xs.iter().map(|v| *v > 0.0).collect(),
+                    _ => break,
+                };
+                (xs, ys) = xs.iter().zip(&ys).zip(&keep).filter(|(_, k)| **k).map(|((a, b), _)| (*a, *b)).unzip();
+                r = fit(*k, &xs, &ys, spec.level);
+            }
+            dropped[i] = x.len() - xs.len();
+            r
+        })
+        .collect();
     let mut summary = Vec::new();
     let mut coefs = Vec::new();
     let mut failed = Vec::new();
     for (i, (kind, f)) in models.iter().zip(&fits).enumerate() {
         let k = format!("model.{}", i + 1);
+        if dropped[i] > 0 {
+            set(&mut b, format!("{k}.dropped"), dropped[i] as f64);
+        }
         set_text(&mut b, format!("{k}.kind"), key(*kind));
         set_text(&mut b, format!("{k}.label"), name(*kind));
         let f = match f {
@@ -229,6 +256,10 @@ fn run_one(ds: &Dataset, spec: &Spec, outcome: &str) -> Result<ResultBundle> {
     }
     if !failed.is_empty() {
         footnotes.push(format!("Not fitted: {}.", failed.join("; ")));
+    }
+    let left_out: Vec<String> = models.iter().zip(&dropped).zip(&fits).filter(|((_, d), f)| **d > 0 && f.is_ok()).map(|((m, d), _)| format!("the {} curve left out {d} case{} at or below zero", if *m == CurveKind::SCurve { "S".to_string() } else { name(*m).to_lowercase() }, if *d == 1 { "" } else { "s" })).collect();
+    if !left_out.is_empty() {
+        footnotes.push(format!("A logarithm needs values above zero, so {}; the other curves use every case.", crate::apa::series(&left_out)));
     }
     b.tables.push(Table {
         id: "summary".into(),

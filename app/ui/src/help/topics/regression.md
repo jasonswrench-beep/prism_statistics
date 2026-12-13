@@ -22,7 +22,7 @@ Choose **Analyze › Regression › Linear**. Put the outcome in **Dependent**, 
 - **Model summary**: R², adjusted R² and the standard error of the estimate. R² is the share of the outcome's variance the model explains.
 - **Analysis of variance**: the overall F test of the model.
 - **Coefficients**: each B with its SE, t, p and interval, plus the standardized beta. B is the expected change in the outcome for a one-unit change in that predictor.
-- **Model change** for blocks, and **Collinearity**, **Influential cases**, **Equal error variance** and residual checks.
+- **Model change** for blocks, and **Collinearity**, **Influential cases**, **Equal spread** (of the residuals) and residual checks.
 
 A predictor that is a combination of others is named and the model is refused rather than quietly dropping a coefficient.
 

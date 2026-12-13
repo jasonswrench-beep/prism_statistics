@@ -87,7 +87,7 @@ fn item_response_models() {
         let text = paragraph(fit).unwrap();
         let hi = fit.fields.iter().filter(|(k, _)| k.starts_with('b') && k.as_str() != "bic" && !k.contains(".se.") && !k.contains(".p.")).filter_map(|(_, f)| if let prism_engine::result::Field::Number(v) = f { Some(*v) } else { None }).fold(f64::NEG_INFINITY, f64::max);
         assert!(text.contains(&format!("to {}", prism_engine::apa::num(hi, 2))), "{hi}: {text}");
-        assert!(!text.contains(&format!("to {}.", prism_engine::apa::num(fit.number("bic").unwrap(), 2))), "{text}");
+        assert!(!text.contains(&format!("to {}.", prism_engine::apa::grouped(fit.number("bic").unwrap(), 2))), "{text}");
     }
 }
 
@@ -160,6 +160,6 @@ fn bayesian_sem() {
         assert!(b.diagnostics.iter().any(|d| d.id == "pareto_k" && d.state == prism_engine::result::DiagnosticState::NoConcernDetected));
         assert!((b.number("fit.looic").unwrap() - b.number("fit.waic").unwrap()).abs() < 0.5);
         let text = paragraph(b).unwrap();
-        assert!(text.contains(&format!("and LOOIC = {} (*SE* = {})", prism_engine::apa::num(b.number("fit.looic").unwrap(), 2), prism_engine::apa::num(b.number("fit.se_loo").unwrap(), 2))), "{text}");
+        assert!(text.contains(&format!("and LOOIC = {} (*SE* = {})", prism_engine::apa::grouped(b.number("fit.looic").unwrap(), 2), prism_engine::apa::grouped(b.number("fit.se_loo").unwrap(), 2))), "{text}");
     }
 }

@@ -74,7 +74,7 @@ fn one_sample_t() {
     let r = r();
     let b = &ttest_one_sample::run(
         &dataset(),
-        &ttest_one_sample::Spec {
+        &ttest_one_sample::Spec { equivalence: None,
             test_variables: vec!["score".into()],
             test_value: 60.0,
             level: 0.95, alternative: Default::default(), bayes: Default::default(), prior_scale: Default::default(), },
@@ -101,7 +101,7 @@ fn paired_t() {
     let r = r();
     let b = &ttest_paired::run(
         &dataset(),
-        &ttest_paired::Spec {
+        &ttest_paired::Spec { equivalence: None,
             pairs: vec![("pre".into(), "post".into())],
             level: 0.95, alternative: Default::default(), bayes: Default::default(), prior_scale: Default::default(), },
     )
@@ -128,7 +128,7 @@ fn paired_t() {
     // Swapping the pair flips the sign.
     let s = &ttest_paired::run(
         &dataset(),
-        &ttest_paired::Spec {
+        &ttest_paired::Spec { equivalence: None,
             pairs: vec![("post".into(), "pre".into())],
             level: 0.95, alternative: Default::default(), bayes: Default::default(), prior_scale: Default::default(), },
     )
@@ -168,6 +168,12 @@ fn one_way_anova_with_post_hoc() {
     close(f(b, "ss.within"), &r["aov.ssw"], TOL);
     close(f(b, "eta2"), &r["aov.eta2"], TOL);
     close(f(b, "omega2"), &r["aov.omega2"], TOL);
+    // Steiger's noncentral-F interval, from R's pf(F, df1, df2, ncp) solved with uniroot (PS-210): the ω² lower bound
+    // is 0 because the lower noncentrality (1.31) is below df1.
+    for (key, want) in [("omega2.ci.lower", 0.0), ("omega2.ci.upper", 0.32490504769385), ("eta2.ci.lower", 0.0236719110134476), ("eta2.ci.upper", 0.352770725602409)] {
+        let got = f(b, key);
+        assert!((got - want).abs() < 1e-7, "{key}: got {got}, R gives {want}");
+    }
     close(f(b, "welch.F"), &r["aov.welchF"], 1e-8);
     close(f(b, "welch.df2"), &r["aov.welchdf2"], 1e-8);
     close(f(b, "welch.p"), &r["aov.welchp"], 1e-8);
@@ -249,6 +255,16 @@ fn crosstabs_and_chi_square() {
     close(f(&c, "p"), &r["x33.p"], 1e-8);
     close(f(&c, "n"), &r["x33.n"], 0.0);
     close(f(&c, "V"), &r["x33.V"], TOL);
+    // Its 95% interval: the noncentralities that put chi-square at the 97.5th and 2.5th percentiles (R: uniroot on
+    // pchisq(chi2, df, ncp); DescTools::CramerV gives the same to its 1e-5 bisection). The lower bound is 0 here.
+    assert_eq!(f(&c, "V.lower"), 0.0);
+    assert!((f(&c, "V.upper") - 0.284433091484333).abs() < 1e-8, "{}", f(&c, "V.upper"));
+    assert!(paragraph(&c).unwrap().contains("Cramér's *V* = .16, 95% CI [.00, .28]"), "{:?}", paragraph(&c));
+    // A stronger table (chi-square 47.95 on 4 df, N = 90), with a lower bound above 0.
+    let chi = 0.454606056566195f64.powi(2) * 90.0 * 2.0;
+    let lo = (prism_engine::analysis::power::chisq_ncp_for(chi, 4.0, 0.975) / 180.0).sqrt();
+    let hi = (prism_engine::analysis::power::chisq_ncp_for(chi, 4.0, 0.025) / 180.0).sqrt();
+    assert!((lo - 0.285460089560192).abs() < 1e-8 && (hi - 0.58450803413982).abs() < 1e-8, "{lo} {hi}");
     close(f(&c, "g2"), &r["x33.g2"], TOL);
     close(f(&c, "g2.p"), &r["x33.g2p"], 1e-8);
     close(f(&c, "min_expected"), &r["x33.minexp"], TOL);
@@ -271,7 +287,7 @@ fn correlations() {
         variables: vec!["pre".into(), "hours".into(), "score".into()],
         coefficients,
         missing,
-        level: 0.95, adjust: Default::default(), alternative: Default::default(), bayes: Default::default(), prior_scale: Default::default(), };
+        level: 0.95, adjust: Default::default(), alternative: Default::default(), bayes: Default::default(), prior_scale: Default::default(), equivalence: None, plots: false, };
     let out = correlation::run(
         &dataset(),
         &spec(
@@ -290,6 +306,12 @@ fn correlations() {
     close(f(p, "pair.1.2.p"), &r["cor.ph.p"], 1e-8);
     close(f(s, "pair.2.3.r"), &r["spear.hs.r"], TOL);
     close(f(s, "pair.2.3.p"), &r["spear.hs.p"], 1e-6);
+    // Spearman's and Kendall's intervals: Fisher's z with Bonett and Wright's standard errors, computed in R from
+    // cor(method = "spearman" / "kendall") on the same 57 cases: tanh(atanh(r) ± 1.96·SE).
+    assert!((f(s, "pair.2.3.ci.lower") - 0.186962590309699).abs() < 1e-8 && (f(s, "pair.2.3.ci.upper") - 0.633651224518612).abs() < 1e-8);
+    let k = &correlation::run(&dataset(), &spec(vec![correlation::Kind::Kendall], correlation::Missing::Listwise)).unwrap()[0];
+    assert!((f(k, "pair.2.3.r") - 0.314197146941101).abs() < 1e-10);
+    assert!((f(k, "pair.2.3.ci.lower") - 0.146169298564709).abs() < 1e-8 && (f(k, "pair.2.3.ci.upper") - 0.464604331213039).abs() < 1e-8);
     let text = paragraph(p).unwrap();
     assert!(text.contains("Study hours and exam score were significantly positively correlated, *r*(55) = .46, *p* < .001, 95% CI [.23, .64]."), "{text}");
     assert!(paragraph(s).unwrap().contains("*r*<sub>s</sub>(55) = .44"));
@@ -358,6 +380,10 @@ fn rank_tests() {
     close(f(k, "pair.1.p"), &r["dunn.12.padj"], 1e-8);
     close(f(k, "pair.3.p"), &r["dunn.23.padj"], 1e-8);
     assert!(paragraph(k).unwrap().contains("*H*(2) = 9.27, *p* = .010"));
+    // ε² with a bootstrap interval that brackets it and lies within 0 to 1 (PS-210).
+    let (lo, e, hi) = (f(k, "epsilon2.ci.lower"), f(k, "epsilon2"), f(k, "epsilon2.ci.upper"));
+    assert!(0.0 <= lo && lo < e && e < hi && hi <= 1.0, "{lo} {e} {hi}");
+    assert!(paragraph(k).unwrap().contains(", 95% CI ["));
 }
 
 #[test]
@@ -454,7 +480,7 @@ fn failures_say_why_and_never_interpret() {
     assert!(paragraph(a).is_none());
     let t = &ttest_one_sample::run(
         &ds,
-        &ttest_one_sample::Spec {
+        &ttest_one_sample::Spec { equivalence: None,
             test_variables: vec!["y".into()],
             test_value: 0.0,
             level: 0.95, alternative: Default::default(), bayes: Default::default(), prior_scale: Default::default(), },
@@ -467,7 +493,7 @@ fn failures_say_why_and_never_interpret() {
             variables: vec!["g".into(), "y".into()],
             coefficients: vec![correlation::Kind::Pearson],
             missing: Default::default(),
-            level: 0.95, adjust: Default::default(), alternative: Default::default(), bayes: Default::default(), prior_scale: Default::default(), },
+            level: 0.95, adjust: Default::default(), alternative: Default::default(), bayes: Default::default(), prior_scale: Default::default(), equivalence: None, plots: false, },
     )
     .unwrap()[0];
     assert!(matches!(&c.status, Status::Failed { .. }));
@@ -480,7 +506,7 @@ fn failures_say_why_and_never_interpret() {
     assert!(text.contains("2 (*M* = 3.00, *n* = 1)") && !text.contains("NaN"), "{text}");
     let small = &ttest_paired::run(
         &ds,
-        &ttest_paired::Spec {
+        &ttest_paired::Spec { equivalence: None,
             pairs: vec![("g".into(), "y".into())],
             level: 0.95, alternative: Default::default(), bayes: Default::default(), prior_scale: Default::default(), },
     )

@@ -11,6 +11,9 @@ export function VariableView({ dataset, onChange }: { dataset: DatasetInfo; onCh
   const [editing, setEditing] = useState<VariableInfo | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+  // A delete asks once more on the same button, so one stray click deletes nothing (Edit › Undo also restores it).
+  const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
 
   const update = async (name: string, patch: Record<string, unknown>) => {
     try {
@@ -18,6 +21,21 @@ export function VariableView({ dataset, onChange }: { dataset: DatasetInfo; onCh
       onChange(await call<DatasetInfo>('update_variable', { name, ...patch }));
     } catch (e) {
       setError((e as Error).message);
+    }
+  };
+
+  // Rename, delete and change type (PS-10): each returns the dataset with a report.
+  const edit = async (command: string, args: Record<string, unknown>, done?: (report: unknown) => string | null) => {
+    try {
+      setError(null);
+      setNote(null);
+      const r = await call<{ report: unknown; dataset: DatasetInfo }>(command, args);
+      onChange(r.dataset);
+      setNote(done ? done(r.report) : null);
+      return true;
+    } catch (e) {
+      setError((e as Error).message);
+      return false;
     }
   };
 
@@ -39,6 +57,7 @@ export function VariableView({ dataset, onChange }: { dataset: DatasetInfo; onCh
         />
       )}
       {error && <div className="errbox" role="alert">{error}</div>}
+      {note && <div className="fieldhint" role="status" style={{ padding: '4px 8px' }}>{note}</div>}
       <div className="gridscroll">
         <table className="dg vv" aria-label="Variable View">
           <thead>
@@ -46,7 +65,7 @@ export function VariableView({ dataset, onChange }: { dataset: DatasetInfo; onCh
               <th className="rn" scope="col">
                 #
               </th>
-              <th scope="col">Name</th>
+              <th className="id" scope="col">Name</th>
               <th scope="col">Type</th>
               <th scope="col">Label</th>
               <th scope="col">Values</th>
@@ -62,6 +81,9 @@ export function VariableView({ dataset, onChange }: { dataset: DatasetInfo; onCh
               <th scope="col">Units</th>
               <th scope="col">Notes</th>
               <th scope="col">Empty cells</th>
+              <th scope="col">
+                <span className="sr-only">Delete</span>
+              </th>
             </tr>
           </thead>
           <tbody>
@@ -70,13 +92,50 @@ export function VariableView({ dataset, onChange }: { dataset: DatasetInfo; onCh
                 <th className="rn" scope="row">
                   {i + 1}
                 </th>
-                <td>{v.name}</td>
-                <td>{v.date ? { date: 'Date', date_time: 'Date and time', time: 'Time' }[v.date] : v.type === 'numeric' ? 'Numeric' : 'Text'}</td>
-                <td style={{ minWidth: 220 }}>
+                <td className="id">
+                  <input
+                    aria-label={`Name of ${v.name}`}
+                    style={{ width: 120 }}
+                    defaultValue={v.name}
+                    key={`${v.id}-name-${v.name}`}
+                    onBlur={async (e) => {
+                      const to = e.target.value.trim();
+                      const input = e.target;
+                      if (to === v.name) return;
+                      if (!(await edit('rename_variable', { name: v.name, to }))) input.value = v.name;
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+                      if (e.key === 'Escape') {
+                        (e.target as HTMLInputElement).value = v.name;
+                        (e.target as HTMLInputElement).blur();
+                      }
+                    }}
+                  />
+                </td>
+                <td>
+                  <select
+                    aria-label={`Type of ${v.name}`}
+                    value={v.date ? 'date' : v.type}
+                    onChange={(e) =>
+                      edit('change_type', { name: v.name, value_type: e.target.value }, (r) => {
+                        const rep = r as { converted: number; unreadable: number; example?: string | null };
+                        return e.target.value === 'numeric'
+                          ? `${v.name} is numeric: ${rep.converted} values read as numbers${rep.unreadable ? `; ${rep.unreadable} could not be read (such as "${rep.example}") and are now empty` : ''}. Edit › Undo puts it back.`
+                          : `${v.name} is text now; its value labels and missing codes were removed. Edit › Undo puts them back.`;
+                      })
+                    }
+                  >
+                    {v.date && <option value="date" disabled>{{ date: 'Date', date_time: 'Date and time', time: 'Time' }[v.date]}</option>}
+                    <option value="numeric">Numeric</option>
+                    <option value="text">Text</option>
+                  </select>
+                </td>
+                <td style={{ minWidth: 180 }}>
                   <input aria-label={`Label for ${v.name}`} defaultValue={v.label} key={`${v.id}-${v.label}`} onBlur={(e) => e.target.value !== v.label && update(v.name, { label: e.target.value })} onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()} />
                 </td>
                 <td>
-                  <button type="button" className="tb" disabled={v.type !== 'numeric' || !!v.date} onClick={() => setEditing(v)} aria-label={`Value labels for ${v.name}`}>
+                  <button type="button" className="tb vlabels" disabled={v.type !== 'numeric' || !!v.date} onClick={() => setEditing(v)} aria-label={`Value labels for ${v.name}`} title={v.value_labels.map((l) => `${l.value} = ${l.label}`).join(', ') || undefined}>
                     {v.value_labels.length ? v.value_labels.slice(0, 2).map((l) => `${l.value} = ${l.label}`).join(', ') + (v.value_labels.length > 2 ? ', …' : '') : 'None'}
                   </button>
                 </td>
@@ -125,10 +184,25 @@ export function VariableView({ dataset, onChange }: { dataset: DatasetInfo; onCh
                 <td>
                   <input aria-label={`Units for ${v.name}`} placeholder="e.g. cm" style={{ width: 90 }} defaultValue={v.units ?? ''} key={`${v.id}-u-${v.units ?? ''}`} onBlur={(e) => e.target.value.trim() !== (v.units ?? '') && update(v.name, { units: e.target.value })} onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()} />
                 </td>
-                <td style={{ minWidth: 220 }}>
+                <td style={{ minWidth: 160 }}>
                   <input aria-label={`Notes for ${v.name}`} title={v.notes || undefined} defaultValue={v.notes ?? ''} key={`${v.id}-n-${v.notes ?? ''}`} onBlur={(e) => e.target.value.trim() !== (v.notes ?? '') && update(v.name, { notes: e.target.value })} onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()} />
                 </td>
                 <td className="num">{v.empty}</td>
+                <td>
+                  <button
+                    type="button"
+                    className="tb"
+                    aria-label={confirmDelete === v.name ? `Confirm: delete ${v.name}` : `Delete ${v.name}`}
+                    onBlur={() => setConfirmDelete((c) => (c === v.name ? null : c))}
+                    onClick={() => {
+                      if (confirmDelete !== v.name) return setConfirmDelete(v.name);
+                      setConfirmDelete(null);
+                      edit('delete_variables', { names: [v.name] }, () => `${v.name} was deleted. Edit › Undo brings it back.`);
+                    }}
+                  >
+                    {confirmDelete === v.name ? 'Delete?' : 'Delete'}
+                  </button>
+                </td>
               </tr>
             ))}
           </tbody>

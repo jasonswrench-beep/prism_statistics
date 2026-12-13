@@ -56,6 +56,7 @@
   #for b in r.before [#own(b)]
   == #r.title
   #meta(r.cases)
+  #for n in r.notes [#linebreak()#meta(runs(n))]
 
   #for w in r.warnings [#warning(w)]
 

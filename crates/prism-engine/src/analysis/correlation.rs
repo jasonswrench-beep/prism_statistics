@@ -13,7 +13,7 @@ use crate::model::Dataset;
 use crate::result::{Cell, ResultBundle, Table};
 
 pub const METHOD_ID: &str = "corr.bivariate";
-pub const METHOD_VERSION: u32 = 5;
+pub const METHOD_VERSION: u32 = 6;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -52,6 +52,12 @@ pub struct Spec {
     pub prior_scale: Option<f64>,
     #[serde(default = "default_level")]
     pub level: f64,
+    /// Bounds for an equivalence test (TOST) of each Pearson correlation, in r units, such as (−0.3, 0.3) (PS-196).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub equivalence: Option<super::equivalence::Bounds>,
+    /// A scatterplot of each pair, with the least-squares line, drawn with the first coefficient's result (PS-79).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub plots: bool,
 }
 
 /// How the p values of the pairs are adjusted for their number.
@@ -101,6 +107,7 @@ impl Kind {
 }
 
 pub fn run(ds: &Dataset, spec: &Spec) -> Result<Vec<ResultBundle>> {
+    super::equivalence::check_r(spec.equivalence)?;
     if spec.variables.len() < 2 {
         return Err(Error::Invalid("Choose at least two variables.".into()));
     }
@@ -191,8 +198,8 @@ fn run_one(
         },
         match kind {
             Kind::Pearson => format!(", {lv} confidence intervals from Fisher's z transformation"),
-            Kind::Spearman => ", with ties given average ranks; the p value is exact (Edgeworth series for 10 or more pairs) when there are no ties and the t approximation otherwise".into(),
-            Kind::Kendall => ", which corrects for ties; the p value is exact below 50 pairs without ties and the normal approximation otherwise".into(),
+            Kind::Spearman => format!(", with ties given average ranks; the p value is exact (Edgeworth series for 10 or more pairs) when there are no ties and the t approximation otherwise; {lv} confidence intervals from Fisher's z with Bonett and Wright's standard error"),
+            Kind::Kendall => format!(", which corrects for ties; the p value is exact below 50 pairs without ties and the normal approximation otherwise; {lv} confidence intervals from Fisher's z with Bonett and Wright's standard error"),
         },
         match spec.missing {
             Missing::Listwise => "listwise (only cases with every variable valid are used, so every coefficient uses the same cases)",
@@ -221,6 +228,7 @@ fn run_one(
     let mut bf_rows = Vec::new();
     let mut results = vec![vec![None; k]; k];
     let mut pair_rows = Vec::new();
+    let mut tost_rows = Vec::new();
     let mut undefined = Vec::new();
     for i in 0..k {
         for j in (i + 1)..k {
@@ -246,6 +254,10 @@ fn run_one(
             if let Some(c) = c.as_mut().filter(|_| !spec.alternative.is_two_sided()) {
                 one_sided(c, spec.alternative);
             }
+            // Spearman's and Kendall's intervals: Fisher's z with Bonett and Wright's standard errors (PS-79).
+            if let Some(c) = c.as_mut().filter(|_| kind != Kind::Pearson) {
+                c.ci = super::sided::rank_interval(c.r, c.n, spec.level, spec.alternative, kind == Kind::Kendall);
+            }
             let key = format!("pair.{}.{}", i + 1, j + 1);
             if let (true, Kind::Pearson, Some(cc)) = (spec.bayes, kind, c.as_ref()) {
                 let kappa = spec.prior_scale.unwrap_or(1.0 / 3.0);
@@ -253,7 +265,19 @@ fn run_one(
                 set(&mut b, format!("{key}.bf10"), bf);
                 bf_rows.push(vec![text(format!("{} & {}", labels[i], labels[j])), num(cc.r, 3), super::bayes::bf_cell(bf), super::bayes::bf_cell(1.0 / bf), text(super::bayes::describe(bf))]);
             }
+            if let (Some(bounds), Kind::Pearson, Some(cc)) = (spec.equivalence, kind, c.as_ref()) {
+                if let Some(row) = super::equivalence::correlation(&mut b, &key, &format!("{} & {}", labels[i], labels[j]), bounds, cc.r, cc.n, 1.0 - spec.level) {
+                    tost_rows.push(row);
+                }
+            }
             set(&mut b, format!("{key}.n"), x.len() as f64);
+            // The pair's scatterplot (PS-79), once, with the first coefficient chosen; at most 15 pairs are drawn.
+            if spec.plots && Some(&kind) == spec.coefficients.first() && b.charts.len() < 15 && x.len() > 1 {
+                let points: Vec<(f64, f64)> = x.iter().copied().zip(y.iter().copied()).collect();
+                let line = prismqda_stats::charts::least_squares_line(&x, &y).map(|l| (l.intercept, l.slope));
+                let alt = format!("Scatterplot of {} (vertical) against {} (horizontal) for {} cases, with the least-squares line.", labels[j], labels[i], x.len());
+                b.charts.push(crate::chart::Chart { id: format!("scatter.{}.{}", i + 1, j + 1), title: format!("{} by {}", labels[j], labels[i]), alt: alt.clone(), svg: crate::chart::scatter(&points, line, &labels[i], &labels[j], &alt) });
+            }
             match &c {
                 Some(c) => {
                     set(&mut b, format!("{key}.r"), c.r);
@@ -270,10 +294,8 @@ fn run_one(
                         count(c.n),
                         num(c.r, 3),
                     ];
-                    if kind == Kind::Pearson {
-                        row.push(opt(c.ci.map(|v| v.0), 3));
-                        row.push(opt(c.ci.map(|v| v.1), 3));
-                    }
+                    row.push(opt(c.ci.map(|v| v.0), 3));
+                    row.push(opt(c.ci.map(|v| v.1), 3));
                     row.push(p(c.p));
                     pair_rows.push(row);
                 }
@@ -284,9 +306,7 @@ fn run_one(
                         count(x.len()),
                         Cell::Empty,
                     ];
-                    if kind == Kind::Pearson {
-                        row.extend([Cell::Empty, Cell::Empty]);
-                    }
+                    row.extend([Cell::Empty, Cell::Empty]);
                     row.push(Cell::Empty);
                     pair_rows.push(row);
                 }
@@ -383,11 +403,7 @@ fn run_one(
         rows,
         footnotes: foot.clone(),
     });
-    let mut pcols = vec!["Pair".into(), "N".into(), sym.into()];
-    if kind == Kind::Pearson {
-        pcols.push(format!("{lv} CI lower"));
-        pcols.push(format!("{lv} CI upper"));
-    }
+    let mut pcols = vec!["Pair".into(), "N".into(), sym.into(), format!("{lv} CI lower"), format!("{lv} CI upper")];
     pcols.push(format!("p ({})", spec.alternative.header()));
     if spec.adjust != Adjust::None {
         pcols.push(format!("p ({}-adjusted)", spec.adjust.name()));
@@ -399,6 +415,9 @@ fn run_one(
         rows: pair_rows,
         footnotes: foot,
     });
+    if let (Some((lo, hi)), false) = (spec.equivalence, tost_rows.is_empty()) {
+        super::equivalence::correlation_table(&mut b, tost_rows, (lo, hi), 1.0 - spec.level);
+    }
 
     if !bf_rows.is_empty() {
         let kappa = spec.prior_scale.unwrap_or(1.0 / 3.0);

@@ -37,7 +37,7 @@ pub const SEM: &str = "sem.model";
 /// Satorra-Bentler standard errors leave the predictors' own moments out, as lavaan. 3: in a two-level model a fixed
 /// predictor named at both levels keeps its within mean at 0 and gives up one mean in the df, not two; with a scaled
 /// test the fit table lists the scaled values first and the unscaled ones last, labeled.
-pub const METHOD_VERSION: u32 = 4;
+pub const METHOD_VERSION: u32 = 5;
 
 /// The method note's sentence on the fit indices of a robust fit with missing data.
 const ROBUST_FIML_NOTE: &str = " Scaled CFI, TLI and RMSEA use the scaled χ²; robust CFI, TLI and RMSEA (with a 90% interval) are the FIML-corrected ones of Zhang and Savalei (2020), as lavaan computes them: the complete-data χ² of the estimates against the EM (unrestricted) moments, corrected by its own scaling factor.";
@@ -1273,6 +1273,11 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
                 if ind.len() < 2 {
                     continue;
                 }
+                // A factor whose loadings are all fixed (a growth model's intercept and slope) describes change, not a
+                // measured construct: composite reliability, AVE and HTMT mean nothing for it (PS-151).
+                if spec.growth || model.params.iter().filter(|q| q.op == "=~" && q.j == f && q.i < p).all(|q| q.free.is_none()) {
+                    continue;
+                }
                 let vf = im.full[f][f];
                 let sum_l: f64 = ind.iter().map(|x| x.1).sum();
                 let total: f64 = ind.iter().map(|&(i, _)| ind.iter().map(|&(j, _)| s[i][j]).sum::<f64>()).sum();
@@ -1396,7 +1401,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
             let has = |n: &str| d.nodes.iter().any(|x| x.name == n);
             let drawn = d.edges.iter().any(|e| e.kind == diagram::EdgeKind::Covariance && ((e.from == q.lhs && e.to == q.rhs) || (e.from == q.rhs && e.to == q.lhs)));
             if has(&q.lhs) && has(&q.rhs) && !drawn {
-                d.edges.push(diagram::Edge { from: q.lhs.clone(), to: q.rhs.clone(), kind: diagram::EdgeKind::Covariance, modifier: None });
+                d.edges.push(diagram::Edge { from: q.lhs.clone(), to: q.rhs.clone(), kind: diagram::EdgeKind::Covariance, modifier: None, level: None });
             }
         }
         diagram::layout(&mut d, &spec.layout);

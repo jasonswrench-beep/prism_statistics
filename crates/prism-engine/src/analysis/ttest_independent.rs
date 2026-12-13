@@ -42,6 +42,10 @@ pub struct Spec {
     /// Two-sided, or one-sided in either direction.
     #[serde(default)]
     pub alternative: super::sided::Alternative,
+    /// Bounds for an equivalence test (TOST): the smallest differences of interest below and above zero, in the
+    /// variable's units. Left out, no equivalence test.
+    #[serde(default)]
+    pub equivalence: Option<super::equivalence::Bounds>,
     #[serde(default = "default_level")]
     pub level: f64,
 }
@@ -60,6 +64,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<Vec<ResultBundle>> {
     if spec.groups.0 == spec.groups.1 {
         return Err(Error::Invalid("The two groups must have different codes.".into()));
     }
+    super::equivalence::check(spec.equivalence)?;
     if !(spec.level > 0.0 && spec.level < 1.0) {
         return Err(Error::Invalid("The confidence level must be between 0 and 100%.".into()));
     }
@@ -290,6 +295,9 @@ fn run_one(ds: &Dataset, spec: &Spec, group_var: &crate::model::Variable, groups
         state: DiagnosticState::NotAssessed,
         message: "Look at the boxplot or histogram of each group.".into(),
     });
+    if let Some(bounds) = spec.equivalence {
+        super::equivalence::add(&mut bundle, bounds, t.estimate, t.se, t.df, 1.0 - spec.level, "Mean difference");
+    }
     Ok(bundle)
 }
 

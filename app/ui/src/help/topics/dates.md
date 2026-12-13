@@ -29,6 +29,7 @@ Choose **Transform › Date and Time…**. Choose **Parts of a date** or **Time 
   - **Whole years completed (default)**, counted as an age is: the day before a birthday is not yet the birthday.
   - **Whole months completed**.
   - **Weeks** or **Days**, with a fraction for the time of day.
+  - **Hours**, **Minutes** or **Seconds**, from the times the dates carry (a date with no time counts from midnight), rounded to the millisecond.
 
 ## What you get
 - New numeric variables, and a message saying how many cases got a value.

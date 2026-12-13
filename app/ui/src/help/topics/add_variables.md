@@ -25,6 +25,7 @@ A key may repeat in one file (one-to-many or many-to-one) but not in both. A cas
   - **Every case in this file** (default): unmatched cases get missing values for the new variables.
   - **Only cases with a match**.
   - **Every case in both files**: the other file's unmatched cases are added too.
+- **Paste**: adds the merge to the script without making it. The dialog knows only the other file's name, so the script names it by that and a comment asks for its full path.
 
 ## What you get
 The other file's variables are added to the matching cases. When one file has a key several times, its matching cases each receive the other file's values. A variable whose name clashes with one already open gets the suffix `_2`. Variables keep their labels, value labels, measure and missing-value codes.

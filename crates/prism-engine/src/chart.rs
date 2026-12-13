@@ -73,6 +73,13 @@ pub fn ticks(lo: f64, hi: f64, n: usize) -> Vec<f64> {
 }
 
 /// A tick label: as few decimals as the step needs, with a true minus sign.
+/// A data value for a title: up to 4 decimals, no trailing zeros, separators and a true minus sign.
+fn value_text(v: f64) -> String {
+    let s = format!("{v:.4}");
+    let s = if s.contains('.') { s.trim_end_matches('0').trim_end_matches('.').to_string() } else { s };
+    thousands(&s).replace('-', "\u{2212}")
+}
+
 fn tick_text(v: f64, step: f64) -> String {
     // As many decimals as the step has (0.25 -> 2, 0.2 -> 1, 5 -> 0).
     let st = format!("{:.6}", step.abs());
@@ -81,7 +88,30 @@ fn tick_text(v: f64, step: f64) -> String {
     if s.trim_start_matches('-').chars().all(|c| c == '0' || c == '.') {
         return s.trim_start_matches('-').to_string();
     }
-    s.replace('-', "\u{2212}")
+    thousands(&s).replace('-', "\u{2212}")
+}
+
+/// Commas between thousands in a number of five digits or more (12,500; 8,000,000), so large values can be read; four
+/// digits stay as they are (a year such as 2024).
+pub(crate) fn thousands(s: &str) -> String {
+    let (sign, rest) = s.strip_prefix('-').map_or(("", s), |r| ("-", r));
+    let (int, frac) = rest.split_once('.').map_or((rest, None), |(a, b)| (a, Some(b)));
+    if int.len() < 5 || !int.chars().all(|c| c.is_ascii_digit()) {
+        return s.to_string();
+    }
+    let mut out = String::new();
+    for (i, c) in int.chars().enumerate() {
+        if i > 0 && (int.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    format!("{sign}{out}{}", frac.map(|f| format!(".{f}")).unwrap_or_default())
+}
+
+/// About how wide a label is at the charts' 13-pixel font: digits are a little over half the size, commas and points less.
+fn text_width(t: &str) -> f64 {
+    t.chars().map(|c| if matches!(c, ',' | '.' | ':' | ' ') { 3.6 } else { 7.3 }).sum()
 }
 
 /// The kind of date on the x axis and on the y axis.
@@ -173,13 +203,17 @@ fn axes(out: &mut String, x: Option<(&[f64], Scale)>, y: (&[f64], Scale), xlabel
         }
     }
     out.push_str("</g><g fill=\"#000\">");
+    // Long labels on the y axis (8,000,000) would run into the axis title: they get a smaller font, to no less than 9.
+    let widest = yt.iter().map(|v| { let (t, b) = label(*v, ystep, kinds.1); text_width(&t).max(b.as_deref().map_or(0.0, text_width)) }).fold(0.0, f64::max);
+    let room = LEFT - 9.0 - 26.0;
+    let yfont = if widest > room { format!(" font-size=\"{:.1}\"", (13.0 * room / widest).max(9.0)) } else { String::new() };
     for v in yt {
         let (text, below) = label(*v, ystep, kinds.1);
         // Two lines are centred on the tick; the lowest sits above it, clear of the x axis's labels.
         let at = ys.at(*v) - if below.is_none() { 0.0 } else if ys.at(*v) > base - 7.0 { 14.0 } else { 7.0 };
-        let _ = write!(out, "<text x=\"{}\" y=\"{at:.2}\" text-anchor=\"end\" dominant-baseline=\"middle\" dy=\"0.35em\">{text}</text>", LEFT - 9.0);
+        let _ = write!(out, "<text x=\"{}\" y=\"{at:.2}\" text-anchor=\"end\" dominant-baseline=\"middle\" dy=\"0.35em\"{yfont}>{text}</text>", LEFT - 9.0);
         if let Some(b) = below {
-            let _ = write!(out, "<text x=\"{}\" y=\"{:.2}\" text-anchor=\"end\" dominant-baseline=\"middle\" dy=\"0.35em\">{b}</text>", LEFT - 9.0, at + 14.0);
+            let _ = write!(out, "<text x=\"{}\" y=\"{:.2}\" text-anchor=\"end\" dominant-baseline=\"middle\" dy=\"0.35em\"{yfont}>{b}</text>", LEFT - 9.0, at + 14.0);
         }
     }
     if let Some((xt, xs)) = x {
@@ -187,7 +221,10 @@ fn axes(out: &mut String, x: Option<(&[f64], Scale)>, y: (&[f64], Scale), xlabel
         for v in xt {
             let (text, below) = label(*v, xstep, kinds.0);
             let text = below.map_or_else(|| text.clone(), |b| if kinds.0 == Some(DateKind::DateTime) && text.contains(':') { format!("{b} {text}") } else { format!("{text}-{b}") });
-            let _ = write!(out, "<text x=\"{:.2}\" y=\"{}\" text-anchor=\"middle\">{text}</text>", xs.at(*v), base + 21.0);
+            // A label centred on a tick near either edge would be cut off: it is set against the edge instead.
+            let (p, w) = (xs.at(*v), text_width(&text));
+            let (x, anchor) = if p + w / 2.0 > WIDTH - 2.0 { (WIDTH - 2.0, "end") } else if p - w / 2.0 < 2.0 { (2.0, "start") } else { (p, "middle") };
+            let _ = write!(out, "<text x=\"{x:.2}\" y=\"{}\" text-anchor=\"{anchor}\">{text}</text>", base + 21.0);
         }
     }
     let _ = write!(out, "<text x=\"{:.2}\" y=\"{}\" text-anchor=\"middle\">{}</text>", (LEFT + WIDTH - RIGHT) / 2.0, HEIGHT - 16.0, esc(xlabel));
@@ -216,8 +253,8 @@ pub fn histogram_titled(bins: &[(f64, f64, usize)], normal: Option<(f64, f64, us
     let curve = |x: f64| normal.map_or(0.0, |(m, s, n)| n as f64 * width * (-(x - m).powi(2) / (2.0 * s * s)).exp() / (s * (2.0 * std::f64::consts::PI).sqrt()));
     let top = bins.iter().map(|b| b.2 as f64).fold(0.0, f64::max).max(if normal.is_some() { (0..=60).map(|i| curve(lo + (hi - lo) * i as f64 / 60.0)).fold(0.0, f64::max) } else { 0.0 });
     let xt = ticks_of(kind, lo, hi, if kind.is_some() { 5 } else { 7 });
-    // Counts are whole numbers; a curve of densities keeps the usual ticks.
-    let yt = if ylabel == "Frequency" { count_ticks(top.max(1.0), 5) } else { ticks(0.0, top.max(1.0), 5) };
+    // The bars are counts (the curve is scaled to them), so the ticks are whole numbers whatever the axis title says.
+    let yt = count_ticks(top.max(1.0), 5);
     let mut fr = frame_dated(alt, &xt, &yt, xlabel, ylabel, (kind, None));
     fr.out.push_str(&format!("<g fill=\"{FILL}\" stroke=\"#000\" stroke-width=\"0.75\">"));
     for (a, b, c) in bins {
@@ -246,26 +283,67 @@ pub struct BoxDraw {
 /// Box plots side by side, one per group: box from Q1 to Q3, median line, whiskers to the most extreme values within
 /// 1.5 IQR, circles for values beyond.
 pub fn boxplot(boxes: &[BoxDraw], xlabel: &str, ylabel: &str, alt: &str, kind: Option<DateKind>) -> String {
-    let (lo, hi) = bounds(boxes.iter().flat_map(|b| [b.lower_whisker, b.upper_whisker].into_iter().chain(b.outliers.iter().copied()))).unwrap_or((0.0, 1.0));
-    let yt = ticks_of(kind, lo, hi, 6);
+    boxplot_scaled(boxes, xlabel, ylabel, alt, kind, false)
+}
+
+/// Box plots on a logarithmic vertical axis, so one extreme value doesn't flatten every box (PS-64). The boxes are the
+/// usual ones of the original values; only the axis is stretched. Every value must be above zero.
+pub fn boxplot_log(boxes: &[BoxDraw], xlabel: &str, ylabel: &str, alt: &str) -> String {
+    boxplot_scaled(boxes, xlabel, ylabel, alt, None, true)
+}
+
+fn boxplot_scaled(boxes: &[BoxDraw], xlabel: &str, ylabel: &str, alt: &str, kind: Option<DateKind>, log: bool) -> String {
+    // On the log axis every position is drawn at ln(value); the ticks are 1, 2 and 5 times powers of ten.
+    let tr = |v: f64| if log { v.ln() } else { v };
+    let (lo, hi) = bounds(boxes.iter().flat_map(|b| [b.lower_whisker, b.upper_whisker].into_iter().chain(b.outliers.iter().copied())).map(tr)).unwrap_or((0.0, 1.0));
+    let yt = if log { log_ticks(lo, hi) } else { ticks_of(kind, lo, hi, 6) };
     let ys = Scale { d0: yt[0], d1: yt[yt.len() - 1], p0: HEIGHT - BOTTOM, p1: TOP };
     let mut out = open(alt);
-    axes(&mut out, None, (&yt, ys), xlabel, ylabel, (None, kind));
+    if log {
+        // The frame from axes(), with the ticks and their labels (in the original units) drawn here.
+        axes(&mut out, None, (&[], ys), xlabel, ylabel, (None, None));
+        out.push_str("<g stroke=\"#000\" stroke-width=\"1\">");
+        for v in &yt {
+            let _ = write!(out, "<line x1=\"{}\" y1=\"{:.2}\" x2=\"{LEFT}\" y2=\"{:.2}\"/>", LEFT - 5.0, ys.at(*v), ys.at(*v));
+        }
+        out.push_str("</g><g fill=\"#000\">");
+        for v in &yt {
+            let _ = write!(out, "<text x=\"{}\" y=\"{:.2}\" text-anchor=\"end\" dy=\"0.35em\">{}</text>", LEFT - 9.0, ys.at(*v), value_text(v.exp()));
+        }
+        out.push_str("</g>");
+    } else {
+        axes(&mut out, None, (&yt, ys), xlabel, ylabel, (None, kind));
+    }
+    let at = |v: f64| ys.at(tr(v));
     let slot = (WIDTH - RIGHT - LEFT) / boxes.len().max(1) as f64;
     let half = (slot * 0.3).min(40.0);
     out.push_str("<g stroke=\"#000\" stroke-width=\"1\">");
     for (i, b) in boxes.iter().enumerate() {
         let c = LEFT + slot * (i as f64 + 0.5);
-        let (yq1, yq3, ymd, ylo, yhi) = (ys.at(b.q1), ys.at(b.q3), ys.at(b.median), ys.at(b.lower_whisker), ys.at(b.upper_whisker));
+        let (yq1, yq3, ymd, ylo, yhi) = (at(b.q1), at(b.q3), at(b.median), at(b.lower_whisker), at(b.upper_whisker));
         let _ = write!(out, "<line x1=\"{c:.2}\" y1=\"{ylo:.2}\" x2=\"{c:.2}\" y2=\"{yq1:.2}\"/><line x1=\"{c:.2}\" y1=\"{yq3:.2}\" x2=\"{c:.2}\" y2=\"{yhi:.2}\"/>");
         let _ = write!(out, "<line x1=\"{:.2}\" y1=\"{ylo:.2}\" x2=\"{:.2}\" y2=\"{ylo:.2}\"/><line x1=\"{:.2}\" y1=\"{yhi:.2}\" x2=\"{:.2}\" y2=\"{yhi:.2}\"/>", c - half / 2.0, c + half / 2.0, c - half / 2.0, c + half / 2.0);
         let _ = write!(out, "<rect x=\"{:.2}\" y=\"{yq3:.2}\" width=\"{:.2}\" height=\"{:.2}\" fill=\"{FILL}\" data-k=\"{i}\"/>", c - half, 2.0 * half, (yq1 - yq3).max(0.5));
         let _ = write!(out, "<line x1=\"{:.2}\" y1=\"{ymd:.2}\" x2=\"{:.2}\" y2=\"{ymd:.2}\" stroke-width=\"2.5\"/>", c - half, c + half);
-        let mut drawn = Drawn::default();
+        // Outliers that land on the same spot are drawn once, with a title naming the value(s) and, when several cases
+        // share the spot, "×n" beside it, so tied outliers aren't hidden (PS-52).
+        let mut spots: Vec<(f64, Vec<f64>)> = Vec::new();
         for o in &b.outliers {
-            let cy = ys.at(*o);
-            if drawn.first(c, cy) {
-                let _ = write!(out, "<circle cx=\"{c:.2}\" cy=\"{cy:.2}\" r=\"3.5\" fill=\"#FFFFFF\"/>");
+            let cy = at(*o);
+            match spots.iter_mut().find(|(y, _)| (y - cy).abs() < 1.0) {
+                Some((_, vals)) => vals.push(*o),
+                None => spots.push((cy, vec![*o])),
+            }
+        }
+        for (cy, vals) in &spots {
+            let mut distinct: Vec<f64> = vals.clone();
+            distinct.sort_by(f64::total_cmp);
+            distinct.dedup();
+            let what = distinct.iter().map(|v| value_text(*v)).collect::<Vec<_>>().join(", ");
+            let title = if vals.len() > 1 { format!("{what} ({} cases)", vals.len()) } else { what };
+            let _ = write!(out, "<circle cx=\"{c:.2}\" cy=\"{cy:.2}\" r=\"3.5\" fill=\"#FFFFFF\"><title>{}</title></circle>", esc(&title));
+            if vals.len() > 1 {
+                let _ = write!(out, "<text x=\"{:.2}\" y=\"{:.2}\" font-size=\"10\" stroke=\"none\" fill=\"#000\">×{}</text>", c + 6.0, cy + 3.5, vals.len());
             }
         }
         let _ = write!(out, "<line x1=\"{c:.2}\" y1=\"{}\" x2=\"{c:.2}\" y2=\"{}\"/>", HEIGHT - BOTTOM, HEIGHT - BOTTOM + 5.0);
@@ -408,10 +486,95 @@ pub fn scatter_dated(points: &[(f64, f64)], line: Option<(f64, f64)>, xlabel: &s
     close(fr.out)
 }
 
+/// A scatterplot with either axis, or both, on a logarithmic scale (PS-79): positions at ln(value), ticks at 1, 2 and
+/// 5 times powers of ten labelled in the original units. Every value on a log axis must be above zero (the caller
+/// checks). No fitted line is drawn: a straight line in the original units is a curve here.
+pub fn scatter_log(points: &[(f64, f64)], log_x: bool, log_y: bool, xlabel: &str, ylabel: &str, alt: &str) -> String {
+    let tx = |v: f64| if log_x { v.ln() } else { v };
+    let ty = |v: f64| if log_y { v.ln() } else { v };
+    let (x0, x1) = bounds(points.iter().map(|p| tx(p.0))).unwrap_or((0.0, 1.0));
+    let (y0, y1) = bounds(points.iter().map(|p| ty(p.1))).unwrap_or((0.0, 1.0));
+    let xt = if log_x { log_ticks(x0, x1) } else { ticks_of(None, x0, x1, 7) };
+    let yt = if log_y { log_ticks(y0, y1) } else { ticks_of(None, y0, y1, 6) };
+    let xs = Scale { d0: xt[0], d1: xt[xt.len() - 1], p0: LEFT, p1: WIDTH - RIGHT };
+    let ys = Scale { d0: yt[0], d1: yt[yt.len() - 1], p0: HEIGHT - BOTTOM, p1: TOP };
+    let base = HEIGHT - BOTTOM;
+    let mut out = open(alt);
+    // The frame from axes(); a log axis's ticks and labels (in the original units) are drawn here.
+    axes(&mut out, Some((if log_x { &[] } else { &xt }, xs)), (if log_y { &[] } else { &yt }, ys), xlabel, ylabel, (None, None));
+    out.push_str("<g stroke=\"#000\" stroke-width=\"1\">");
+    if log_y {
+        for v in &yt {
+            let _ = write!(out, "<line x1=\"{}\" y1=\"{:.2}\" x2=\"{LEFT}\" y2=\"{:.2}\"/>", LEFT - 5.0, ys.at(*v), ys.at(*v));
+        }
+    }
+    if log_x {
+        for v in &xt {
+            let _ = write!(out, "<line x1=\"{:.2}\" y1=\"{base}\" x2=\"{:.2}\" y2=\"{}\"/>", xs.at(*v), xs.at(*v), base + 5.0);
+        }
+    }
+    out.push_str("</g><g fill=\"#000\">");
+    if log_y {
+        for v in &yt {
+            let _ = write!(out, "<text x=\"{}\" y=\"{:.2}\" text-anchor=\"end\" dy=\"0.35em\">{}</text>", LEFT - 9.0, ys.at(*v), value_text(v.exp()));
+        }
+    }
+    if log_x {
+        for v in &xt {
+            let _ = write!(out, "<text x=\"{:.2}\" y=\"{}\" text-anchor=\"middle\">{}</text>", xs.at(*v), base + 21.0, value_text(v.exp()));
+        }
+    }
+    out.push_str("</g><g fill=\"none\" stroke=\"#000\" stroke-width=\"1\">");
+    let mut drawn = Drawn::default();
+    for (x, y) in points {
+        let (cx, cy) = (xs.at(tx(*x)), ys.at(ty(*y)));
+        if drawn.first(cx, cy) {
+            let _ = write!(out, "<circle cx=\"{cx:.2}\" cy=\"{cy:.2}\" r=\"3.5\"/>");
+        }
+    }
+    out.push_str("</g>");
+    close(out)
+}
+
 /// A scatterplot with fitted curves over it: each curve is a list of (x, y) points along the x range, drawn with its own
 /// dash pattern and named in a legend at the top left. A curve leaving the plotting area is broken there, not stretched.
 pub fn scatter_curves(points: &[(f64, f64)], curves: &[(String, Vec<(f64, f64)>)], xlabel: &str, ylabel: &str, alt: &str) -> String {
+    curves_chart(points, true, curves, xlabel, ylabel, alt, &[], CurveNames::Legend)
+}
+
+/// Curves on axes that span `corners` (which are not drawn): survival, incidence and ROC curves run from 0 to 1 whatever
+/// their data reach. Drawing the corners left a stray circle at the top right (PS-168).
+pub fn curves_in(corners: &[(f64, f64)], curves: &[(String, Vec<(f64, f64)>)], xlabel: &str, ylabel: &str, alt: &str) -> String {
+    curves_chart(corners, false, curves, xlabel, ylabel, alt, &[], CurveNames::Legend)
+}
+
+/// Where a chart of curves names them.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CurveNames {
+    /// A legend box in the corner the curves cross least.
+    Legend,
+    /// Each curve at its left end; the ten furthest from zero there (coefficient paths, PS-120).
+    LeftEnd,
+    /// Each curve where it passes the middle of the y axis (or of its own range), with a dot there (item curves, PS-115).
+    Middle,
+}
+
+/// Curves with dotted vertical marks at given x values, each labeled at the top (λ min and λ 1SE on a cross-validation
+/// curve), named as `names` says: many curves are easier to tell apart named on the chart than by a legend of dashes.
+pub fn curves_marked(curves: &[(String, Vec<(f64, f64)>)], xlabel: &str, ylabel: &str, alt: &str, vlines: &[(f64, String)], names: CurveNames) -> String {
+    curves_chart(&[], false, curves, xlabel, ylabel, alt, vlines, names)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn curves_chart(points: &[(f64, f64)], draw_points: bool, curves: &[(String, Vec<(f64, f64)>)], xlabel: &str, ylabel: &str, alt: &str, vlines: &[(f64, String)], names: CurveNames) -> String {
     const DASH: [&str; 8] = ["", "6 4", "2 3", "8 3 2 3", "12 4", "1 5", "8 2 2 2 2 2", "4 2"];
+    // A curve with no name continues the one before it (the lower ± 1 SE line): same line style, no legend entry.
+    let mut style = Vec::with_capacity(curves.len());
+    for (k, (name, _)) in curves.iter().enumerate() {
+        let next = if name.is_empty() && k > 0 { style[k - 1] } else { style.last().map_or(0, |s| s + 1) };
+        style.push(next);
+    }
+    let named: Vec<usize> = (0..curves.len()).filter(|&k| !curves[k].0.is_empty()).collect();
     // With no points, the curves set the axes.
     let all: Vec<(f64, f64)> = if points.is_empty() { curves.iter().flat_map(|c| c.1.iter().copied()).filter(|p| p.1.is_finite()).collect() } else { points.to_vec() };
     let (x0, x1) = bounds(all.iter().map(|p| p.0)).unwrap_or((0.0, 1.0));
@@ -422,7 +585,7 @@ pub fn scatter_curves(points: &[(f64, f64)], curves: &[(String, Vec<(f64, f64)>)
     let mut fr = frame(alt, &xt, &yt, xlabel, ylabel);
     fr.out.push_str("<g fill=\"none\" stroke=\"#7A7A7A\" stroke-width=\"1\">");
     let mut drawn = Drawn::default();
-    for (x, y) in points {
+    for (x, y) in points.iter().filter(|_| draw_points) {
         let (cx, cy) = (fr.x.at(*x), fr.y.at(*y));
         if drawn.first(cx, cy) {
             let _ = write!(fr.out, "<circle cx=\"{cx:.2}\" cy=\"{cy:.2}\" r=\"3\"/>");
@@ -430,7 +593,7 @@ pub fn scatter_curves(points: &[(f64, f64)], curves: &[(String, Vec<(f64, f64)>)
     }
     fr.out.push_str("</g>");
     for (k, (_, pts)) in curves.iter().enumerate() {
-        let dash = DASH[k % DASH.len()];
+        let dash = DASH[style[k] % DASH.len()];
         let dash = if dash.is_empty() { String::new() } else { format!(" stroke-dasharray=\"{dash}\"") };
         let mut run: Vec<String> = Vec::new();
         let flush = |run: &mut Vec<String>, out: &mut String| {
@@ -448,13 +611,109 @@ pub fn scatter_curves(points: &[(f64, f64)], curves: &[(String, Vec<(f64, f64)>)
         }
         flush(&mut run, &mut fr.out);
     }
-    if !curves.is_empty() {
-        let (lx, ly) = (LEFT + 12.0, TOP + 8.0);
-        let width = 44.0 + 7.5 * curves.iter().map(|c| c.0.chars().count()).max().unwrap_or(0) as f64;
-        let _ = write!(fr.out, "<rect x=\"{lx}\" y=\"{ly}\" width=\"{width:.1}\" height=\"{:.1}\" fill=\"#FFFFFF\" stroke=\"#000\" stroke-width=\"0.75\"/>", 10.0 + 20.0 * curves.len() as f64);
-        for (k, (name, _)) in curves.iter().enumerate() {
-            let yy = ly + 15.0 + 20.0 * k as f64;
-            let dash = DASH[k % DASH.len()];
+    let (px0, px1) = (fr.x.at(xt[0]), fr.x.at(xt[xt.len() - 1]));
+    let (pytop, pybot) = (fr.y.at(yhi), fr.y.at(ylo));
+    let halo = "paint-order=\"stroke\" stroke=\"#FFFFFF\" stroke-width=\"3\" stroke-linejoin=\"round\"";
+    let mut vmarks: Vec<(f64, f64)> = Vec::new();
+    let mut last_label: Option<f64> = None;
+    for (x, label) in vlines {
+        if !x.is_finite() || *x < xt[0] || *x > xt[xt.len() - 1] {
+            continue;
+        }
+        let at = fr.x.at(*x);
+        let _ = write!(fr.out, "<line x1=\"{at:.2}\" y1=\"{pytop:.2}\" x2=\"{at:.2}\" y2=\"{pybot:.2}\" stroke=\"#000\" stroke-width=\"1\" stroke-dasharray=\"2 3\"/>");
+        // Two marks close together get their labels on two lines.
+        let ly = if last_label.is_some_and(|l| (l - at).abs() < 60.0) { pytop + 26.0 } else { pytop + 12.0 };
+        last_label = Some(at);
+        let _ = write!(fr.out, "<text x=\"{:.2}\" y=\"{ly:.2}\" fill=\"#000\" font-size=\"11\" {halo}>{}</text>", at + 3.0, esc(label));
+        for k in 0..=10 {
+            vmarks.push((at, pytop + (pybot - pytop) * k as f64 / 10.0));
+        }
+    }
+    if names == CurveNames::Middle && !named.is_empty() {
+        // Where each curve crosses the middle of its range, in pixels; a label that would overlap one already placed
+        // moves up or down a line at a time, with a leader back to its dot.
+        let mut placed: Vec<(f64, f64, f64)> = Vec::new();
+        let mut spots: Vec<(f64, f64, &str)> = Vec::new();
+        for &k in &named {
+            let pts: Vec<(f64, f64)> = curves[k].1.iter().copied().filter(|p| p.1.is_finite() && p.1 >= ylo && p.1 <= yhi && p.0 >= xt[0] && p.0 <= xt[xt.len() - 1]).collect();
+            let (lo, hi) = pts.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |m, p| (m.0.min(p.1), m.1.max(p.1)));
+            // The middle of the y axis (P = .5 for right-or-wrong items: the item's location), or of the curve's own
+            // range when it never gets there.
+            let axis_mid = (ylo + yhi) / 2.0;
+            let mid = if lo <= axis_mid && axis_mid <= hi { axis_mid } else { (lo + hi) / 2.0 };
+            let cross = pts.windows(2).find(|w| (w[0].1 - mid) * (w[1].1 - mid) <= 0.0 && w[0].1 != w[1].1).map(|w| (w[0].0 + (mid - w[0].1) / (w[1].1 - w[0].1) * (w[1].0 - w[0].0), mid));
+            if let Some((x, y)) = cross.or_else(|| pts.get(pts.len() / 2).copied()) {
+                spots.push((fr.x.at(x), fr.y.at(y), curves[k].0.as_str()));
+            }
+        }
+        spots.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (x, y, name) in spots {
+            let w = 6.5 * name.chars().count() as f64 + 4.0;
+            let lx = if x + 6.0 + w > px1 { x - 6.0 - w } else { x + 6.0 };
+            let free = |ty: f64| ty - 11.0 >= pytop && ty + 2.0 <= pybot && placed.iter().all(|(ax, ay, aw)| lx + w <= *ax || *ax + aw <= lx || (ty - ay).abs() >= 13.0);
+            let ty = [0.0, -13.0, 13.0, -26.0, 26.0, -39.0, 39.0, -52.0, 52.0, -65.0, 65.0].iter().map(|d| y - 4.0 + d).find(|t| free(*t)).unwrap_or(y - 4.0);
+            placed.push((lx, ty, w));
+            let _ = write!(fr.out, "<circle cx=\"{x:.2}\" cy=\"{y:.2}\" r=\"2.5\" fill=\"#000\"/>");
+            if (ty - (y - 4.0)).abs() > 0.5 {
+                let _ = write!(fr.out, "<line x1=\"{x:.2}\" y1=\"{y:.2}\" x2=\"{:.2}\" y2=\"{:.2}\" stroke=\"#7A7A7A\" stroke-width=\"0.75\"/>", if lx > x { lx } else { lx + w }, ty - 4.0);
+            }
+            let _ = write!(fr.out, "<text x=\"{lx:.2}\" y=\"{ty:.2}\" fill=\"#000\" font-size=\"11\" {halo}>{}</text>", esc(name));
+        }
+    } else if names == CurveNames::LeftEnd && !named.is_empty() {
+        // Each curve's left end, in pixels; the ten furthest from zero are named there, spread at least 12 px apart.
+        let zero = fr.y.at(0.0_f64.clamp(ylo, yhi));
+        let mut ends: Vec<(f64, &str)> = named
+            .iter()
+            .filter_map(|&k| curves[k].1.iter().find(|p| p.1.is_finite() && p.1 >= ylo && p.1 <= yhi).map(|p| (fr.y.at(p.1), curves[k].0.as_str())))
+            .collect();
+        ends.sort_by(|a, b| (b.0 - zero).abs().total_cmp(&(a.0 - zero).abs()));
+        ends.truncate(10);
+        ends.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut ys: Vec<f64> = ends.iter().map(|e| e.0 + 4.0).collect();
+        for i in 1..ys.len() {
+            ys[i] = ys[i].max(ys[i - 1] + 12.0);
+        }
+        if let Some(&last) = ys.last() {
+            if last > pybot - 2.0 {
+                let n = ys.len();
+                ys[n - 1] = pybot - 2.0;
+                for i in (0..n - 1).rev() {
+                    ys[i] = ys[i].min(ys[i + 1] - 12.0);
+                }
+            }
+        }
+        for (e, y) in ends.iter().zip(&ys) {
+            let _ = write!(fr.out, "<text x=\"{:.2}\" y=\"{y:.2}\" fill=\"#000\" font-size=\"11\" {halo}>{}</text>", px0 + 4.0, esc(e.1));
+        }
+    } else if !named.is_empty() {
+        let width = 44.0 + 7.5 * named.iter().map(|&k| curves[k].0.chars().count()).max().unwrap_or(0) as f64;
+        let height = 10.0 + 20.0 * named.len() as f64;
+        // The corner the curves (and points) cross least, so the legend covers as little data as it can: top left first,
+        // then top right, bottom left, bottom right (PS-168, PS-97, PS-108).
+        let (py1, py0) = (pybot, pytop);
+        let mut marks: Vec<(f64, f64)> = vmarks.clone();
+        for (_, pts) in curves {
+            let px: Vec<(f64, f64)> = pts.iter().filter(|p| p.1.is_finite() && p.1 >= ylo && p.1 <= yhi).map(|(x, y)| (fr.x.at(*x), fr.y.at(*y))).collect();
+            for w in px.windows(2) {
+                for k in 0..8 {
+                    let t = k as f64 / 8.0;
+                    marks.push((w[0].0 + t * (w[1].0 - w[0].0), w[0].1 + t * (w[1].1 - w[0].1)));
+                }
+            }
+            marks.extend(px.last().copied());
+        }
+        if draw_points {
+            marks.extend(points.iter().map(|(x, y)| (fr.x.at(*x), fr.y.at(*y))));
+        }
+        let corners = [(px0 + 12.0, py0 + 8.0), ((px1 - 12.0 - width).max(px0), py0 + 8.0), (px0 + 12.0, (py1 - 8.0 - height).max(py0)), ((px1 - 12.0 - width).max(px0), (py1 - 8.0 - height).max(py0))];
+        let crossed = |(cx, cy): (f64, f64)| marks.iter().filter(|(x, y)| *x >= cx - 4.0 && *x <= cx + width + 4.0 && *y >= cy - 4.0 && *y <= cy + height + 4.0).count();
+        let (lx, ly) = corners.iter().copied().min_by_key(|c| crossed(*c)).unwrap_or(corners[0]);
+        let _ = write!(fr.out, "<rect x=\"{lx:.1}\" y=\"{ly:.1}\" width=\"{width:.1}\" height=\"{height:.1}\" fill=\"#FFFFFF\" stroke=\"#000\" stroke-width=\"0.75\"/>");
+        for (row, &k) in named.iter().enumerate() {
+            let name = &curves[k].0;
+            let yy = ly + 15.0 + 20.0 * row as f64;
+            let dash = DASH[style[k] % DASH.len()];
             let _ = write!(fr.out, "<line x1=\"{}\" y1=\"{yy}\" x2=\"{}\" y2=\"{yy}\" stroke=\"#000\" stroke-width=\"1.75\"{}/>", lx + 8.0, lx + 34.0, if dash.is_empty() { String::new() } else { format!(" stroke-dasharray=\"{dash}\"") });
             let _ = write!(fr.out, "<text x=\"{}\" y=\"{}\" fill=\"#000\">{}</text>", lx + 40.0, yy + 4.0, esc(name));
         }
@@ -479,26 +738,88 @@ pub fn line_xy(points: &[(f64, f64)], diagonal: bool, xlabel: &str, ylabel: &str
 
 /// A profile plot: categories across, one line (with its own dash pattern and marker) per series, and a legend.
 pub fn profile(cats: &[String], series: &[(String, Vec<f64>)], xlabel: &str, ylabel: &str, legend_title: &str, alt: &str) -> String {
-    let (lo, hi) = bounds(series.iter().flat_map(|s| s.1.iter().copied())).unwrap_or((0.0, 1.0));
+    profile_bars(cats, series, None, xlabel, ylabel, legend_title, alt)
+}
+
+/// Text split into lines that fit `width` pixels, at spaces, at most `max` lines; the last is cut short with an
+/// ellipsis when the rest won't fit.
+fn wrap_text(t: &str, width: f64, max: usize) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    for w in t.split_whitespace() {
+        let next = if cur.is_empty() { w.to_string() } else { format!("{cur} {w}") };
+        if text_width(&next) <= width || cur.is_empty() {
+            cur = next;
+        } else {
+            lines.push(std::mem::take(&mut cur));
+            cur = w.to_string();
+        }
+    }
+    if !cur.is_empty() {
+        lines.push(cur);
+    }
+    if lines.len() > max {
+        let rest = lines[max - 1..].join(" ");
+        lines.truncate(max - 1);
+        lines.push(rest);
+    }
+    for l in &mut lines {
+        if text_width(l) > width {
+            let mut c: Vec<char> = l.chars().collect();
+            while c.len() > 1 && text_width(&c.iter().collect::<String>()) + 7.3 > width {
+                c.pop();
+            }
+            *l = format!("{}…", c.iter().collect::<String>().trim_end());
+        }
+    }
+    lines
+}
+
+/// A profile plot with error bars (lower, upper) around each point, such as a confidence interval of each mean
+/// (PS-73). The y axis takes in the bars, lines and markers differ for up to 12 series, and long category labels and
+/// legend titles wrap.
+pub fn profile_bars(cats: &[String], series: &[(String, Vec<f64>)], bars: Option<&[Vec<(f64, f64)>]>, xlabel: &str, ylabel: &str, legend_title: &str, alt: &str) -> String {
+    let (lo, hi) = bounds(series.iter().flat_map(|s| s.1.iter().copied()).chain(bars.into_iter().flatten().flatten().flat_map(|b| [b.0, b.1]))).unwrap_or((0.0, 1.0));
     let yt = ticks(lo, hi, 6);
     let ys = Scale { d0: yt[0], d1: yt[yt.len() - 1], p0: HEIGHT - BOTTOM, p1: TOP };
     let mut out = open(alt);
     axes(&mut out, None, (&yt, ys), xlabel, ylabel, (None, None));
-    let right = WIDTH - RIGHT - 130.0;
+    // Room for the legend as wide as its longest line, so "Random data (95th percentile)" and a long legend title are
+    // never cut off at the right edge (PS-128, PS-74).
+    // A long legend title wraps (below), so it widens the legend only so far; the series names set the rest.
+    let longest = series.iter().map(|s| 32.0 + 7.2 * s.0.chars().count() as f64).fold((7.8 * legend_title.chars().count() as f64).min(160.0), f64::max);
+    let legend_w = (longest + 24.0).clamp(130.0, 300.0);
+    let right = WIDTH - RIGHT - legend_w;
     let slot = (right - LEFT) / cats.len().max(1) as f64;
     let xc = |i: usize| LEFT + slot * (i as f64 + 0.5);
+    // Four dash patterns and three markers: each of the first 12 series gets its own pair, shown in the legend too.
     const DASH: [&str; 4] = ["", "6 4", "2 3", "8 3 2 3"];
+    let marker = |out: &mut String, k: usize, cx: f64, cy: f64| {
+        let _ = match k % 3 {
+            0 => write!(out, "<circle cx=\"{cx:.2}\" cy=\"{cy:.2}\" r=\"4\" fill=\"#000\"/>"),
+            1 => write!(out, "<rect x=\"{:.2}\" y=\"{:.2}\" width=\"8\" height=\"8\" fill=\"#FFFFFF\" stroke=\"#000\"/>", cx - 4.0, cy - 4.0),
+            _ => write!(out, "<path d=\"M{cx:.2} {:.2} L{:.2} {:.2} L{:.2} {:.2} Z\" fill=\"{FILL}\" stroke=\"#000\"/>", cy - 5.0, cx + 5.0, cy + 4.0, cx - 5.0, cy + 4.0),
+        };
+    };
+    // Series side by side by a few pixels when there are bars, so the bars don't sit on top of each other.
+    let nudge = |k: usize| if bars.is_some() && series.len() > 1 { (k as f64 - (series.len() - 1) as f64 / 2.0) * (slot * 0.5 / series.len() as f64).min(6.0) } else { 0.0 };
+    if let Some(bars) = bars {
+        out.push_str("<g stroke=\"#000\" stroke-width=\"1\">");
+        for (k, bs) in bars.iter().enumerate() {
+            for (i, (l, h)) in bs.iter().enumerate().filter(|(_, b)| b.0.is_finite() && b.1.is_finite()) {
+                let cx = xc(i) + nudge(k);
+                let (y0, y1) = (ys.at(*l), ys.at(*h));
+                let _ = write!(out, "<line x1=\"{cx:.2}\" y1=\"{y0:.2}\" x2=\"{cx:.2}\" y2=\"{y1:.2}\"/><line x1=\"{:.2}\" y1=\"{y0:.2}\" x2=\"{:.2}\" y2=\"{y0:.2}\"/><line x1=\"{:.2}\" y1=\"{y1:.2}\" x2=\"{:.2}\" y2=\"{y1:.2}\"/>", cx - 4.0, cx + 4.0, cx - 4.0, cx + 4.0);
+            }
+        }
+        out.push_str("</g>");
+    }
     for (k, (_, vals)) in series.iter().enumerate() {
-        let pts: Vec<String> = vals.iter().enumerate().filter(|(_, v)| v.is_finite()).map(|(i, v)| format!("{:.2},{:.2}", xc(i), ys.at(*v))).collect();
+        let pts: Vec<String> = vals.iter().enumerate().filter(|(_, v)| v.is_finite()).map(|(i, v)| format!("{:.2},{:.2}", xc(i) + nudge(k), ys.at(*v))).collect();
         let dash = DASH[k % DASH.len()];
         let _ = write!(out, "<polyline fill=\"none\" stroke=\"#000\" stroke-width=\"1.75\"{} points=\"{}\"/>", if dash.is_empty() { String::new() } else { format!(" stroke-dasharray=\"{dash}\"") }, pts.join(" "));
         for (i, v) in vals.iter().enumerate().filter(|(_, v)| v.is_finite()) {
-            let (cx, cy) = (xc(i), ys.at(*v));
-            let _ = match k % 3 {
-                0 => write!(out, "<circle cx=\"{cx:.2}\" cy=\"{cy:.2}\" r=\"4\" fill=\"#000\"/>"),
-                1 => write!(out, "<rect x=\"{:.2}\" y=\"{:.2}\" width=\"8\" height=\"8\" fill=\"#FFFFFF\" stroke=\"#000\"/>", cx - 4.0, cy - 4.0),
-                _ => write!(out, "<path d=\"M{cx:.2} {:.2} L{:.2} {:.2} L{:.2} {:.2} Z\" fill=\"{FILL}\" stroke=\"#000\"/>", cy - 5.0, cx + 5.0, cy + 4.0, cx - 5.0, cy + 4.0),
-            };
+            marker(&mut out, k, xc(i) + nudge(k), ys.at(*v));
         }
     }
     out.push_str("<g stroke=\"#000\" stroke-width=\"1\">");
@@ -506,15 +827,24 @@ pub fn profile(cats: &[String], series: &[(String, Vec<f64>)], xlabel: &str, yla
         let _ = write!(out, "<line x1=\"{:.2}\" y1=\"{}\" x2=\"{:.2}\" y2=\"{}\"/>", xc(i), HEIGHT - BOTTOM, xc(i), HEIGHT - BOTTOM + 5.0);
     }
     out.push_str("</g><g fill=\"#000\">");
+    // Category labels wrap onto a second line, and are cut short after that, so neighbours never overlap.
     for (i, c) in cats.iter().enumerate() {
-        let _ = write!(out, "<text x=\"{:.2}\" y=\"{}\" text-anchor=\"middle\">{}</text>", xc(i), HEIGHT - BOTTOM + 21.0, esc(c));
+        for (li, line) in wrap_text(c, slot - 6.0, 2).iter().enumerate() {
+            let _ = write!(out, "<text x=\"{:.2}\" y=\"{}\" text-anchor=\"middle\">{}</text>", xc(i), HEIGHT - BOTTOM + 21.0 + 14.0 * li as f64, esc(line));
+        }
     }
     let lx = right + 18.0;
-    let _ = write!(out, "<text x=\"{lx}\" y=\"{}\" font-weight=\"bold\">{}</text>", TOP + 12.0, esc(legend_title));
+    // A legend title too long for the legend wraps (bold text is a little wider).
+    let title_lines = if legend_title.is_empty() { Vec::new() } else { wrap_text(legend_title, (WIDTH - lx - 6.0) / 1.08, 3) };
+    for (li, line) in title_lines.iter().enumerate() {
+        let _ = write!(out, "<text x=\"{lx}\" y=\"{}\" font-weight=\"bold\">{}</text>", TOP + 12.0 + 15.0 * li as f64, esc(line));
+    }
+    let below = 15.0 * title_lines.len().saturating_sub(1) as f64;
     for (k, (name, _)) in series.iter().enumerate() {
-        let yy = TOP + 34.0 + 22.0 * k as f64;
+        let yy = TOP + 34.0 + below + 22.0 * k as f64;
         let dash = DASH[k % DASH.len()];
         let _ = write!(out, "<line x1=\"{lx}\" y1=\"{yy}\" x2=\"{}\" y2=\"{yy}\" stroke=\"#000\" stroke-width=\"1.75\"{}/>", lx + 26.0, if dash.is_empty() { String::new() } else { format!(" stroke-dasharray=\"{dash}\"") });
+        marker(&mut out, k, lx + 13.0, yy);
         let _ = write!(out, "<text x=\"{}\" y=\"{}\">{}</text>", lx + 32.0, yy + 4.0, esc(name));
     }
     out.push_str("</g>");
@@ -590,7 +920,7 @@ pub fn forest(rows: &[ForestRow], null: f64, xlabel: &str, right_title: &str, ex
 /// Round values on the ratio scale (0.1, 0.2, 0.5, 1, 2, 5, 10, …) covering [exp(lo), exp(hi)], as their logs.
 fn log_ticks(lo: f64, hi: f64) -> Vec<f64> {
     let mut out: Vec<f64> = Vec::new();
-    for e in -6..=6 {
+    for e in -9..=12 {
         for m in [1.0, 2.0, 5.0] {
             let v = m * 10f64.powi(e);
             out.push(v.ln());
@@ -671,7 +1001,9 @@ pub struct TreeNode {
 /// A decision tree: nodes as boxes (prediction and n), branches labeled with their rules, leaves along the bottom.
 pub fn tree_diagram(nodes: &[TreeNode], alt: &str) -> String {
     const LEVEL: f64 = 96.0;
-    const SLOT: f64 = 134.0;
+    // Room for the longest rule on each side of a split, so a left and a right label never run into each other (PS-187).
+    let longest = nodes.iter().flat_map(|n| [n.label.chars().count(), n.right_label.chars().count()]).max().unwrap_or(0) as f64;
+    let slot = (2.0 * (6.2 * longest + 8.0)).clamp(134.0, 300.0);
     let depth = |id: u64| 63 - id.leading_zeros() as usize;
     let find = |id: u64| nodes.iter().position(|n| n.id == id);
     // Leaves in drawing order (left to right), then each internal node above the middle of its children.
@@ -698,10 +1030,10 @@ pub fn tree_diagram(nodes: &[TreeNode], alt: &str) -> String {
     }
     let leaves = next.max(1.0);
     let max_depth = nodes.iter().map(|n| depth(n.id)).max().unwrap_or(0) as f64;
-    let width = (leaves * SLOT + 40.0).max(WIDTH);
+    let width = (leaves * slot + 40.0).max(WIDTH);
     let height = TOP + 30.0 + max_depth * LEVEL + 60.0;
-    let left_pad = (width - leaves * SLOT) / 2.0;
-    let px = |i: usize| left_pad + (x[i] + 0.5) * SLOT;
+    let left_pad = (width - leaves * slot) / 2.0;
+    let px = |i: usize| left_pad + (x[i] + 0.5) * slot;
     let py = |id: u64| TOP + 20.0 + depth(id) as f64 * LEVEL;
     let mut out = format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {width:.0} {height:.0}\" width=\"{width:.0}\" height=\"{height:.0}\" role=\"img\" aria-label=\"{a}\" font-family=\"{FONT}\" font-size=\"11\"><title>{a}</title><rect width=\"{width:.0}\" height=\"{height:.0}\" fill=\"#FFFFFF\"/>",
@@ -724,17 +1056,19 @@ pub fn tree_diagram(nodes: &[TreeNode], alt: &str) -> String {
         if nd.leaf {
             continue;
         }
-        for (child, label) in [(2 * nd.id, &nd.label), (2 * nd.id + 1, &nd.right_label)] {
+        for (child, label, anchor, nudge) in [(2 * nd.id, &nd.label, "end", -4.0), (2 * nd.id + 1, &nd.right_label, "start", 4.0)] {
             if let Some(c) = find(child) {
-                let (mx, my) = ((px(i) + px(c)) / 2.0, (py(nd.id) + 18.0 + py(child) - 18.0) / 2.0);
-                let _ = write!(out, "<text x=\"{mx:.1}\" y=\"{my:.1}\" text-anchor=\"middle\" dy=\"0.35em\" paint-order=\"stroke\" stroke=\"#FFFFFF\" stroke-width=\"3\">{}</text>", esc(label));
+                // Each label beside its own branch, on its outer side: the left one ends at the branch, the right one
+                // starts there.
+                let (mx, my) = ((px(i) + px(c)) / 2.0 + nudge, (py(nd.id) + 18.0 + py(child) - 18.0) / 2.0);
+                let _ = write!(out, "<text x=\"{mx:.1}\" y=\"{my:.1}\" text-anchor=\"{anchor}\" dy=\"0.35em\" paint-order=\"stroke\" stroke=\"#FFFFFF\" stroke-width=\"3\">{}</text>", esc(label));
             }
         }
     }
     out.push_str("</g>");
     for (i, nd) in nodes.iter().enumerate() {
         let (cx, cy) = (px(i), py(nd.id));
-        let w = (SLOT - 10.0).min(6.4 * nd.value.chars().count().max(8) as f64 + 18.0);
+        let w = (slot - 10.0).min(6.4 * nd.value.chars().count().max(8) as f64 + 18.0);
         let fill = if nd.leaf { "#E6E6E6" } else { "#FFFFFF" };
         let _ = write!(
             out,
@@ -757,7 +1091,9 @@ pub fn control_chart(points: &[(f64, f64)], center: &[f64], lcl: &[f64], ucl: &[
     let all = points.iter().map(|p| p.1).chain(lcl.iter().copied()).chain(ucl.iter().copied());
     let (y0, y1) = bounds(all).unwrap_or((0.0, 1.0));
     let pad = (y1 - y0).max(1e-12) * 0.05;
-    let yt = ticks(y0 - pad, y1 + pad, 6);
+    // Nothing on the chart is below zero (a p chart, a range, a count whose lower limit is cut at 0): the axis stops at 0.
+    let low = if y0 >= 0.0 { (y0 - pad).max(0.0) } else { y0 - pad };
+    let yt = ticks(low, y1 + pad, 6);
     // The x positions are the samples' numbers (1, 2, … or the days or batches that name them).
     let n = points.len().max(1) as f64;
     let (x0, x1) = match (points.first(), points.last()) {
@@ -836,6 +1172,140 @@ pub fn cusum_chart(upper: &[f64], lower: &[f64], h: f64, up_flags: &[bool], lo_f
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_log_box_plot_spreads_the_boxes_and_labels_ticks_in_the_original_units() {
+        // One extreme value (250,000) beside boxes near 1,000: on the log axis the boxes keep their height (PS-64).
+        let bx = |label: &str, q1: f64, md: f64, q3: f64, out: Vec<f64>| BoxDraw { label: label.into(), lower_whisker: q1 * 0.8, q1, median: md, q3, upper_whisker: q3 * 1.2, outliers: out };
+        let boxes = [bx("a", 800.0, 1000.0, 1300.0, vec![250_000.0]), bx("b", 900.0, 1100.0, 1500.0, Vec::new())];
+        let svg = boxplot_log(&boxes, "", "Pay (log scale)", "alt");
+        // Ticks at 1, 2 and 5 times powers of ten, with thousands separators.
+        assert!(svg.contains(">10,000<"), "{svg}");
+        let height = |s: &str| -> f64 {
+            let i = s.find("data-k=\"0\"").unwrap();
+            let rect = &s[s[..i].rfind("<rect").unwrap()..i];
+            rect.split("height=\"").nth(1).unwrap().split('"').next().unwrap().parse().unwrap()
+        };
+        assert!(height(&svg) > 4.0 * height(&boxplot(&boxes, "", "Pay", "alt", None)), "the box is taller on the log axis");
+    }
+
+    #[test]
+    fn a_profile_plot_shows_intervals_tells_five_lines_apart_and_wraps_long_labels() {
+        let cats: Vec<String> = ["Working practice after the first sprint", "Working practice after the second sprint", "Third", "Fourth"].iter().map(|s| s.to_string()).collect();
+        let series: Vec<(String, Vec<f64>)> = (0..5).map(|k| (format!("Team {k}"), vec![5.0 + k as f64 * 0.3, 6.0, 6.5, 7.0])).collect();
+        let bars: Vec<Vec<(f64, f64)>> = series.iter().map(|s| s.1.iter().map(|m| (m - 1.0, m + 1.0)).collect()).collect();
+        let svg = profile_bars(&cats, &series, Some(&bars), "Sprint", "Mean", "Working practice (MAI subscale, team level)", "alt");
+        // The legend shows each series' marker as well as its line: Team 0 and Team 4 share a dash but not a marker.
+        let between = &svg[svg.find(">Team 3<").unwrap()..svg.find(">Team 4<").unwrap()];
+        assert!(between.contains("<rect") && !between.contains("<circle"), "{between}");
+        // The bars widen the y axis to take them in (4 − 1 = 4 at the least).
+        assert!(svg.contains(">4<") || svg.contains(">3<"), "{svg}");
+        // No category line is wider than its slot, and the legend title wraps instead of running off the edge.
+        assert!(svg.contains(">Working practice after<") || svg.contains("…"), "{svg}");
+        assert!(svg.matches("font-weight=\"bold\"").count() >= 2, "{svg}");
+        // The legend leaves the plot most of the width: four categories at least 85 px apart.
+        let x_of = |label: &str| -> f64 { let i = svg.find(&format!("text-anchor=\"middle\">{label}<")).unwrap(); let t = &svg[svg[..i].rfind("<text x=\"").unwrap() + 9..]; t[..t.find('"').unwrap()].parse().unwrap() };
+        assert!(x_of("Fourth") - x_of("Third") >= 85.0, "{}", x_of("Fourth") - x_of("Third"));
+        assert!(!svg.contains(">Working practice (MAI subscale, team level)<"));
+    }
+
+    #[test]
+    fn clustered_bars_put_a_bar_per_series_in_each_cluster() {
+        let cats: Vec<String> = vec!["Control".into(), "Treatment".into()];
+        let series: Vec<(String, Vec<f64>)> = vec![("No".into(), vec![30.0, 10.0]), ("Yes".into(), vec![20.0, f64::NAN]), ("Unsure".into(), vec![5.0, 15.0])];
+        let svg = clustered_bars(&cats, &series, "Condition", "Frequency", "Uses AI", "alt");
+        assert_eq!(svg.matches("data-s=").count(), 5, "the missing cell is left empty");
+        assert!(svg.contains(">Uses AI<") && svg.contains(">Unsure<") && svg.contains(">Treatment<"));
+        // Shades from light to dark.
+        assert!(svg.contains("#E1E1E1") && svg.contains("#323232"), "{svg}");
+    }
+
+    #[test]
+    fn a_mediation_diagram_labels_every_path() {
+        let c = |b: f64, p: f64| PathCoef { b, p };
+        let svg = mediation_diagram("Workload", &[("Stress".into(), c(0.4213, 0.001), c(0.3, 0.2)), ("Sleep".into(), c(-0.25, 0.01), c(0.5, 0.0001))], "Burnout", &c(0.1, 0.4), &c(0.35, 0.002), "alt");
+        for t in ["a1 = 0.42*", "b1 = 0.3<", "a2 = \u{2212}0.25*", "b2 = 0.5*", "c\u{2032} = 0.1 (c = 0.35*)", ">Stress<", ">Sleep<", ">Workload<", ">Burnout<"] {
+            assert!(svg.contains(t), "{t}: {svg}");
+        }
+        assert_eq!(svg.matches("marker-end").count(), 5);
+        let one = mediation_diagram("X", &[("M".into(), c(1.0, 0.0), c(1.0, 0.0))], "Y", &c(0.0, 1.0), &c(1.0, 0.0), "alt");
+        assert!(one.contains("a = 1*") && one.contains("b = 1*"), "{one}");
+    }
+
+    #[test]
+    fn tree_split_labels_sit_on_their_own_sides() {
+        // A split with long rules: the left label ends left of the right label's start (PS-187).
+        let node = |id: u64, leaf: bool, l: &str, r: &str| TreeNode { id, label: l.into(), right_label: r.into(), value: "Yes".into(), n: 10, leaf };
+        let svg = tree_diagram(&[node(1, false, "monthly compensation < 232", "monthly compensation >= 232"), node(2, true, "", ""), node(3, true, "", "")], "alt");
+        let at = |label: &str| -> f64 {
+            let i = svg.find(&format!(">{label}<")).unwrap();
+            let open = svg[..i].rfind("<text x=\"").unwrap();
+            svg[open + 9..].split('"').next().unwrap().parse().unwrap()
+        };
+        let (left_end, right_start) = (at("monthly compensation &lt; 232"), at("monthly compensation &gt;= 232"));
+        assert!(left_end < right_start, "{left_end} vs {right_start}");
+        assert!(svg.contains("text-anchor=\"end\"") && svg.contains("text-anchor=\"start\""));
+    }
+
+    #[test]
+    fn marked_curves_share_a_style_and_name_many_paths_directly() {
+        // A cross-validation curve: the unnamed lower SE line has the upper one's dash and no legend row of its own,
+        // and λ min and λ 1SE are dotted marks with labels.
+        let xs: Vec<f64> = (0..=20).map(|i| -4.0 + i as f64 * 0.2).collect();
+        let mid: Vec<(f64, f64)> = xs.iter().map(|x| (*x, 1.0 + (x + 2.0).powi(2) / 4.0)).collect();
+        let up: Vec<(f64, f64)> = mid.iter().map(|(x, y)| (*x, y + 0.2)).collect();
+        let lo: Vec<(f64, f64)> = mid.iter().map(|(x, y)| (*x, y - 0.2)).collect();
+        let svg = curves_marked(&[("Deviance".into(), mid), ("± 1 SE".into(), up), ("".into(), lo)], "log λ", "CV deviance", "alt", &[(-2.0, "λ min".into()), (-1.4, "λ 1SE".into())], CurveNames::Legend);
+        assert_eq!(svg.matches("stroke-dasharray=\"6 4\"").count(), 3, "upper and lower SE lines and the legend sample share one dash");
+        assert!(svg.contains(">λ min</text>") && svg.contains(">λ 1SE</text>"), "{svg}");
+        assert_eq!(svg.matches("stroke-dasharray=\"2 3\"").count(), 2, "two dotted marks");
+        assert_eq!(svg.matches("fill=\"#FFFFFF\" stroke=\"#000\" stroke-width=\"0.75\"").count(), 1, "one legend box");
+        // Coefficient paths of twelve predictors: ten named at their left ends, no legend box.
+        let paths: Vec<(String, Vec<(f64, f64)>)> = (0..12).map(|j| (format!("x{j}"), xs.iter().map(|x| (*x, (j as f64 - 5.5) * (-(x + 4.0)).exp())).collect())).collect();
+        let svg = curves_marked(&paths, "log λ", "Standardized coefficient", "alt", &[], CurveNames::LeftEnd);
+        assert_eq!(svg.matches("fill=\"#FFFFFF\" stroke=\"#000\" stroke-width=\"0.75\"").count(), 0, "no legend box");
+        let named = (0..12).filter(|j| svg.contains(&format!(">x{j}</text>"))).count();
+        assert_eq!(named, 10, "the ten paths furthest from zero are named");
+        assert!(!svg.contains(">x5</text>") && !svg.contains(">x6</text>"), "the two nearest zero are not");
+        // Twelve item curves: each named once beside a dot where it crosses its middle, and no legend box.
+        let thetas: Vec<f64> = (0..=80).map(|i| -4.0 + i as f64 * 0.1).collect();
+        let items: Vec<(String, Vec<(f64, f64)>)> = (0..12).map(|j| (format!("item{j}"), thetas.iter().map(|t| (*t, 1.0 / (1.0 + (-(t - (j as f64 - 6.0) * 0.3)).exp()))).collect())).collect();
+        let svg = curves_marked(&items, "Trait", "P(correct)", "alt", &[], CurveNames::Middle);
+        assert_eq!(svg.matches("<circle").count(), 12);
+        assert!((0..12).all(|j| svg.matches(&format!(">item{j}</text>")).count() == 1), "{svg}");
+        assert_eq!(svg.matches("fill=\"#FFFFFF\" stroke=\"#000\" stroke-width=\"0.75\"").count(), 0);
+    }
+
+    #[test]
+    fn survival_curves_draw_no_corner_dot_and_keep_the_legend_off_them() {
+        // A survival curve falls from the top left: the legend goes elsewhere, and the axis corners aren't drawn.
+        let curve: Vec<(f64, f64)> = (0..=20).map(|t| (t as f64, (-(t as f64) / 8.0).exp())).collect();
+        let svg = curves_in(&[(0.0, 0.0), (20.0, 1.0)], &[("Overall".into(), curve)], "Months", "Survival", "alt");
+        assert_eq!(svg.matches("<circle").count(), 0, "{svg}");
+        let lx: f64 = svg.split("<rect x=\"").last().unwrap().split('"').next().unwrap().parse().unwrap();
+        let ly: f64 = svg.split("<rect x=\"").last().unwrap().split("y=\"").nth(1).unwrap().split('"').next().unwrap().parse().unwrap();
+        assert!(lx > LEFT + 12.5 || ly > TOP + 8.5, "the legend stayed at the top left: {lx}, {ly}");
+    }
+
+    #[test]
+    fn tied_outliers_are_counted_and_titled() {
+        let b = BoxDraw { label: "A".into(), lower_whisker: 1.0, q1: 2.0, median: 3.0, q3: 4.0, upper_whisker: 5.0, outliers: vec![12.0, 12.0, 12.0, 20.5] };
+        let svg = boxplot(&[b], "", "y", "alt", None);
+        assert_eq!(svg.matches("<circle").count(), 2, "{svg}");
+        assert!(svg.contains("<title>12 (3 cases)</title>") && svg.contains("×3") && svg.contains("<title>20.5</title>"), "{svg}");
+    }
+
+    #[test]
+    fn large_numbers_have_separators_and_stay_inside() {
+        assert_eq!(thousands("8000000"), "8,000,000");
+        assert_eq!(thousands("-12500.5"), "-12,500.5");
+        assert_eq!(thousands("2024"), "2024");
+        assert_eq!(tick_text(1_200_000.0, 200_000.0), "1,200,000");
+        let bins: Vec<(f64, f64, usize)> = (0..6).map(|i| (i as f64 * 200_000.0, (i + 1) as f64 * 200_000.0, 3 + i)).collect();
+        let svg = histogram(&bins, None, "comp", "alt", None);
+        assert!(svg.contains("text-anchor=\"end\">1,200,000</text>"), "the last label is set against the right edge: {svg}");
+        assert!(!svg.contains(">2.5<") && !svg.contains(">7.5<"), "whole-number counts");
+    }
 
     #[test]
     fn ticks_are_round_and_cover_the_range() {
@@ -955,6 +1425,144 @@ pub fn strip(groups: &[(String, Vec<f64>)], xlabel: &str, ylabel: &str, alt: &st
     }
     out.push_str("</g>");
     close(out)
+}
+
+/// Clustered bars (PS-132): a cluster for each category across, a bar in each cluster for each series, shaded from
+/// light to dark grey and named in a legend at the right. A missing value leaves its place empty.
+pub fn clustered_bars(cats: &[String], series: &[(String, Vec<f64>)], xlabel: &str, ylabel: &str, legend_title: &str, alt: &str) -> String {
+    let vals = || series.iter().flat_map(|s| s.1.iter().copied()).filter(|v| v.is_finite());
+    let (top, bottom) = (vals().fold(0.0, f64::max), vals().fold(0.0, f64::min));
+    let yt = ticks(bottom, top.max(bottom + 1e-9), 5);
+    let ys = Scale { d0: yt[0], d1: yt[yt.len() - 1], p0: HEIGHT - BOTTOM, p1: TOP };
+    let mut out = open(alt);
+    axes(&mut out, None, (&yt, ys), xlabel, ylabel, (None, None));
+    let longest = series.iter().map(|s| 26.0 + text_width(&s.0)).fold((text_width(legend_title) * 1.08).min(160.0), f64::max);
+    let legend_w = (longest + 24.0).clamp(110.0, 260.0);
+    let right = WIDTH - RIGHT - legend_w;
+    let slot = (right - LEFT) / cats.len().max(1) as f64;
+    let k = series.len().max(1);
+    let bw = (slot * 0.8 / k as f64).min(40.0);
+    // Shades from light to dark, so neighbouring bars differ in print.
+    let shade = |j: usize| {
+        let t = if k == 1 { 0.5 } else { j as f64 / (k - 1) as f64 };
+        let g = (225.0 - 175.0 * t).round() as u8;
+        format!("#{g:02X}{g:02X}{g:02X}")
+    };
+    out.push_str("<g stroke=\"#000\" stroke-width=\"0.75\">");
+    for (j, (_, v)) in series.iter().enumerate() {
+        for (i, y) in v.iter().enumerate().filter(|(_, y)| y.is_finite()) {
+            let x0 = LEFT + slot * (i as f64 + 0.5) - bw * k as f64 / 2.0 + bw * j as f64;
+            let (y0, y1) = (ys.at(y.max(0.0)), ys.at(y.min(0.0)));
+            let _ = write!(out, "<rect x=\"{x0:.2}\" y=\"{y0:.2}\" width=\"{bw:.2}\" height=\"{:.2}\" fill=\"{}\" data-s=\"{j}\" data-k=\"{i}\"/>", (y1 - y0).max(0.0), shade(j));
+        }
+    }
+    for i in 0..cats.len() {
+        let c = LEFT + slot * (i as f64 + 0.5);
+        let _ = write!(out, "<line x1=\"{c:.2}\" y1=\"{}\" x2=\"{c:.2}\" y2=\"{}\"/>", HEIGHT - BOTTOM, HEIGHT - BOTTOM + 5.0);
+    }
+    out.push_str("</g><g fill=\"#000\">");
+    for (i, c) in cats.iter().enumerate() {
+        for (li, line) in wrap_text(c, slot - 6.0, 2).iter().enumerate() {
+            let _ = write!(out, "<text x=\"{:.2}\" y=\"{}\" text-anchor=\"middle\">{}</text>", LEFT + slot * (i as f64 + 0.5), HEIGHT - BOTTOM + 21.0 + 14.0 * li as f64, esc(line));
+        }
+    }
+    let lx = right + 18.0;
+    let title_lines = if legend_title.is_empty() { Vec::new() } else { wrap_text(legend_title, (WIDTH - lx - 6.0) / 1.08, 3) };
+    for (li, line) in title_lines.iter().enumerate() {
+        let _ = write!(out, "<text x=\"{lx}\" y=\"{}\" font-weight=\"bold\">{}</text>", TOP + 12.0 + 15.0 * li as f64, esc(line));
+    }
+    let below = 15.0 * title_lines.len().saturating_sub(1) as f64;
+    for (j, (name, _)) in series.iter().enumerate() {
+        let yy = TOP + 34.0 + below + 22.0 * j as f64;
+        let _ = write!(out, "<rect x=\"{lx}\" y=\"{:.2}\" width=\"16\" height=\"12\" fill=\"{}\" stroke=\"#000\" stroke-width=\"0.75\"/>", yy - 6.0, shade(j));
+        for (li, line) in wrap_text(name, WIDTH - lx - 30.0, 1).iter().enumerate() {
+            let _ = write!(out, "<text x=\"{}\" y=\"{}\">{}</text>", lx + 24.0, yy + 4.0 + 14.0 * li as f64, esc(line));
+        }
+    }
+    out.push_str("</g>");
+    close(out)
+}
+
+/// Short vertical ticks at data points of a chart already drawn with numeric axes, such as the censored times on a
+/// survival curve (PS-167). The axes' scales are read from the chart itself.
+pub fn add_ticks(svg: &str, points: &[(f64, f64)]) -> String {
+    let scale = |axis: &str| -> Option<Scale> {
+        let tag = format!("<!--scale:{axis} ");
+        let i = svg.find(&tag)? + tag.len();
+        let v: Vec<f64> = svg[i..svg[i..].find("-->")? + i].split_whitespace().filter_map(|x| x.parse().ok()).collect();
+        (v.len() == 4).then(|| Scale { d0: v[0], d1: v[1], p0: v[2], p1: v[3] })
+    };
+    let (Some(xs), Some(ys)) = (scale("x"), scale("y")) else { return svg.to_string() };
+    if points.is_empty() {
+        return svg.to_string();
+    }
+    let mut g = String::from("<g stroke=\"#000\" stroke-width=\"1.25\">");
+    for (x, y) in points {
+        let (px, py) = (xs.at(*x), ys.at(*y));
+        let _ = write!(g, "<line x1=\"{px:.2}\" y1=\"{:.2}\" x2=\"{px:.2}\" y2=\"{:.2}\"/>", py - 4.0, py + 4.0);
+    }
+    g.push_str("</g>");
+    match svg.rfind("</svg>") {
+        Some(end) => format!("{}{g}{}", &svg[..end], &svg[end..]),
+        None => svg.to_string(),
+    }
+}
+
+/// One path of a mediation diagram: its coefficient and p value.
+pub struct PathCoef {
+    pub b: f64,
+    pub p: f64,
+}
+
+/// A mediation path diagram (PS-107): X at the lower left, Y at the lower right, each mediator above between them,
+/// arrows a (X to M) and b (M to Y) labeled with their unstandardized coefficients, and the X-to-Y arrow labeled with
+/// the direct effect c′ and, in parentheses, the total effect c. An asterisk marks p < .05.
+pub fn mediation_diagram(x: &str, mediators: &[(String, PathCoef, PathCoef)], y: &str, direct: &PathCoef, total: &PathCoef, alt: &str) -> String {
+    let star = |c: &PathCoef| format!("{}{}", value_text((c.b * 100.0).round() / 100.0), if c.p < 0.05 { "*" } else { "" });
+    let k = mediators.len().max(1);
+    let row = 64.0;
+    let height = 120.0 + row * k as f64 + 70.0;
+    let bw = |t: &str| (text_width(t) + 24.0).clamp(90.0, 220.0);
+    let bh = 34.0;
+    let base = height - 70.0 - bh;
+    let (xw, yw) = (bw(x), bw(y));
+    let (xx, yx) = (30.0, WIDTH - 30.0 - yw);
+    let mut out = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {WIDTH} {height}\" width=\"{WIDTH}\" height=\"{height}\" role=\"img\" aria-label=\"{a}\" font-family=\"{FONT}\" font-size=\"13\"><title>{a}</title><rect width=\"{WIDTH}\" height=\"{height}\" fill=\"#FFFFFF\"/>",
+        a = esc(alt)
+    );
+    out.push_str("<defs><marker id=\"med-arrow\" viewBox=\"0 0 10 10\" refX=\"10\" refY=\"5\" markerWidth=\"8\" markerHeight=\"8\" orient=\"auto-start-reverse\"><path d=\"M0,0 L10,5 L0,10 z\" fill=\"#000\"/></marker></defs>");
+    let mut boxes = String::new();
+    let mut lines = String::new();
+    let mut labels = String::new();
+    let mut put_box = |x0: f64, y0: f64, w: f64, t: &str| {
+        let _ = write!(boxes, "<rect x=\"{x0:.2}\" y=\"{y0:.2}\" width=\"{w:.2}\" height=\"{bh}\" fill=\"#FFFFFF\" stroke=\"#000\"/><text x=\"{:.2}\" y=\"{:.2}\" text-anchor=\"middle\" dy=\"0.35em\">{}</text>", x0 + w / 2.0, y0 + bh / 2.0, esc(t));
+    };
+    put_box(xx, base, xw, x);
+    put_box(yx, base, yw, y);
+    let label_at = |labels: &mut String, mx: f64, my: f64, t: &str, anchor: &str| {
+        let _ = write!(labels, "<text x=\"{mx:.2}\" y=\"{my:.2}\" text-anchor=\"{anchor}\" dy=\"0.35em\" stroke=\"#FFFFFF\" stroke-width=\"4\" paint-order=\"stroke\">{}</text>", esc(t));
+    };
+    let (xr, yl) = (xx + xw, yx);
+    for (i, (name, a, b)) in mediators.iter().enumerate() {
+        let w = bw(name);
+        let (mx0, my0) = (WIDTH / 2.0 - w / 2.0, 30.0 + row * i as f64);
+        put_box(mx0, my0, w, name);
+        let (sx, sy, ex, ey) = (xx + xw / 2.0, base, mx0, my0 + bh / 2.0);
+        let _ = write!(lines, "<line x1=\"{sx:.2}\" y1=\"{sy:.2}\" x2=\"{ex:.2}\" y2=\"{ey:.2}\" marker-end=\"url(#med-arrow)\"/>");
+        let sub = if mediators.len() > 1 { format!("{}", i + 1) } else { String::new() };
+        label_at(&mut labels, (sx + ex) / 2.0 - 6.0, (sy + ey) / 2.0, &format!("a{sub} = {}", star(a)), "end");
+        let (sx2, sy2, ex2, ey2) = (mx0 + w, my0 + bh / 2.0, yx + yw / 2.0, base);
+        let _ = write!(lines, "<line x1=\"{sx2:.2}\" y1=\"{sy2:.2}\" x2=\"{ex2:.2}\" y2=\"{ey2:.2}\" marker-end=\"url(#med-arrow)\"/>");
+        label_at(&mut labels, (sx2 + ex2) / 2.0 + 6.0, (sy2 + ey2) / 2.0, &format!("b{sub} = {}", star(b)), "start");
+    }
+    let cy = base + bh / 2.0;
+    let _ = write!(lines, "<line x1=\"{xr:.2}\" y1=\"{cy:.2}\" x2=\"{yl:.2}\" y2=\"{cy:.2}\" marker-end=\"url(#med-arrow)\"/>");
+    label_at(&mut labels, (xr + yl) / 2.0, cy + 22.0, &format!("c\u{2032} = {} (c = {})", star(direct), star(total)), "middle");
+    let _ = write!(out, "<g stroke=\"#000\" stroke-width=\"1.25\">{lines}</g>{boxes}<g fill=\"#000\">{labels}");
+    let _ = write!(out, "<text x=\"30\" y=\"{:.2}\" font-size=\"11\">Unstandardized coefficients. * p &lt; .05. c\u{2032} is the direct effect; c, the total effect.</text></g>", height - 16.0);
+    out.push_str("</svg>");
+    out
 }
 
 /// A line through the mean at each category, in order, with a marker at each and optional error bars (lower, upper).

@@ -243,6 +243,15 @@ pub fn mediation(ds: &Dataset, spec: &MediationSpec) -> Result<ResultBundle> {
         rows: rows_i,
         footnotes: vec![format!("Percentile bootstrap intervals from {} resamples (seed {}); an interval that excludes zero indicates an indirect effect.", spec.resamples, spec.seed)],
     });
+    // The path diagram (PS-107).
+    let coef = |o: &Ols, j: usize| {
+        let (est, _, _, pv, _, _) = coef_row(o, j, spec.level);
+        crate::chart::PathCoef { b: est, p: pv }
+    };
+    let meds: Vec<(String, crate::chart::PathCoef, crate::chart::PathCoef)> = mls.iter().enumerate().map(|(i, ml)| (ml.clone(), coef(&a[i], 1), coef(&yfit, 2 + i))).collect();
+    let alt = format!("Path diagram: {xl} to {yl} through {}, with the unstandardized coefficient on each path.", apa::series(&mls));
+    let svg = crate::chart::mediation_diagram(&xl, &meds, &yl, &coef(&yfit, 1), &coef(&tot, 1), &alt);
+    b.charts.push(crate::chart::Chart { id: "paths".into(), title: format!("Mediation of {xl} → {yl}"), alt, svg });
     b.diagnostics.push(size_diagnostic(n, format!("{n} cases with every variable")));
     b.diagnostics.push(not_assessed("causal", "Causal order", "Mediation estimates assume X comes before the mediators and the mediators before Y, and no unmeasured confounding. Cross-sectional data can't show that order."));
     Ok(b)
@@ -430,14 +439,29 @@ pub fn moderation(ds: &Dataset, spec: &ModerationSpec) -> Result<ResultBundle> {
         } else {
             let mid = (bounds[0] + bounds[1]) / 2.0;
             let between = sig_at(mid);
-            format!(
-                "The slope of {xl} is significant {} {} and {} (the observed range of {wl} is {} to {}).",
-                if between { "between" } else { "below and above, that is outside" },
-                apa::num(bounds[0], 3),
-                apa::num(bounds[1], 3),
-                apa::num(lo_w, 3),
-                apa::num(hi_w, 3)
-            )
+            let (a, z) = (apa::num(bounds[0], 3), apa::num(bounds[1], 3));
+            let range = format!("the observed range of {wl} is {} to {}", apa::num(lo_w, 3), apa::num(hi_w, 3));
+            // Only the regions inside the data are described as where the slope is significant (PS-105).
+            if between {
+                if bounds[1] < lo_w || bounds[0] > hi_w {
+                    format!("The slope of {xl} would be significant only for {wl} between {a} and {z}, outside the data ({range}).")
+                } else {
+                    format!("The slope of {xl} is significant when {wl} is between {a} and {z} ({range}).")
+                }
+            } else {
+                let mut regions = Vec::new();
+                if bounds[0] > lo_w {
+                    regions.push(format!("below {a}"));
+                }
+                if bounds[1] < hi_w {
+                    regions.push(format!("above {z}"));
+                }
+                if regions.is_empty() {
+                    format!("The slope of {xl} is not significant anywhere in the data; it would be only for {wl} below {a} or above {z} ({range}).")
+                } else {
+                    format!("The slope of {xl} is significant when {wl} is {} ({range}).", regions.join(" or "))
+                }
+            }
         };
         set_text(&mut b, "jn.text", describe.clone());
         b.tables.push(Table { id: "jn".into(), title: "Johnson-Neyman values".into(), columns: vec!["Value of the moderator".into()], rows: if bounds.is_empty() { vec![vec![text("None")]] } else { bounds.iter().map(|v| vec![num(*v, 4)]).collect() }, footnotes: vec![describe, format!("At these values of {wl} the {lv} interval of the slope of {xl} just touches zero.")] });

@@ -1,7 +1,7 @@
 // Data › Select Cases…, Split File…, Weight Cases…: which cases the analyses run from now on use. Each result keeps the
 // settings it ran with, so changing them never makes earlier results out of date.
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { call } from '../bridge';
 import type { DatasetInfo } from '../types';
 import { Modal } from './Modal';
@@ -22,6 +22,20 @@ export function DataSettingsDialog({ dataset, initial, focus, onClose, onDone, o
   const [error, setError] = useState<string | null>(null);
   const [running, setRunning] = useState(false);
   const args = { filter: filter.trim() || null, split: split || null, weight: weight || null };
+  // How many cases the condition keeps, counted as it is typed (PS-12).
+  const [kept, setKept] = useState<string | null>(null);
+  useEffect(() => {
+    const f = filter.trim();
+    if (!f) return setKept(null);
+    let live = true;
+    const t = window.setTimeout(() => {
+      call<{ selected: number; total: number }>('selected_cases', { filter: f }).then(
+        (r) => live && setKept(`This keeps ${r.selected.toLocaleString()} of ${r.total.toLocaleString()} cases.`),
+        () => live && setKept(null),
+      );
+    }, 300);
+    return () => ((live = false), window.clearTimeout(t));
+  }, [filter]);
   const apply = async () => {
     setRunning(true);
     setError(null);
@@ -67,6 +81,11 @@ export function DataSettingsDialog({ dataset, initial, focus, onClose, onDone, o
       </label>
       <input id="dsFilter" className="textinput" autoFocus={focus === 'filter'} value={filter} onChange={(e) => (setFilter(e.target.value), setError(null))} style={{ fontFamily: 'var(--mono, monospace)' }} />
       <div className="fieldhint">Cases where the condition is false or missing are left out. User-missing codes count as missing.</div>
+      {kept && (
+        <div className="fieldhint" role="status">
+          {kept}
+        </div>
+      )}
       <label className="fieldlabel" htmlFor="dsSplit">
         Split file <span className="fieldhint">run every analysis separately for each category</span>
       </label>

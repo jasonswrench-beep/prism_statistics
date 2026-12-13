@@ -10,7 +10,7 @@
 
 Each row is a case (a person, a school, a day) and each column is a variable.
 
-Data View opens **browse-only**, so a stray keystroke can't change your data. Turn **Browse only** off to edit: double-click a cell (or select it and press Enter or F2, or just start typing), type, and press Enter. The change is recorded like any other operation, so results that used the old value are marked out of date. **Tools › Settings** sets whether Data View opens browse-only and whether it shows value labels.
+Data View opens **browse-only**, so a stray keystroke can't change your data. Turn **Browse only** off to edit: double-click a cell (or select it and press Enter or F2, or just start typing), type, and press Enter. The change is recorded like any other operation, so results that used the old value are marked out of date. **Tools › Settings** sets whether Data View opens browse-only and whether it shows value labels. Numbers show at most four decimals (4.1667); the full value is in the cell's tooltip and in the cell when you edit it, and analyses always use it. Text too long for its column shows whole in the tooltip.
 
 You can paste a block of cells copied from a spreadsheet. PrismStatistics shows a preview first and flags any value that doesn't fit its variable, such as text in a numeric column. It asks before adding new cases.
 
@@ -31,7 +31,8 @@ You can paste a block of cells copied from a spreadsheet. PrismStatistics shows 
 **Edit › Undo** (Ctrl+Z) takes back the last change, and the menu names it, such as **Undo Recode**. **Edit › Redo** (Ctrl+Y) puts it back. Up to 30 changes can be undone. This covers:
 
 - editing, pasting, replacing and emptying cells, and cases typed after the last one
-- adding a variable, and changes in Variable View
+- adding a variable, and changes in Variable View (renaming, deleting and changing a type included)
+- deleting cases
 - Data Health fixes
 - Compute, Recode and Scale Score
 - the Data menu's commands
@@ -47,6 +48,12 @@ Running an analysis only adds a result, so it isn't on the list. To keep a resul
 ## Variable View
 
 Variable View has one row per variable, with its name, label, type, measure, value labels, missing-value codes, role, units and notes.
+
+- **Name**: type a new name and press Enter to rename the variable (a letter first, then letters, digits or underscores; no two names alike, ignoring case). Results already made keep the name they were made with.
+- **Type**: Numeric or Text. Numbers become text as they are written (dates as 2026-01-05); text becomes numbers where it reads as one, and the message says how many values could not be read and are now empty. Value labels and missing codes don't go with the change; **Edit › Undo** puts everything back.
+- **Delete** (click it twice) removes the variable and its values.
+- A variable that **Select Cases**, **Split File** or **Weight Cases** uses can't be renamed, retyped or deleted until that setting changes.
+- To delete cases, turn off **Browse only** in Data View, select cells in the rows to remove, and click **Delete cases** twice.
 
 - **Measure** decides how a variable is offered in dialogs. Nominal and ordinal variables can define groups. Scale variables are measured quantities. A text or workbook file opens with numbers as scale and text as nominal, except that a column of identifiers (a different whole number for nearly every case) opens as nominal. A few codes, such as 0 and 1 or 1 to 5, could be categories, a rating or a count, so they open as scale; the message after opening names them, and **Data Health** offers to make two codes nominal and a few codes ordinal. Check the measures before you analyze: decision trees, forests and boosting classify an outcome that isn't scale.
 - **Dates** from .sav, .dta, .sas7bdat and .xlsx files are date variables: Date, Date and time, or Time under Type. They are shown as 2026-01-05, 2026-01-05T14:30:00 and 14:30:00, can be typed as 2026-01-05, 2026-01-05 14:30 and 14:30, sort in order, and are numbers underneath (days since 1970-01-01 for a date, seconds for the others), so one date minus another is a number of days. Frequencies, descriptive statistics, histograms, box plots and scatterplots show dates; other analyses use the numbers and say so in the method note. In Compute Variable and Select Cases, write `visit >= "2026-01-05"` or `date("2026-01-05")`. A .csv or tab-separated column of ISO dates (2026-01-05, 2026-01-05T14:30:00 or 14:30:00, as PrismStatistics writes them) opens as a date variable, and the opening message names it; dates written any other way (5/1/2026) open as text, and **Transform › Date and Time…** makes a date variable of them. Text files in UTF-8 or UTF-16 open as they are, and others are read as Windows-1252, with a note; a .csv file separated by semicolons is read that way, with decimal commas (3,25) as numbers. **Compatibility limits** lists what every format keeps.

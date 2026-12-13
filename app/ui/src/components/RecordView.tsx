@@ -172,7 +172,15 @@ export function RecordView({ results, review, record, onChanged, onExport }: { r
                 </button>
               </div>
             ) : e.kind === 'step' ? (
-              <p>{e.results?.length ? e.results.map((r) => r.title).join('; ') : `${e.text}.`}</p>
+              <>
+                <p>{e.results?.length ? e.results.map((r) => r.title).join('; ') : `${e.text}.`}</p>
+                {typeof e.code === 'string' && e.code.trim() && (
+                  <details className="reccode">
+                    <summary>R code</summary>
+                    <pre>{e.code}</pre>
+                  </details>
+                )}
+              </>
             ) : e.kind === 'guidance' ? (
               <>
                 <ul className="guidance">

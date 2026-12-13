@@ -12,7 +12,7 @@ use crate::model::{Column, Dataset, NumericCell};
 use crate::result::{CaseAccounting, Cell, Exclusion, Field, ResultBundle, Status, Table};
 
 pub const METHOD_ID: &str = "desc.frequencies";
-pub const METHOD_VERSION: u32 = 1;
+pub const METHOD_VERSION: u32 = 2;
 
 /// More distinct values than this, and the variable is almost certainly not categorical; the table is refused.
 const MAX_CATEGORIES: usize = 200;
@@ -137,10 +137,18 @@ fn run_one(ds: &Dataset, name: &str) -> Result<ResultBundle> {
         rows.push(vec![Cell::Text { text: "Missing: empty".into() }, Cell::Count { value: empty }, Cell::Number { value: pct(empty, total), decimals: 1 }, Cell::Empty, Cell::Empty]);
     }
     rows.push(vec![Cell::Text { text: "Total".into() }, Cell::Count { value: total }, Cell::Number { value: 100.0, decimals: 1 }, Cell::Empty, Cell::Empty]);
+    let mut columns: Vec<String> = vec!["Value".into(), "Frequency".into(), "Percent".into(), "Valid percent".into(), "Cumulative percent".into()];
+    // Categories with no order have no running total (PS-59).
+    if var.measure == crate::model::Measure::Nominal {
+        columns.pop();
+        for r in &mut rows {
+            r.pop();
+        }
+    }
     bundle.tables.push(Table {
         id: "frequencies".into(),
         title: var.display_name().to_string(),
-        columns: vec!["Value".into(), "Frequency".into(), "Percent".into(), "Valid percent".into(), "Cumulative percent".into()],
+        columns,
         rows,
         footnotes: Vec::new(),
     });

@@ -23,7 +23,7 @@ fn dataset() -> Dataset {
 
 /// Discussion vs Online on exam score: significant, Discussion higher.
 fn ttest() -> ResultBundle {
-    ttest_independent::run(&dataset(), &ttest_independent::Spec { test_variables: vec!["score".into()], grouping_variable: "cond".into(), groups: (2.0, 3.0), estimator: Default::default(), level: 0.95, alternative: Default::default(), bayes: Default::default(), prior_scale: Default::default() }).unwrap().remove(0)
+    ttest_independent::run(&dataset(), &ttest_independent::Spec { equivalence: None, test_variables: vec!["score".into()], grouping_variable: "cond".into(), groups: (2.0, 3.0), estimator: Default::default(), level: 0.95, alternative: Default::default(), bayes: Default::default(), prior_scale: Default::default() }).unwrap().remove(0)
 }
 
 fn state(d: &Draft, id: &str) -> CheckState {
@@ -84,7 +84,7 @@ fn each_mistake_is_caught() {
 #[test]
 fn significance_is_checked_against_each_p_cited() {
     use prism_engine::analysis::correlation;
-    let b = correlation::run(&dataset(), &correlation::Spec { variables: vec!["pre".into(), "hours".into(), "score".into()], coefficients: vec![correlation::Kind::Pearson], missing: Default::default(), level: 0.95, adjust: Default::default(), alternative: Default::default(), bayes: Default::default(), prior_scale: Default::default() }).unwrap().remove(0);
+    let b = correlation::run(&dataset(), &correlation::Spec { variables: vec!["pre".into(), "hours".into(), "score".into()], coefficients: vec![correlation::Kind::Pearson], missing: Default::default(), level: 0.95, adjust: Default::default(), alternative: Default::default(), bayes: Default::default(), prior_scale: Default::default(), equivalence: None, plots: false }).unwrap().remove(0);
     let input = prepare(&b).unwrap();
     // pre and hours are not significantly correlated; hours and score are.
     let wrong = "The correlation between {var.1.label} and {var.2.label} was significant, *r* = {pair.1.2.r}, *p* {pair.1.2.p}.";
@@ -131,7 +131,7 @@ fn the_model_handles_other_methods() {
     let ds = dataset();
     let bundles = vec![
         anova_oneway::run(&ds, &anova_oneway::Spec { dependent: vec!["score".into()], factor: "cond".into(), estimator: Default::default(), post_hoc: anova_oneway::PostHoc::Tukey, level: 0.95, ..Default::default() }).unwrap().remove(0),
-        correlation::run(&ds, &correlation::Spec { variables: vec!["pre".into(), "hours".into(), "score".into()], coefficients: vec![correlation::Kind::Pearson], missing: Default::default(), level: 0.95, adjust: Default::default(), alternative: Default::default(), bayes: Default::default(), prior_scale: Default::default() }).unwrap().remove(0),
+        correlation::run(&ds, &correlation::Spec { variables: vec!["pre".into(), "hours".into(), "score".into()], coefficients: vec![correlation::Kind::Pearson], missing: Default::default(), level: 0.95, adjust: Default::default(), alternative: Default::default(), bayes: Default::default(), prior_scale: Default::default(), equivalence: None, plots: false }).unwrap().remove(0),
         regression::run(&ds, &regression::Spec { dependent: "score".into(), covariates: vec!["hours".into()], factors: vec![regression::Factor { name: "cond".into(), reference: None }], level: 0.95, blocks: vec![], interactions: vec![], center: false, plots: false, robust: Default::default(), bayes: Default::default(), prior_scale: Default::default() }).unwrap(),
         crosstabs::run(&ds, &crosstabs::Spec { row: "sex".into(), column: "smoker".into(), percentages: vec![crosstabs::Percent::Row], chi_square: true, continuity: false, expected: false, residuals: false, fisher: false, risk: false, ordinal: false, layer: None, bayes: Default::default(), sampling: Default::default() }).unwrap(),
     ];

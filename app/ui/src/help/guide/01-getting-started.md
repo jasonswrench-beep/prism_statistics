@@ -31,6 +31,8 @@ Analyses use the Variable View settings: a value marked missing is left out, and
 
 ## Help while you work
 
+An analysis dialog opened again from the menu starts with the settings of its last run in this session; **Reset** in the dialog goes back to the defaults.
+
 Every dialog has a **?** button in its title bar, and **F1** opens the help for the dialog in front. **Help › PrismStatistics Help** opens this guide. The search box finds any word in any page.
 
 If something goes wrong, **Help › Create Support Bundle…** makes a file to send with your question: the program's version and your computer's, the open project's size and shape (no names, labels or values), your preferences and, if you choose, the last error messages. You see exactly what it holds before you save it, and PrismStatistics never sends it anywhere.

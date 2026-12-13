@@ -132,6 +132,33 @@ fn filtered(ds: &Dataset, text: &str) -> Result<Vec<usize>> {
         .collect())
 }
 
+/// How many cases a Select Cases condition keeps, of how many (for the dialog and the status bar).
+pub fn selected_count(ds: &Dataset, condition: &str) -> Result<(usize, usize)> {
+    let n = ds.n_rows();
+    if condition.trim().is_empty() {
+        return Ok((n, n));
+    }
+    Ok((filtered(ds, condition)?.len(), n))
+}
+
+/// The rows (0-based) a Select Cases condition leaves out, for Data View to mark.
+pub fn excluded_rows(ds: &Dataset, condition: &str) -> Result<Vec<usize>> {
+    if condition.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    let kept = filtered(ds, condition)?;
+    let mut out = Vec::new();
+    let mut k = kept.iter().peekable();
+    for r in 0..ds.n_rows() {
+        if k.peek() == Some(&&r) {
+            k.next();
+        } else {
+            out.push(r);
+        }
+    }
+    Ok(out)
+}
+
 /// The parts an analysis runs on under `settings`.
 pub fn parts(ds: &Dataset, settings: &DataSettings) -> Result<Vec<Part>> {
     let n = ds.n_rows();

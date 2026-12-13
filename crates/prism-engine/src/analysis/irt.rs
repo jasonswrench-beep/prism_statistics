@@ -396,8 +396,8 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         }
         item_curves.push((ds.variable(name)?.display_name().to_string(), curve));
     }
-    let alt_items = format!("Expected score on each of {} items across the trait, from −4 to 4.", spec.items.len());
-    b.charts.push(crate::chart::Chart { id: "icc".into(), title: if k.iter().all(|&x| x == 2) { "Item characteristic curves".into() } else { "Expected item scores".into() }, svg: crate::chart::scatter_curves(&[], &item_curves, "Trait (θ)", if k.iter().all(|&x| x == 2) { "P(correct)" } else { "Expected score" }, &alt_items), alt: alt_items });
+    let alt_items = format!("Expected score on each of {} items across the trait, from −4 to 4{}.", spec.items.len(), if spec.items.len() > 8 { "; each item is named beside a dot where its curve passes the middle of the scale" } else { "" });
+    b.charts.push(crate::chart::Chart { id: "icc".into(), title: if k.iter().all(|&x| x == 2) { "Item characteristic curves".into() } else { "Expected item scores".into() }, svg: crate::chart::curves_marked(&item_curves, "Trait (θ)", if k.iter().all(|&x| x == 2) { "P(correct)" } else { "Expected score" }, &alt_items, &[], if item_curves.len() > 8 { crate::chart::CurveNames::Middle } else { crate::chart::CurveNames::Legend }), alt: alt_items });
     let peak = pts.iter().zip(&info).fold((0.0, 0.0), |m, (t, i)| if *i > m.1 { (*t, *i) } else { m });
     let alt_info = format!("Test information across the trait, highest ({}) at θ = {}.", crate::apa::num(peak.1, 2), crate::apa::num(peak.0, 1));
     b.charts.push(crate::chart::Chart { id: "information".into(), title: "Test information".into(), svg: crate::chart::scatter_curves(&[], &[("Information".to_string(), pts.iter().copied().zip(info.iter().copied()).collect())], "Trait (θ)", "Information", &alt_info), alt: alt_info });

@@ -12,7 +12,7 @@ Choose **Analyze › Descriptive Statistics › Crosstabs**. Put one variable in
 
 ## Options
 - **Cell percentages**: **Row** (default), **Column**, **Total**.
-- **Chi-square test of independence**: on by default, with Cramér's V (and phi for a 2 × 2 table).
+- **Chi-square test of independence**: on by default, with Cramér's V and its 95% confidence interval (from the noncentral chi-square, as R's DescTools::CramerV), and phi for a 2 × 2 table.
 - **Continuity correction (2 × 2 only)**: off by default; stated in the output when on.
 - **Expected counts** and **Adjusted residuals**: off by default.
 - **Fisher's exact test (2 × 2 only)**: off by default; use it when expected counts are small.

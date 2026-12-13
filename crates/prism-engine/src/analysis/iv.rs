@@ -164,6 +164,8 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
         let pv = f_sf(f, nz as f64, df2);
         set(&mut b, format!("weak.{}.F", j + 1), f);
         set(&mut b, format!("weak.{}.p", j + 1), pv);
+        set(&mut b, format!("weak.{}.df1", j + 1), nz as f64);
+        set(&mut b, format!("weak.{}.df2", j + 1), df2);
         diag_rows.push(vec![text(format!("Weak instruments ({})", names_x[j])), num(f, 3), num(nz as f64, 0), num(df2, 0), common::p(pv)]);
         if f < 10.0 {
             b.diagnostics.push(Diagnostic { id: format!("weak{}", j + 1), title: "Weak instruments".into(), state: DiagnosticState::ReviewNeeded, message: format!("The instruments' first-stage F for {} is {} (below 10): with weak instruments, two-stage least squares is biased toward ordinary regression and its intervals are too narrow.", names_x[j], apa::num(f, 2)) });
@@ -180,6 +182,8 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
             let pv = f_sf(f, ne as f64, df2);
             set(&mut b, "hausman.F", f);
             set(&mut b, "hausman.p", pv);
+            set(&mut b, "hausman.df1", ne as f64);
+            set(&mut b, "hausman.df2", df2);
             diag_rows.push(vec![text("Wu-Hausman (endogeneity)"), num(f, 3), num(ne as f64, 0), num(df2, 0), common::p(pv)]);
         }
     }
@@ -193,6 +197,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
             let pv = chisq_sf(stat, d);
             set(&mut b, "sargan.chi2", stat);
             set(&mut b, "sargan.p", pv);
+            set(&mut b, "sargan.df", d);
             diag_rows.push(vec![text("Sargan (instruments' validity)"), num(stat, 3), num(d, 0), text(""), common::p(pv)]);
         }
     }

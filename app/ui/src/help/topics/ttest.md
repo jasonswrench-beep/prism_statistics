@@ -15,6 +15,7 @@ Choose **Analyze › Compare Means › Independent-Samples T Test** (or the tool
 - **Hypothesis**: **Two-sided** (default), **One-sided, first group higher**, or **One-sided, first group lower**.
 - **Confidence interval**: **Level (%)**, default 95. A one-sided test gives a one-sided interval.
 - **Bayes factor**: adds BF₁₀ with R's BayesFactor default prior; off by default. With a one-sided hypothesis it is one-sided too: BF₊₀ (an effect above zero) or BF₋₀ (below), the prior cut to that side.
+- **Equivalence test** (under the options): optional. Give the smallest differences that would matter below and above zero, in the variable's units (for example −0.5 and 0.5), decided before looking at the data. Two one-sided tests (TOST) then ask whether the mean difference lies inside them: an **Equivalence test** table gives each one-sided test, and when both are significant the difference is statistically equivalent to zero. With a 95% level the tests use α = .05 and the 90% interval. A non-significant t test alone never shows that a difference is negligible; this does.
 
 ## What you get
 - **Group statistics**: N, mean, SD and standard error for each group.
@@ -25,4 +26,4 @@ Choose **Analyze › Compare Means › Independent-Samples T Test** (or the tool
 Groups are chosen by code, never by label or position, so relabeling a group can't change which cases are compared.
 
 ## Checked against
-R's `t.test()` (both the Welch and pooled versions) and BayesFactor's `ttestBF()`, with `nullInterval` for one-sided Bayes factors.
+R's `t.test()` (both the Welch and pooled versions) and BayesFactor's `ttestBF()`, with `nullInterval` for one-sided Bayes factors. Equivalence tests are `t.test` with `mu` at each bound and a one-sided alternative, as in TOSTER.

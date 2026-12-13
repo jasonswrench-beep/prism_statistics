@@ -18,5 +18,7 @@ Choose **Analyze › Regression › Multinomial Logistic**. Put the outcome in *
 
 Pick a reference category that makes the comparisons meaningful, such as the most common choice or a natural baseline. The model is fitted by maximum likelihood.
 
+**Checks**: the cases in each outcome category (the smallest needs about 10 per predictor term) and **separation**: a coefficient or standard error so large that a predictor (nearly) separates a category from the reference.
+
 ## Checked against
 R's `nnet::multinom()`.

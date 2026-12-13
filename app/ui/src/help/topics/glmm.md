@@ -18,6 +18,8 @@ Choose **Analyze › Mixed Models › Generalized Linear Mixed Model**, put the 
 
 A variance estimated at zero is a singular fit: the groups don't differ beyond what the predictors explain.
 
+**Checks**: the singular fit, the number of groups (fewer than 10 is few), and for Poisson models **overdispersion**: the Pearson chi-square around the fitted counts (with each group's predicted intercept) over its degrees of freedom, as Bolker's check for glmer. A ratio well above 1 with a small p value means the counts vary more than a Poisson model allows and the standard errors are too small.
+
 ## What it leaves out
 Random slopes, and more than one grouping variable (crossed or nested), are not offered here.
 

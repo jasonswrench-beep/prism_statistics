@@ -894,17 +894,25 @@ pub fn csv(spec: &Spec, d: &Design) -> String {
         for (j, f) in spec.factors.iter().enumerate() {
             let lv = if full { f.levels.unwrap_or(2).max(2) } else { 2 };
             let v = if mix { d.coded[r][j] } else { actual(f, d.coded[r][j], lv) };
-            out.push_str(&format!(",{}", fmt(v)));
+            out.push_str(&format!(",{}", fmt_data(v)));
         }
         out.push_str(",\n");
     }
     out
 }
 
-fn fmt(v: f64) -> String {
+/// A setting in the design's data file: full precision for analysis, plain ASCII.
+fn fmt_data(v: f64) -> String {
     let s = format!("{v:.10}");
     let s = s.trim_end_matches('0').trim_end_matches('.').to_string();
     if s == "-0" { "0".into() } else { s }
+}
+
+/// A setting on the run sheet: at most 4 decimals (an axial point of ±1.4142), no trailing zeros, a true minus sign.
+fn fmt(v: f64) -> String {
+    let s = format!("{v:.4}");
+    let s = s.trim_end_matches('0').trim_end_matches('.').to_string();
+    if s == "-0" { "0".into() } else { s.replace('-', "\u{2212}") }
 }
 
 /// The design summary (needs no data): the run sheet, and for fractional factorials the alias structure.
@@ -1216,7 +1224,9 @@ pub fn effects(ds: &Dataset, spec: &EffectsSpec) -> Result<ResultBundle> {
     cols_t.push("Lenth".into());
     let mut foot = vec![format!("Intercept (grand mean) = {}. Lenth's PSE = {}, ME = {}, SME = {} (α = {}).", apa::num(beta[0], 4), apa::num(pse, 4), apa::num(me, 4), apa::num(sme, 4), apa::num(alpha, 2))];
     if !dropped.is_empty() {
-        foot.push(format!("Left out as aliased with earlier terms: {}.", dropped.join(", ")));
+        // A long list reads as a count and the first few terms.
+        let shown = if dropped.len() > 6 { format!("{} terms, among them {} and others", dropped.len(), dropped[..4].join(", ")) } else { dropped.join(", ") };
+        foot.push(format!("Not estimated, because each is aliased with (cannot be told apart from) a term above: {shown}."));
     }
     if df > 0.0 {
         foot.push(format!("t tests on {} residual degrees of freedom: with an error term, these are the tests to use. Lenth's method is for saturated designs, which have none{}.", apa::num(df, 0), if m < 7 { format!(", and is unreliable with only {m} effects") } else { String::new() }));

@@ -70,6 +70,9 @@ pub fn markdown(header: &Header, items: &[Item]) -> Result<Vec<u8>> {
         let b = it.bundle;
         s += &md_blocks(&it.before);
         s += &format!("## {}\n\n{}\n\n", md_esc(&b.title), md_esc(&cases_line(b)));
+        for note in &it.notes {
+            s += &format!("{note}\n\n");
+        }
         for c in b.charts.iter().filter(|_| it.parts.charts) {
             fig += 1;
             let name = format!("figures/figure-{fig}.svg");
@@ -193,6 +196,9 @@ pub fn latex(header: &Header, items: &[Item]) -> Result<Vec<u8>> {
         let b = it.bundle;
         s += &tex_blocks(&it.before);
         s += &format!("\\section*{{{}}}\n{}\n\n", tex_esc(&b.title), tex_esc(&cases_line(b)));
+        for note in &it.notes {
+            s += &format!("{}\n\n", tex_esc(note));
+        }
         if it.parts.charts {
             for (i, c) in b.charts.iter().enumerate() {
                 let Some(png) = it.images.get(i).filter(|p| !p.is_empty()) else { continue };
@@ -263,6 +269,9 @@ pub fn slides(header: &Header, items: &[Item]) -> String {
             slide(&mut s, &bl.text, String::new());
         }
         let mut first = format!("<p class=\"meta\">{}</p>", esc(&cases_line(b)));
+        for note in &it.notes {
+            first += &format!("<p class=\"meta\">{}</p>", esc(note));
+        }
         if it.stale {
             first += &format!("<p class=\"warn\">{}</p>", esc(STALE));
         }
@@ -320,7 +329,7 @@ mod tests {
     }
 
     fn items(b: &crate::result::ResultBundle) -> Vec<Item<'_>> {
-        vec![Item { bundle: b, paragraph: Some("The mean was *M* = 5.25 (50% & more_)."), stale: false, ai_model: None, images: vec![], parts: Parts { charts: true, tables: true, checks: true, paragraph: true, method: true }, before: vec![] }]
+        vec![Item { bundle: b, paragraph: Some("The mean was *M* = 5.25 (50% & more_)."), stale: false, ai_model: None, images: vec![], parts: Parts { charts: true, tables: true, checks: true, paragraph: true, method: true }, before: vec![], notes: vec![] }]
     }
 
     fn header() -> Header {

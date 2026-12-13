@@ -31,6 +31,10 @@ function useRun(onDone: Done, onClose: () => void, say: (r: { report: Record<str
   return { error, setError, running, run };
 }
 
+/** A pasted merge names the other file by path, as a recorded script does: the dialog only knows its name. */
+type FilePaste = (command: string, args: unknown, note?: string) => void;
+const PATH_NOTE = (name: string) => `The other file was ${name}; give its full path below.`;
+
 function Footer({ onClose, onRun, onPaste, disabled, running, action }: { onClose: () => void; onRun: () => void; onPaste?: () => void; disabled: boolean; running: boolean; action: string }) {
   return (
     <>
@@ -84,7 +88,7 @@ function OtherFile({ other, setOther, setError }: { other: Other | null; setOthe
 
 const lower = (s: string) => s.toLowerCase();
 
-export function AddCasesDialog({ dataset, onClose, onDone }: { dataset: DatasetInfo; onClose: () => void; onDone: Done }) {
+export function AddCasesDialog({ dataset, onClose, onDone, onPaste }: { dataset: DatasetInfo; onClose: () => void; onDone: Done; onPaste?: FilePaste }) {
   const [other, setOther] = useState<Other | null>(null);
   const [source, setSource] = useState('');
   const { error, setError, running, run } = useRun(onDone, onClose, (r) => `Appended ${r.report.added_cases} cases: the data now has ${r.dataset.rows}.`);
@@ -99,7 +103,7 @@ export function AddCasesDialog({ dataset, onClose, onDone }: { dataset: DatasetI
       title="Add Cases"
       onClose={onClose}
       width={640}
-      footer={<Footer onClose={onClose} onRun={() => other && run('append_cases', { file_name: other.file_name, base64: other.base64, source: source.trim() || null })} disabled={!other || clash.length > 0} running={running} action="Add cases" />}
+      footer={<Footer onClose={onClose} onRun={() => other && run('append_cases', { file_name: other.file_name, base64: other.base64, source: source.trim() || null })} onPaste={onPaste && other ? () => onPaste('append_cases', { path: other.file_name, source: source.trim() || null }, PATH_NOTE(other.file_name)) : undefined} disabled={!other || clash.length > 0} running={running} action="Add cases" />}
     >
       <p className="fieldhint">Adds another file’s cases below these, matching variables by name.</p>
       <OtherFile other={other} setOther={setOther} setError={setError} />
@@ -126,7 +130,7 @@ export function AddCasesDialog({ dataset, onClose, onDone }: { dataset: DatasetI
   );
 }
 
-export function AddVariablesDialog({ dataset, onClose, onDone }: { dataset: DatasetInfo; onClose: () => void; onDone: Done }) {
+export function AddVariablesDialog({ dataset, onClose, onDone, onPaste }: { dataset: DatasetInfo; onClose: () => void; onDone: Done; onPaste?: FilePaste }) {
   const [other, setOther] = useState<Other | null>(null);
   const [keys, setKeys] = useState<string[]>([]);
   const [join, setJoin] = useState<'left' | 'inner' | 'all'>('left');
@@ -158,7 +162,7 @@ export function AddVariablesDialog({ dataset, onClose, onDone }: { dataset: Data
       title="Add Variables (Merge)"
       onClose={onClose}
       width={640}
-      footer={<Footer onClose={onClose} onRun={() => other && run('merge_variables', { file_name: other.file_name, base64: other.base64, keys, join })} disabled={!other || keys.length === 0 || !!preview?.many_to_many} running={running} action="Merge" />}
+      footer={<Footer onClose={onClose} onRun={() => other && run('merge_variables', { file_name: other.file_name, base64: other.base64, keys, join })} onPaste={onPaste && other ? () => onPaste('merge_variables', { path: other.file_name, keys, join }, PATH_NOTE(other.file_name)) : undefined} disabled={!other || keys.length === 0 || !!preview?.many_to_many} running={running} action="Merge" />}
     >
       <p className="fieldhint">Adds another file’s variables, matching cases on key variables that both files share (such as an ID). A key can repeat in one file (one-to-many) but not in both.</p>
       <OtherFile

@@ -16,7 +16,7 @@ use crate::model::Dataset;
 use crate::result::{Cell, ResultBundle, Table};
 
 pub const CUSTOM_TABLES: &str = "tables.custom";
-pub const METHOD_VERSION: u32 = 1;
+pub const METHOD_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -321,8 +321,12 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
             // A row's total within one column variable's block, and a block's grand total.
             let block_row = |r: usize, b: Option<usize>| (0..col_of.len()).filter(|&c| col_block_of[c] == b).map(|c| counts[r][c]).sum::<f64>();
             for r in 0..=nr {
-                for &stat in &spec.counts {
+                for (k, &stat) in spec.counts.iter().enumerate() {
                     let mut row = label_cells((r < nr).then_some(r), count_name(stat));
+                    // The category's labels on its first line only, as a printed table has them (PS-38).
+                    if k > 0 {
+                        row[..lead.len()].iter_mut().for_each(|c| *c = text(""));
+                    }
                     for c in 0..col_of.len() {
                         let b = col_block_of[c];
                         let v = match stat {
@@ -344,6 +348,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
                 if r == nr && !spec.totals {
                     continue;
                 }
+                let mut first_line = true;
                 for (sname, slabel, sv) in &scales {
                     let mut vals: Vec<Vec<f64>> = vec![Vec::new(); col_of.len()];
                     for i in 0..n_cases {
@@ -357,6 +362,10 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
                     }
                     for &stat in &spec.stats {
                         let mut row = label_cells((r < nr).then_some(r), &format!("{slabel}: {}", scale_name(stat)));
+                        if !first_line {
+                            row[..lead.len()].iter_mut().for_each(|c| *c = text(""));
+                        }
+                        first_line = false;
                         for c in 0..col_of.len() {
                             let v = scale_value(stat, &vals[c]);
                             fields.push((format!("{sname}.{}.{}.{}", scale_key(stat), in_layer(if r < nr { rb.keys[r].as_str() } else { "total" }), col_keys[c]), v));

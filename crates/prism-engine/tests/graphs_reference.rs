@@ -155,6 +155,29 @@ fn error_bars_titles_and_tables() {
 }
 
 #[test]
+fn clustered_bars_count_and_average_each_cell() {
+    // g has two categories, h two, y a value: counts, percentages within g, and means, cell by cell (PS-132).
+    let mut d = Dataset::new("cl");
+    let g = [1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 2.0, 2.0];
+    let h = [1.0, 1.0, 2.0, 1.0, 2.0, 2.0, 2.0, 2.0];
+    let y = [2.0, 4.0, 9.0, 1.0, 3.0, 5.0, 7.0, 9.0];
+    d.add_variable("g", prism_engine::Column::Numeric(g.iter().map(|v| Some(*v)).collect())).unwrap();
+    d.add_variable("h", prism_engine::Column::Numeric(h.iter().map(|v| Some(*v)).collect())).unwrap();
+    d.add_variable("y", prism_engine::Column::Numeric(y.iter().map(|v| Some(*v)).collect())).unwrap();
+    let cells = |b: &ResultBundle, c: usize| -> Vec<f64> { b.tables.iter().find(|t| t.id == "cells").unwrap_or_else(|| panic!("{:?}", b.tables.iter().map(|t| &t.id).collect::<Vec<_>>())).rows.iter().map(|r| serde_json::to_value(&r[c]).unwrap()["value"].as_f64().unwrap_or_else(|| panic!("{:?}", r))).collect() };
+    let counts = run(&d, serde_json::json!({ "kind": "bar", "variables": ["g"], "group": "h" })).remove(0);
+    assert_eq!(cells(&counts, 3), [2.0, 1.0, 1.0, 4.0]);
+    assert_eq!(counts.charts[0].svg.matches("data-s=").count(), 4);
+    let pct = run(&d, serde_json::json!({ "kind": "bar", "variables": ["g"], "group": "h", "bar_stat": "percent" })).remove(0);
+    let p = cells(&pct, 3);
+    assert!((p[0] - 66.666_666).abs() < 1e-3 && (p[3] - 80.0).abs() < 1e-9, "{p:?}");
+    let means = run(&d, serde_json::json!({ "kind": "bar", "variables": ["g"], "group": "h", "bar_stat": "mean", "mean_of": "y" })).remove(0);
+    assert_eq!(cells(&means, 3), [3.0, 9.0, 1.0, 6.0]);
+    assert!(means.charts[0].alt.contains("a bar for each category of h"), "{}", means.charts[0].alt);
+    assert!(graphs::run(&d, &spec(serde_json::json!({ "kind": "bar", "variables": ["g"], "group": "g" }))).is_err());
+}
+
+#[test]
 fn whole_numbers_over_a_short_range_get_a_bar_each() {
     // A 0 to 10 rating: eleven bars, centred on the values, and counts on whole-number ticks.
     let mut csv = String::from("jobsat\n");

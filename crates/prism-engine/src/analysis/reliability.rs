@@ -15,7 +15,7 @@ use crate::model::Dataset;
 use crate::result::{Diagnostic, DiagnosticState, ResultBundle, Table};
 
 pub const METHOD_ID: &str = "scale.reliability";
-pub const METHOD_VERSION: u32 = 2;
+pub const METHOD_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Spec {
@@ -55,6 +55,11 @@ fn pearson(x: &[f64], y: &[f64]) -> f64 {
 }
 
 pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
+    // The items in the data's order, whichever box they came from (the dialog sends the Reverse box after the Items
+    // box), so the item statistics read as the questionnaire does (PS-122).
+    let mut ordered = spec.items.clone();
+    ordered.sort_by_key(|n| ds.find(n).unwrap_or(usize::MAX));
+    let spec = &Spec { items: ordered, ..spec.clone() };
     if spec.items.len() < 2 {
         return Err(Error::Invalid("Choose at least two items.".into()));
     }
@@ -112,6 +117,7 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     set(&mut b, "n", n as f64);
     set(&mut b, "level", spec.level);
     set_text(&mut b, "items", labels.join("\u{1f}"));
+    set_text(&mut b, "item.names", spec.items.iter().map(|n| ds.variable(n).map(|v| v.name.clone()).unwrap_or_else(|_| n.clone())).collect::<Vec<_>>().join("\u{1f}"));
     if !rev_names.is_empty() {
         set_text(&mut b, "reversed", rev_names.join("\u{1f}"));
     }

@@ -8,17 +8,17 @@ const SAMPLES: Record<string, Record<string, unknown>> = {
   joint_display: { themes: ['code_12_present', 'code_20_present'], outcome: 'score', group: 'role', names: false, level: 0.9 },
   custom_tables: { rows: ['sex', 'region', 'age_group'], nest: true, columns: ['smoker'], counts: ['count', 'column_percent'], scale: [], stats: ['n', 'mean', 'sd'], totals: true, layers: ['year'] },
   crosstabs: { row: 'sex', column: 'smoker', percentages: ['row', 'total'], chi_square: true, continuity: false, expected: true, residuals: false, fisher: true, risk: true, ordinal: false, layer: 'region', bayes: true, sampling: 'rows' },
-  ttest_one_sample: { test_variables: ['score', 'hours'], test_value: 60, alternative: 'greater', bayes: true, level: 0.9 },
-  ttest_paired: { pairs: [['pre', 'post']], alternative: 'less', bayes: false, level: 0.95 },
+  ttest_one_sample: { test_variables: ['score', 'hours'], test_value: 60, alternative: 'greater', bayes: true, level: 0.9, equivalence: [-2.5, 2.5] },
+  ttest_paired: { pairs: [['pre', 'post']], alternative: 'less', bayes: false, level: 0.95, equivalence: null },
   anova_oneway: { dependent: ['score'], factor: 'cond', estimator: 'welch', post_hoc: 'games_howell', contrasts: [[1, -0.5, -0.5], [0, 1, -1]], polynomial: true, contrast_adjust: 'holm', plots: true, bayes: true, level: 0.99 },
-  correlation: { variables: ['pre', 'post', 'score'], coefficients: ['pearson', 'kendall'], missing: 'pairwise', alternative: 'two_sided', adjust: 'holm', bayes: true, level: 0.95 },
+  correlation: { variables: ['pre', 'post', 'score'], coefficients: ['pearson', 'kendall'], missing: 'pairwise', alternative: 'two_sided', adjust: 'holm', bayes: true, level: 0.95, equivalence: null, plots: false },
   regression: { dependent: 'score', covariates: ['hours'], factors: [{ name: 'cond', reference: '2' }], level: 0.95, blocks: [{ covariates: ['pre'], factors: [{ name: 'sex', reference: null }] }], interactions: [['hours', 'cond']], center: true, plots: true, robust: 'hc3', bayes: false },
   mann_whitney: { test_variables: ['score'], grouping_variable: 'sex', groups: [1, 2], alternative: 'less' },
   wilcoxon: { pairs: [['pre', 'post'], ['hours', 'score']], alternative: 'greater' },
   kruskal: { dependent: ['score'], factor: 'cond', post_hoc: 'dunn', dunn_adjust: 'bonferroni' },
   partial_correlation: { variables: ['hours', 'score'], controls: ['pre'], zero_order: false, level: 0.95 },
   mcnemar: { pairs: [['before', 'after']] },
-  friedman: { variables: ['i1', 'i2', 'i3'] },
+  friedman: { variables: ['i1', 'i2', 'i3'], post_hoc: false },
   anova_factorial: { dependent: 'score', factors: ['cond', 'sex'], covariates: ['pre'], interactions: true, ss_type: '2', emmeans: true, post_hoc: 'tukey', simple_effects: true, plots: false, level: 0.95 },
   sem: { model: 'visual =~ x1 + x2 + x3\ntextual =~ x4 + x5 + x6', std_lv: false, meanstructure: true, growth: true, fixed_x: true, estimator: 'mlr', h1_information: 'unstructured', missing: 'fiml', group: 'school', cluster: null, group_equal: ['loadings', 'intercepts'], group_partial: ['x3 ~1'], reliability: false, bootstrap: 1000, bias_corrected: true, seed: 7, chains: 2, burnin: 400, samples: 800, modindices: false, level: 0.9 },
   forest: { dependent: 'medv', predictors: ['rm', 'lstat'], kind: 'regression', n_trees: 200, mtry: 1, nodesize: null, importance: false, seed: 4, holdout: { fraction: 0.25, seed: 9 } },
@@ -43,16 +43,16 @@ const SAMPLES: Record<string, Record<string, unknown>> = {
   ts_acf: { variable: 'level', lags: 12 },
   ts_smooth: { variable: 'flow', method: 'exponential', alpha: null, window: 3, forecast: 4 },
   arima: { variable: 'flow', p: 0, d: 1, q: 1, mean: true, forecast: 3, level: 0.95 },
-  kaplan_meier: { time: 'time', status: 'status', events: [2], group: 'sex', plot: true, level: 0.95 },
+  kaplan_meier: { time: 'time', status: 'status', events: [2], group: 'sex', plot: true, level: 0.95, times: [] },
   propensity: { treatment: 'smoker', treated: '1', covariates: ['age'], factors: [{ name: 'sex', reference: null }], outcome: 'score', method: 'matching', estimand: 'att', caliper: 0.2, level: 0.95 },
   iv_regression: { dependent: 'score', endogenous: ['hours'], exogenous: ['pre'], instruments: ['distance', 'cost'], level: 0.95 },
   firth_logistic: { dependent: 'smoker', event: '1', covariates: ['hours'], factors: [{ name: 'cond', reference: '2' }], level: 0.9 },
-  competing_risks: { time: 'time', status: 'status', events: [1], competing: [2, 3], group: 'arm', covariates: ['age'], factors: [], level: 0.95 },
+  competing_risks: { time: 'time', status: 'status', events: [1], competing: [2, 3], times: [], group: 'arm', covariates: ['age'], factors: [], level: 0.95 },
   cox_regression: { time: 'time', status: 'status', events: [2, 3], covariates: ['age'], factors: [{ name: 'sex', reference: null }], level: 0.95 },
   roc: { variables: ['score', 'hours'], state: 'smoker', positive: 2, plot: false, level: 0.9 },
-  perm_two_groups: { test: 'two_groups', variables: ['score'], group: 'sex', groups: [1, 2], resamples: 5000, exact_limit: 100000, seed: 9 },
-  perm_paired: { test: 'paired', variables: ['pre', 'post'], resamples: 10000, exact_limit: 100000, seed: 20260101 },
-  perm_correlation: { test: 'correlation', variables: ['hours', 'score'], resamples: 10000, exact_limit: 50000, seed: 1 },
+  perm_two_groups: { test: 'two_groups', variables: ['score'], group: 'sex', groups: [1, 2], resamples: 5000, exact_limit: 100000, seed: 9, alternative: 'two_sided' },
+  perm_paired: { test: 'paired', variables: ['pre', 'post'], resamples: 10000, exact_limit: 100000, seed: 20260101, alternative: 'greater' },
+  perm_correlation: { test: 'correlation', variables: ['hours', 'score'], resamples: 10000, exact_limit: 50000, seed: 1, alternative: 'two_sided' },
   perm_anova: { test: 'anova', variables: ['score'], group: 'cond', resamples: 20000, exact_limit: 100000, seed: 2 },
   missing_patterns: { variables: ['pre', 'post', 'score'] },
   mi_regression: { dependent: 'score', covariates: ['hours', 'pre'], auxiliary: ['post'], imputations: 30, iterations: 15, seed: 3, level: 0.95 },
@@ -60,7 +60,7 @@ const SAMPLES: Record<string, Record<string, unknown>> = {
   mixed_model: { dependent: 'Reaction', covariates: ['Days'], factors: [], group: 'Subject', random_slopes: ['Days'], reml: false, level: 0.95 },
   yuen: { test_variables: ['score'], grouping_variable: 'sex', groups: [1, 2], trim: 0.1, level: 0.95 },
   yuen_paired: { pairs: [['pre', 'post']], trim: 0.2, level: 0.9 },
-  trimmed_anova: { dependent: ['score'], factor: 'cond', trim: 0.2 },
+  trimmed_anova: { dependent: ['score'], factor: 'cond', trim: 0.2, pairwise: false },
   ordinal_regression: { dependent: 'cond', covariates: ['hours'], factors: [{ name: 'sex', reference: '2' }], level: 0.95 },
   multinomial_regression: { dependent: 'cond', reference: '3', covariates: ['hours'], factors: [{ name: 'sex', reference: null }], level: 0.95 },
   count_regression: { dependent: 'cnt', family: 'negative_binomial', covariates: ['pre'], factors: [], exposure: 'hours', level: 0.95 },
@@ -78,23 +78,23 @@ const SAMPLES: Record<string, Record<string, unknown>> = {
   median_test: { dependent: ['score'], factor: 'cond' },
   ks2: { test_variables: ['score'], grouping_variable: 'sex', groups: [1, 2] },
   cochran: { variables: ['before', 'after'] },
-  explore: { dependent: ['score'], factor: 'cond', percentiles: true, normality: false, plots: true, level: 0.9 },
+  explore: { dependent: ['score'], factor: 'cond', percentiles: true, normality: false, plots: true, extremes: false, level: 0.9 },
   mediation: { x: 'hours', mediators: ['pre', 'post'], y: 'score', covariates: ['sex'], resamples: 2000, seed: 7, level: 0.95 },
   moderation: { x: 'hours', w: 'pre', y: 'score', covariates: [], center: true, probe: 'mean_sd', johnson_neyman: true, plot: false, level: 0.9 },
   factor: { variables: ['i1', 'i2', 'i3', 'i4', 'i5'], extraction: 'paf', rotation: 'promax', factors: 2, parallel: true, scree: false, hide_below: 0.3 },
   manova: { dependent: ['pre', 'post', 'score'], factor: 'cond', test: 'wilks', univariate: true },
   rm_anova: { measures: ['pre', 'post', 'score'], between: 'sex', factor_name: 'phase', correction: 'huynh_feldt', post_hoc: 'holm', plots: true, level: 0.95 },
   bootstrap: { statistic: 'regression', variables: ['hours', 'pre'], dependent: 'score', coefficient: 'pearson', resamples: 1000, seed: 42, level: 0.95 },
-  curve: { dependent: ['score'], independent: 'hours', models: ['linear', 'quadratic', 'power'], plot: true, level: 0.95 },
+  curve: { dependent: ['score'], independent: 'hours', models: ['linear', 'quadratic', 'power'], plot: true, drop_nonpositive: false, level: 0.95 },
   kappa: { rater1: 'i1', rater2: 'i2', weights: 'linear', level: 0.95 },
   fleiss: { raters: ['i1', 'i2', 'i3'] },
   kripp: { raters: ['i1', 'i2', 'i3'], metric: 'ordinal' },
   icc: { raters: ['i1', 'i2', 'i3'], model: 'two_way', kind: 'consistency', unit: 'average', level: 0.95 },
   chart_builder: { builder: true, kind: 'auto', variables: ['hours', 'score'], group: null, bar_stat: 'count', error: 'ci', level: 0.95, normal: false, line: false, title: null, x_label: null, y_label: null },
   chart_histogram: { kind: 'histogram', variables: ['score'], normal: true, title: null, x_label: null, y_label: null },
-  chart_boxplot: { kind: 'boxplot', variables: ['score'], group: 'cond', title: null, x_label: null, y_label: null },
-  chart_bar: { kind: 'bar', variables: ['cond'], bar_stat: 'mean', mean_of: 'score', error: 'se', level: 0.95, title: 'Scores by condition', x_label: null, y_label: 'Mean score' },
-  chart_scatter: { kind: 'scatter', x: 'hours', y: 'score', line: true, title: null, x_label: null, y_label: null },
+  chart_boxplot: { kind: 'boxplot', variables: ['score'], group: 'cond', log_scale: false, title: null, x_label: null, y_label: null },
+  chart_bar: { kind: 'bar', variables: ['cond'], bar_stat: 'mean', mean_of: 'score', group: null, error: 'se', level: 0.95, title: 'Scores by condition', x_label: null, y_label: 'Mean score' },
+  chart_scatter: { kind: 'scatter', x: 'hours', y: 'score', line: true, log_x: false, log_scale: false, title: null, x_label: null, y_label: null },
   chart_qq: { kind: 'qq', variables: ['score', 'hours'], title: null, x_label: null, y_label: null },
 };
 
@@ -245,4 +245,18 @@ test('a hold-out of 0% or an empty box means no split, and an empty box does not
   c.options.holdout_percent = '';
   c.roles.test_marker = ['test'];
   assert.deepEqual((def.build(c) as Record<string, unknown>).holdout, { variable: 'test' });
+});
+
+test('equivalence bounds must be both given, lower first', () => {
+  const def = ANALYSES.ttest_one_sample;
+  const c = restore(def, { test_variables: ['score'], test_value: 0, level: 0.95 });
+  assert.equal((def.build(c) as { equivalence: unknown }).equivalence, null);
+  c.options.eq_lo = '0.5';
+  assert.match(problem(def, c) ?? '', /both equivalence bounds/);
+  c.options.eq_hi = '−0.5';
+  assert.match(problem(def, c) ?? '', /lower below the upper/);
+  c.options.eq_lo = '−0.5';
+  c.options.eq_hi = '0.5';
+  assert.equal(problem(def, c), null);
+  assert.deepEqual((def.build(c) as { equivalence: unknown }).equivalence, [-0.5, 0.5]);
 });

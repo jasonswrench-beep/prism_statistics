@@ -666,7 +666,9 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     } else {
         Diagnostic { id: "control".into(), title: "Statistical control".into(), state: DiagnosticState::ReviewNeeded, message: format!("{flagged_total} {} flagged: look for special causes before trusting the limits (and before assessing capability).", if flagged_total == 1 { "point is" } else { "points are" }) }
     });
-    if charts[0].stats.len() < 20 {
+    // With the center and σ typed in (a CUSUM or EWMA against known values), the limits don't rest on these samples.
+    let known = matches!(spec.chart, ChartType::Cusum | ChartType::Ewma) && spec.center.is_some() && spec.std_dev.is_some();
+    if charts[0].stats.len() < 20 && !known {
         b.diagnostics.push(Diagnostic { id: "samples".into(), title: "Number of samples".into(), state: DiagnosticState::ReviewNeeded, message: "Control limits are usually based on 20 to 25 samples or more.".into() });
     }
     Ok(b)

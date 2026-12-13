@@ -999,6 +999,60 @@ impl Session {
                 self.record("update_variable", record)?;
                 self.summary()
             }
+            "rename_variable" | "delete_variables" | "delete_cases" | "change_type" => {
+                // Variable View and Data View edits (PS-10). A variable that Select, Split or Weight Cases uses can't be
+                // renamed or deleted until that setting changes, so the setting never points at nothing.
+                #[derive(Deserialize)]
+                struct A {
+                    #[serde(default)]
+                    name: String,
+                    #[serde(default)]
+                    to: String,
+                    #[serde(default)]
+                    names: Vec<String>,
+                    #[serde(default)]
+                    rows: Vec<usize>,
+                    #[serde(default)]
+                    value_type: Option<prism_engine::data_ops::ValueType>,
+                }
+                use prism_engine::data_ops as ops;
+                let a: A = parse(args.clone())?;
+                let settings = self.project()?.data_settings.clone();
+                let in_use = |n: &str| -> Option<&'static str> {
+                    if settings.filter.as_deref().is_some_and(|f| ops::formula_names(f, n)) {
+                        Some("Select Cases")
+                    } else if settings.split.as_deref().is_some_and(|x| x.eq_ignore_ascii_case(n)) {
+                        Some("Split File")
+                    } else if settings.weight.as_deref().is_some_and(|x| x.eq_ignore_ascii_case(n)) {
+                        Some("Weight Cases")
+                    } else {
+                        None
+                    }
+                };
+                let names: Vec<String> = match command {
+                    "rename_variable" | "change_type" => vec![a.name.clone()],
+                    "delete_variables" => a.names.clone(),
+                    _ => Vec::new(),
+                };
+                for n in &names {
+                    if let Some(w) = in_use(n) {
+                        return Err(format!("{n} is used by {w}. Change that setting first (Data › {w})."));
+                    }
+                }
+                let ds = &mut self.project_mut()?.dataset;
+                let report = match command {
+                    "rename_variable" => ops::rename_variable(ds, &a.name, &a.to).map(|_| json!(null)),
+                    "delete_variables" => ops::delete_variables(ds, &a.names).map(|_| json!(null)),
+                    "delete_cases" => ops::delete_cases(ds, &a.rows).map(|n| json!({ "deleted": n })),
+                    _ => {
+                        let to = a.value_type.ok_or("Choose numeric or text.")?;
+                        ops::change_type(ds, &a.name, to).map(|r| serde_json::to_value(r).unwrap_or_default())
+                    }
+                }
+                .map_err(|e| e.to_string())?;
+                self.record(command, args)?;
+                Ok(json!({ "report": report, "dataset": self.summary()? }))
+            }
             "set_cell" => {
                 // Data View editing (only with the browse-only switch off). Recorded like every other change, so results
                 // that used the old value are marked out of date.
@@ -1432,6 +1486,20 @@ impl Session {
                 Ok(json!({ "names": made, "dataset": self.summary()? }))
             }
             "data_settings" => Ok(serde_json::to_value(&self.project()?.data_settings).map_err(|e| e.to_string())?),
+            "selected_cases" => {
+                // How many cases a condition keeps: the Select Cases dialog shows it before Apply, the status bar after.
+                let condition = match args.get("filter").and_then(|f| f.as_str()) {
+                    Some(f) => f.to_string(),
+                    None => self.project()?.data_settings.filter.clone().unwrap_or_default(),
+                };
+                let ds = &self.project()?.dataset;
+                let (kept, total) = prism_engine::subset::selected_count(ds, &condition).map_err(|e| e.to_string())?;
+                if args.get("rows").and_then(|r| r.as_bool()) == Some(true) {
+                    let excluded = prism_engine::subset::excluded_rows(ds, &condition).map_err(|e| e.to_string())?;
+                    return Ok(json!({ "selected": kept, "total": total, "excluded": excluded }));
+                }
+                Ok(json!({ "selected": kept, "total": total }))
+            }
             "set_data_settings" => {
                 // Select cases, Split file and Weight cases, for the analyses run from now on. Earlier results keep the
                 // settings they ran with, so this change doesn't make them out of date.
@@ -2258,9 +2326,9 @@ impl Session {
                 ReportBlock::Text { text } => pending.push(export::Block { heading: false, text: text.clone() }),
                 ReportBlock::Result { id, charts, tables, checks, paragraph, method } => {
                     if let Some(o) = all.iter().find(|o| o.id == *id) {
-                        // The writer's blocks, then what the plan, the families and a sensitivity analysis say about it.
-                        let mut before = std::mem::take(&mut pending);
-                        before.extend(o.notes.iter().map(|n| export::Block { heading: false, text: n.clone() }));
+                        // The writer's blocks go above the result; what the plan, the families and a sensitivity analysis
+                        // say about it goes under its heading (o.notes, PS-204).
+                        let before = std::mem::take(&mut pending);
                         chosen.push((o, export::Parts { charts: *charts, tables: *tables, checks: *checks, paragraph: *paragraph, method: *method }, before));
                     }
                 }
@@ -2285,7 +2353,7 @@ impl Session {
                 };
                 // A paragraph may quote a suppressed count.
                 let (paragraph, ai_model) = if done.paragraph_left_out { (None, None) } else { (paragraph, ai_model) };
-                export::Item { bundle, paragraph, stale: o.stale, ai_model, images: if parts.charts { pngs(bundle, format) } else { Vec::new() }, parts: *parts, before: before.clone() }
+                export::Item { bundle, paragraph, stale: o.stale, ai_model, images: if parts.charts { pngs(bundle, format) } else { Vec::new() }, parts: *parts, before: before.clone(), notes: o.notes.clone() }
             })
             .collect();
         let source = p.source.as_ref().map(|s| match &s.report.sheet {
@@ -3014,6 +3082,15 @@ mod tests {
         s.handle("set_data_settings", json!({})).unwrap();
         assert_eq!(s.handle("data_settings", json!({})).unwrap(), json!({}));
         assert!(s.handle("set_data_settings", json!({ "weight": "nosuch" })).is_err());
+        // Select Cases counts what a condition keeps, before and after it is applied.
+        let total = s.handle("selected_cases", json!({})).unwrap()["total"].as_u64().unwrap();
+        assert_eq!(s.handle("selected_cases", json!({})).unwrap()["selected"].as_u64().unwrap(), total);
+        let some = s.handle("selected_cases", json!({ "filter": "y > 4" })).unwrap();
+        assert!(some["selected"].as_u64().unwrap() < total, "{some}");
+        assert!(s.handle("selected_cases", json!({ "filter": "nosuch > 1" })).is_err());
+        // Data View asks which rows are left out: they and the kept ones make up every row.
+        let rows = s.handle("selected_cases", json!({ "filter": "y > 4", "rows": true })).unwrap();
+        assert_eq!(rows["excluded"].as_array().unwrap().len() as u64 + some["selected"].as_u64().unwrap(), total);
     }
 
     #[test]
@@ -3219,6 +3296,19 @@ mod tests {
         assert_eq!(s.handle("find", json!({ "text": "b", "labels": true, "whole": true })).unwrap()["total"], 3);
         assert!(s.handle("find", json!({ "text": " " })).is_err());
         assert!(s.handle("find", json!({ "text": "1", "variable": "nosuch" })).is_err());
+    }
+
+    #[test]
+    fn dialog_counts_are_the_cases_the_analysis_uses() {
+        // A category's n in a dialog (reference category, event, two groups) counts only cases with values in the
+        // dialog's other variables and kept by Select Cases, not the whole file (PS-78, PS-101, PS-182).
+        let mut s = Session::new();
+        s.handle("open_text", json!({ "name": "c.csv", "text": "g,y,x\n1,3,\n1,4,1\n1,6,2\n2,5,3\n2,7,\n2,9,4\n2,8,5\n" })).unwrap();
+        let n = |s: &mut Session, with: Value| -> Vec<u64> { s.handle("group_codes", json!({ "name": "g", "with": with })).unwrap().as_array().unwrap().iter().map(|c| c["count"].as_u64().unwrap()).collect() };
+        assert_eq!(n(&mut s, json!([])), [3, 4]);
+        assert_eq!(n(&mut s, json!(["y", "x"])), [2, 3]);
+        s.handle("set_data_settings", json!({ "filter": "y > 4" })).unwrap();
+        assert_eq!(n(&mut s, json!(["y", "x"])), [1, 3]);
     }
 
     #[test]
@@ -3811,6 +3901,8 @@ mod tests {
         assert!(out[0]["bundle"]["method_note"].as_str().unwrap().contains("\"Caregiver interviews\" (id 9f2c4e7a0b1d4c3e8a6f5b2d1c0e9a8b"), "{out}");
         assert_eq!(out[0]["args"]["source"]["codebook_version"], 3);
         assert!(!out.to_string().contains("P01"), "no case names unless asked for");
+        // A paragraph says how many cases hold each theme.
+        assert!(out[0]["paragraph"].as_str().unwrap_or("").contains("of the") && out[0]["paragraph"].as_str().unwrap().contains("cases with documents"), "{}", out[0]["paragraph"]);
         // The author's interpretation, written on the Record screen against the display, sits beside it.
         let id = out[0]["id"].as_u64().unwrap();
         qda.handle("record_add", json!({ "kind": "interpretation", "text": "Caregivers who mention cost score lower.", "result": id })).unwrap();

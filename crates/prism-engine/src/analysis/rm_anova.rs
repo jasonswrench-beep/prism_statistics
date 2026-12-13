@@ -21,7 +21,7 @@ use crate::result::{Cell, Diagnostic, DiagnosticState, ResultBundle, Table};
 
 pub const METHOD_ID: &str = "anova.repeated";
 /// 2: paired comparisons with a between-subjects factor, within each of its groups.
-pub const METHOD_VERSION: u32 = 2;
+pub const METHOD_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -213,6 +213,16 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
                 row.push(text(&group_labels[gi]));
             }
             row.extend(summary_row("", &col).into_iter().skip(1));
+            // The confidence interval of each mean, at the level asked for (PS-85).
+            let ci = prismqda_stats::describe::descriptives(&col, spec.level).ci_mean;
+            row.push(opt(ci.map(|c| c.0), 3));
+            row.push(opt(ci.map(|c| c.1), 3));
+            if gi.is_none() {
+                if let Some((lo, hi)) = ci {
+                    set(&mut b, format!("measure.{}.ci.lower", j + 1), lo);
+                    set(&mut b, format!("measure.{}.ci.upper", j + 1), hi);
+                }
+            }
             desc.push(row);
         }
     }
@@ -220,7 +230,8 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
     if let Some(bl) = &between_label {
         dcols.push(bl.clone());
     }
-    dcols.extend(["N".into(), "Mean".into(), "SD".into(), "SE of mean".into()]);
+    let lv = level_text(spec.level);
+    dcols.extend(["N".into(), "Mean".into(), "SD".into(), "SE of mean".into(), format!("{lv} CI lower"), format!("{lv} CI upper")]);
     b.tables.push(Table { id: "descriptives".into(), title: "Descriptive statistics".into(), columns: dcols, rows: desc, footnotes: Vec::new() });
 
     if n <= g || (mixed && g < 2) {
@@ -385,37 +396,184 @@ pub fn run(ds: &Dataset, spec: &Spec) -> Result<ResultBundle> {
             if let Some(t) = t {
                 set(&mut b, format!("{key}.diff"), t.estimate);
                 set(&mut b, format!("{key}.p"), *pa);
+                set(&mut b, format!("{key}.ci.lower"), t.ci.0);
+                set(&mut b, format!("{key}.ci.upper"), t.ci.1);
                 let mut row = gi.map(|gi| vec![text(&group_labels[gi])]).unwrap_or_default();
-                row.extend([text(&labels[*a]), text(&labels[*c]), num(t.estimate, 3), num(t.se, 3), num(t.t, 3), num(t.df, 0), p_cell(t.p), p_cell(*pa)]);
+                row.extend([text(&labels[*a]), text(&labels[*c]), num(t.estimate, 3), num(t.se, 3), num(t.ci.0, 3), num(t.ci.1, 3), num(t.t, 3), num(t.df, 0), p_cell(t.p), p_cell(*pa)]);
                 rows_p.push(row);
             }
         }
         let mut columns: Vec<String> = if mixed { vec![between_label.clone().unwrap_or_default()] } else { Vec::new() };
-        columns.extend(["Measure (I)".into(), "Measure (J)".into(), "Mean difference (I − J)".into(), "SE".into(), "t".into(), "df".into(), "p".into(), format!("p ({name})")]);
+        let lv = level_text(spec.level);
+        columns.extend(["Measure (I)".into(), "Measure (J)".into(), "Mean difference (I − J)".into(), "SE".into(), format!("{lv} CI lower"), format!("{lv} CI upper"), "t".into(), "df".into(), "p".into(), format!("p ({name})")]);
         b.tables.push(Table {
             id: "post_hoc".into(),
             title: if mixed { format!("Paired comparisons within each group ({name})") } else { format!("Paired comparisons ({name})") },
             columns,
             rows: rows_p,
             footnotes: vec![if mixed {
-                format!("Paired t tests of the measures within each category of {}, on that group's cases; p values adjusted by {name}'s method for all {} comparisons.", between_label.clone().unwrap_or_default(), pairs.len())
+                format!("Paired t tests of the measures within each category of {}, on that group's cases; p values adjusted by {name}'s method for all {} comparisons. The intervals are each comparison's own, not adjusted.", between_label.clone().unwrap_or_default(), pairs.len())
             } else {
-                format!("Paired t tests; p values adjusted by {name}'s method for the {} comparisons.", pairs.len())
+                format!("Paired t tests; p values adjusted by {name}'s method for the {} comparisons. The intervals are each comparison's own, not adjusted.", pairs.len())
             }],
         });
     }
 
     if spec.plots {
-        let series: Vec<(String, Vec<f64>)> = if mixed {
-            (0..g).map(|gi| (group_labels[gi].clone(), (0..k).map(|j| { let v: Vec<f64> = y.iter().zip(&group).filter(|(_, gg)| **gg == gi).map(|(r, _)| r[j]).collect(); v.iter().sum::<f64>() / v.len() as f64 }).collect())).collect()
-        } else {
-            vec![("Mean".to_string(), (0..k).map(|j| y.iter().map(|r| r[j]).sum::<f64>() / n as f64).collect())]
-        };
-        let alt = format!("Profile plot of the mean of each measure of {factor}{}.", between_label.as_ref().map_or(String::new(), |bl| format!(", a line for each category of {bl}")));
-        b.charts.push(Chart { id: "profile".into(), title: format!("Means across {factor}"), alt: alt.clone(), svg: chart::profile(&labels, &series, &factor, "Mean", between_label.as_deref().unwrap_or(""), &alt) });
+        let col = |gi: Option<usize>, j: usize| -> Vec<f64> { y.iter().zip(&group).filter(|(_, gg)| gi.is_none_or(|x| **gg == x)).map(|(r, _)| r[j]).collect() };
+        let groups: Vec<(String, Option<usize>)> = if mixed { (0..g).map(|gi| (group_labels[gi].clone(), Some(gi))).collect() } else { vec![("Mean".to_string(), None)] };
+        let series: Vec<(String, Vec<f64>)> = groups.iter().map(|(l, gi)| (l.clone(), (0..k).map(|j| { let v = col(*gi, j); v.iter().sum::<f64>() / v.len() as f64 }).collect())).collect();
+        // Error bars: the confidence interval of each mean, as in the descriptive table (PS-73).
+        let bars: Vec<Vec<(f64, f64)>> = groups.iter().map(|(_, gi)| (0..k).map(|j| prismqda_stats::describe::descriptives(&col(*gi, j), spec.level).ci_mean.unwrap_or((f64::NAN, f64::NAN))).collect()).collect();
+        let lv = level_text(spec.level);
+        let alt = format!("Profile plot of the mean of each measure of {factor}{}, with {lv} confidence intervals.", between_label.as_ref().map_or(String::new(), |bl| format!(", a line for each category of {bl}")));
+        b.charts.push(Chart { id: "profile".into(), title: format!("Means across {factor} ({lv} CI)"), alt: alt.clone(), svg: chart::profile_bars(&labels, &series, Some(&bars), &factor, "Mean", between_label.as_deref().unwrap_or(""), &alt) });
+    }
+    if mixed {
+        between_checks(&mut b, &y, &group, g, &labels);
+        if let Some(bl) = &between_label {
+            simple_effects(&mut b, &y, &group, g, &labels, bl);
+        }
     }
     b.diagnostics.push(size_diagnostic(n, format!("{n} cases had every measure")));
     Ok(b)
+}
+
+/// Simple effects of the between-subjects factor at each measure (PS-85): a one-way ANOVA of each measure alone, with
+/// its own error term, as when an interaction is followed up, with η² and Holm-adjusted p values across the measures.
+fn simple_effects(b: &mut ResultBundle, y: &[Vec<f64>], group: &[usize], g: usize, labels: &[String], between: &str) {
+    let ntot = y.len();
+    if g < 2 || ntot <= g {
+        return;
+    }
+    let (df1, df2) = ((g - 1) as f64, (ntot - g) as f64);
+    let mut stats = Vec::new();
+    for j in 0..labels.len() {
+        let grand = y.iter().map(|r| r[j]).sum::<f64>() / ntot as f64;
+        let (mut ssb, mut ssw) = (0.0, 0.0);
+        for gi in 0..g {
+            let v: Vec<f64> = y.iter().zip(group).filter(|(_, gg)| **gg == gi).map(|(r, _)| r[j]).collect();
+            if v.is_empty() {
+                continue;
+            }
+            let m = v.iter().sum::<f64>() / v.len() as f64;
+            ssb += v.len() as f64 * (m - grand).powi(2);
+            ssw += v.iter().map(|x| (x - m).powi(2)).sum::<f64>();
+        }
+        if ssw <= 0.0 {
+            return;
+        }
+        let fv = (ssb / df1) / (ssw / df2);
+        stats.push((fv, f_sf(fv, df1, df2), ssb / (ssb + ssw)));
+    }
+    let adj = prismqda_stats::adjust::p_adjust(&stats.iter().map(|s| s.1).collect::<Vec<_>>(), prismqda_stats::adjust::Adjustment::Holm);
+    let mut rows = Vec::new();
+    for (j, ((fv, pv, eta), pa)) in stats.iter().zip(&adj).enumerate() {
+        let key = format!("measure.{}.simple", j + 1);
+        for (f, v) in [("F", *fv), ("p", *pv), ("p.adjusted", *pa), ("eta2", *eta)] {
+            set(b, format!("{key}.{f}"), v);
+        }
+        rows.push(vec![text(&labels[j]), num(*fv, 3), num(df1, 0), num(df2, 0), p_cell(*pv), p_cell(*pa), num(*eta, 3)]);
+    }
+    b.tables.push(Table {
+        id: "simple".into(),
+        title: format!("Simple effects of {between} at each measure"),
+        columns: vec!["Measure".into(), "F".into(), "df1".into(), "df2".into(), "p".into(), "p (Holm)".into(), "η²".into()],
+        rows,
+        footnotes: vec![format!("Each measure analysed alone: a one-way ANOVA across {between} with its own error term, as when the interaction is followed up. Holm's adjustment is across the measures.")],
+    });
+}
+
+/// The mixed design's checks of its between-subjects groups (PS-85): equal covariance matrices of the measures
+/// (Box's M with its chi-square approximation, as in MANOVA) and equal spread of each measure (Levene's test from the
+/// group medians, as R's car::leveneTest), in a table and the Checks.
+fn between_checks(b: &mut ResultBundle, y: &[Vec<f64>], group: &[usize], g: usize, labels: &[String]) {
+    let k = labels.len();
+    let members: Vec<Vec<&Vec<f64>>> = (0..g).map(|gi| y.iter().zip(group).filter(|(_, gg)| **gg == gi).map(|(r, _)| r).collect()).collect();
+    let ntot: usize = members.iter().map(Vec::len).sum();
+    if g < 2 || ntot <= g {
+        return;
+    }
+    let (kf, gf, dfp) = (k as f64, g as f64, (ntot - g) as f64);
+    let cov_of = |rows: &[&Vec<f64>]| -> Mat {
+        let m: Vec<f64> = (0..k).map(|j| rows.iter().map(|r| r[j]).sum::<f64>() / rows.len() as f64).collect();
+        (0..k).map(|a| (0..k).map(|c| rows.iter().map(|r| (r[a] - m[a]) * (r[c] - m[c])).sum::<f64>() / (rows.len() as f64 - 1.0)).collect()).collect()
+    };
+    let boxm = if members.iter().all(|m| m.len() > k) {
+        let covs: Vec<(f64, Mat)> = members.iter().map(|m| ((m.len() - 1) as f64, cov_of(m))).collect();
+        let pooled: Mat = (0..k).map(|a| (0..k).map(|c| covs.iter().map(|(d, s)| d * s[a][c]).sum::<f64>() / dfp).collect()).collect();
+        let mstat = dfp * det(&pooled).ln() - covs.iter().map(|(d, s)| d * det(s).ln()).sum::<f64>();
+        let c1 = (covs.iter().map(|(d, _)| 1.0 / d).sum::<f64>() - 1.0 / dfp) * (2.0 * kf * kf + 3.0 * kf - 1.0) / (6.0 * (kf + 1.0) * (gf - 1.0));
+        let chi = mstat * (1.0 - c1);
+        let dfb = kf * (kf + 1.0) * (gf - 1.0) / 2.0;
+        chi.is_finite().then(|| (mstat, chi, dfb, chisq_sf(chi, dfb)))
+    } else {
+        None
+    };
+    match boxm {
+        Some((mstat, chi, dfb, pv)) => {
+            for (kk, v) in [("boxm.M", mstat), ("boxm.chi2", chi), ("boxm.df", dfb), ("boxm.p", pv)] {
+                set(b, kk, v);
+            }
+            b.diagnostics.push(Diagnostic {
+                id: "covariances".into(),
+                title: "Equal covariance matrices".into(),
+                state: if pv < 0.001 { DiagnosticState::ReviewNeeded } else { DiagnosticState::NoConcernDetected },
+                message: format!(
+                    "Box's M = {}, χ²({}) = {}, p {}.{}",
+                    apa::num(mstat, 2),
+                    apa::df(dfb),
+                    apa::num(chi, 2),
+                    apa::p_clause(pv),
+                    if pv < 0.001 { " Box's M is judged at .001 because it is very sensitive; the groups' covariance matrices differ, so read the between-by-within interaction with care, more so with unequal groups." } else { " Box's M is sensitive to non-normal data, so it is judged at .001." }
+                ),
+            });
+        }
+        None => b.diagnostics.push(not_assessed("covariances", "Equal covariance matrices", "Box's M needs more cases than measures in every group.")),
+    }
+    // Levene's test for each measure: a one-way ANOVA of the distances from each group's median.
+    let mut rows = Vec::new();
+    let mut flagged = Vec::new();
+    for (j, l) in labels.iter().enumerate() {
+        let dev: Vec<Vec<f64>> = members
+            .iter()
+            .map(|m| {
+                let v: Vec<f64> = m.iter().map(|r| r[j]).collect();
+                let med = common::median(&v).unwrap_or(0.0);
+                v.iter().map(|x| (x - med).abs()).collect()
+            })
+            .collect();
+        let grand = dev.iter().flatten().sum::<f64>() / ntot as f64;
+        let ssb: f64 = dev.iter().map(|d| { let m = d.iter().sum::<f64>() / d.len() as f64; d.len() as f64 * (m - grand).powi(2) }).sum();
+        let ssw: f64 = dev.iter().map(|d| { let m = d.iter().sum::<f64>() / d.len() as f64; d.iter().map(|x| (x - m).powi(2)).sum::<f64>() }).sum();
+        let (df1, df2) = (gf - 1.0, dfp);
+        if ssw <= 0.0 {
+            continue;
+        }
+        let fv = (ssb / df1) / (ssw / df2);
+        let pv = f_sf(fv, df1, df2);
+        set(b, format!("measure.{}.levene.F", j + 1), fv);
+        set(b, format!("measure.{}.levene.p", j + 1), pv);
+        if pv < 0.05 {
+            flagged.push(format!("{l} (F({}, {}) = {}, p {})", apa::df(df1), apa::df(df2), apa::num(fv, 2), apa::p_clause(pv)));
+        }
+        rows.push(vec![text(l), num(fv, 3), num(df1, 0), num(df2, 0), p_cell(pv)]);
+    }
+    if rows.is_empty() {
+        return;
+    }
+    b.tables.push(Table {
+        id: "levene".into(),
+        title: "Levene's test of equal variances".into(),
+        columns: vec!["Measure".into(), "F".into(), "df1".into(), "df2".into(), "p".into()],
+        rows,
+        footnotes: vec!["Each measure's spread compared across the groups: a one-way ANOVA of the distances from each group's median (Brown and Forsythe's form, as R's car::leveneTest).".into()],
+    });
+    b.diagnostics.push(if flagged.is_empty() {
+        Diagnostic { id: "variances".into(), title: "Equal spread".into(), state: DiagnosticState::NoConcernDetected, message: "Levene's test finds no measure whose spread differs across the groups (each p ≥ .05).".into() }
+    } else {
+        Diagnostic { id: "variances".into(), title: "Equal spread".into(), state: DiagnosticState::ReviewNeeded, message: format!("Levene's test suggests the spread differs across the groups for {}. The between-subjects test assumes equal spread; with unequal group sizes it can then be too liberal or too strict.", flagged.join(", ")) }
+    });
 }
 
 fn p_cell(v: f64) -> Cell {

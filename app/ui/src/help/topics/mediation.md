@@ -18,6 +18,7 @@ Choose **Analyze › Regression › Mediation**. Put the predictor in **X (predi
 ## What you get
 - **Paths**: the a paths (each mediator regressed on X), the b paths and the direct effect c′ (Y regressed on X and every mediator), and the total effect c (Y regressed on X), each with its b, SE, t, p and interval.
 - **Indirect effects**: each a × b, and their total, with a bootstrap SE and a percentile bootstrap interval. If the interval excludes zero, there is evidence of mediation through that mediator.
+- A **path diagram**: X, each mediator and Y in boxes, with the a and b coefficients on their arrows and the direct effect c′ (with the total effect c in parentheses) on the arrow from X to Y; an asterisk marks p < .05.
 - The models of each mediator and of Y.
 
 The total effect equals the direct effect plus the indirect effects. A significant indirect effect doesn't need a significant total effect. Mediation is a causal claim, so the design (timing, randomization) matters as much as the numbers.

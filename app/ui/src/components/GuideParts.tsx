@@ -13,9 +13,19 @@ export type Family = { name: string; method: string; method_words: string; membe
 const pText = (p: number | null) => (p === null ? '—' : p < 0.001 ? '< .001' : p.toFixed(3).replace(/^0/, ''));
 
 /** A result's sensitivity analyses: the remedies its checks suggest, each run as its own analysis beside it. */
+/** The analyses whose checks can suggest a sensitivity analysis (guide.rs's remedies), and whether this result's checks
+ * give one a reason: a check that needs review, or a shape that wasn't checked automatically. Other results (R code,
+ * analyses with no remedy) show no Sensitivity… button, so it never opens on an empty menu (PS-199). */
+const REMEDIED = new Set(['ttest_independent', 'ttest_paired', 'anova_oneway', 'regression', 'mann_whitney', 'kruskal', 'wilcoxon']);
+export function offersSensitivity(command: string | null | undefined, diagnostics: { id: string; state: string }[]): boolean {
+  if (!command || !REMEDIED.has(command)) return false;
+  return diagnostics.some((d) => d.state === 'review_needed' || d.state === 'unsupported_condition' || (d.id === 'shape' && d.state === 'not_assessed'));
+}
+
 export function SensitivityButton({ item, onRan, say }: { item: OutputItem; onRan: () => void; say: (m: string) => void }) {
   const [open, setOpen] = useState(false);
   const [list, setList] = useState<Remedy[] | null>(null);
+  const [rightward, setRightward] = useState(false);
   useEffect(() => {
     if (open && list === null) call<Remedy[]>('remedies', { id: item.id }).then(setList, () => setList([]));
   }, [open, list, item.id]);
@@ -31,11 +41,23 @@ export function SensitivityButton({ item, onRan, say }: { item: OutputItem; onRa
   };
   return (
     <span className="menuwrap">
-      <button type="button" className="btn ghost editsettings" aria-expanded={open} onClick={() => setOpen((o) => !o)} title="Run a check's suggested remedy as a separate analysis beside this one">
+      <button
+        type="button"
+        className="btn ghost editsettings"
+        aria-expanded={open}
+        onClick={(e) => {
+          // The menu opens leftward from the button; with no room for it there (inside the result's card), rightward (PS-200).
+          const btn = e.currentTarget.getBoundingClientRect();
+          const card = e.currentTarget.closest('.result')?.getBoundingClientRect();
+          setRightward(btn.right - Math.min(360, window.innerWidth * 0.8) < (card?.left ?? 0));
+          setOpen((o) => !o);
+        }}
+        title="Run a check's suggested remedy as a separate analysis beside this one"
+      >
         Sensitivity…
       </button>
       {open && (
-        <div className="popmenu" role="menu" aria-label="Sensitivity analyses">
+        <div className={rightward ? 'popmenu rightward' : 'popmenu'} role="menu" aria-label="Sensitivity analyses">
           {list === null && <p className="muted">Looking…</p>}
           {list?.length === 0 && <p className="muted">No check of this result suggests another analysis.</p>}
           {list?.map((r) => (
@@ -75,8 +97,11 @@ export function FamilyDialog({ item, families, onClose, onSaved }: { item: Outpu
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [item.id]);
   const save = async () => {
-    const kept = (existing?.members ?? []).filter((m) => m.result !== item.id || !picked.includes(m.field)).map((m) => [m.result, m.field]);
-    const members = [...kept, ...picked.map((f) => [item.id, f])];
+    // This result's tests keep their places; unticked ones leave, newly ticked ones join at the end (PS-205).
+    const before = existing?.members ?? [];
+    const kept = before.filter((m) => m.result !== item.id || picked.includes(m.field)).map((m) => [m.result, m.field]);
+    const had = new Set(before.filter((m) => m.result === item.id).map((m) => m.field));
+    const members = [...kept, ...picked.filter((f) => !had.has(f)).map((f) => [item.id, f])];
     try {
       await call('family_save', { name: name.trim(), method, members });
       onSaved();
@@ -156,6 +181,12 @@ export function FamiliesCard({ families, onChanged }: { families: Family[]; onCh
     await call('family_save', { name: f.name, method: f.method, members: [] });
     onChanged();
   };
+  // One test out of a family, the others kept in their order.
+  const removeOne = async (f: Family, result: number, field: string) => {
+    const members = f.members.filter((m) => !(m.result === result && m.field === field)).map((m) => [m.result, m.field]);
+    await call('family_save', { name: f.name, method: f.method, members });
+    onChanged();
+  };
   return (
     <section className="card" style={{ padding: 14 }} aria-labelledby="familiesHead">
       <h2 id="familiesHead" style={{ fontSize: 16, margin: '0 0 8px' }}>
@@ -173,6 +204,9 @@ export function FamiliesCard({ families, onChanged }: { families: Family[]; onCh
                 <th scope="col">Test</th>
                 <th scope="col">p</th>
                 <th scope="col">Adjusted p</th>
+                <th scope="col">
+                  <span className="sr-only">Remove</span>
+                </th>
               </tr>
             </thead>
             <tbody>
@@ -181,6 +215,11 @@ export function FamiliesCard({ families, onChanged }: { families: Family[]; onCh
                   <td>{m.label}</td>
                   <td>{pText(m.p)}</td>
                   <td>{pText(m.adjusted)}</td>
+                  <td>
+                    <button type="button" className="btn ghost" onClick={() => removeOne(f, m.result, m.field)} aria-label={`Remove ${m.label} from ${f.name}`}>
+                      Remove
+                    </button>
+                  </td>
                 </tr>
               ))}
             </tbody>

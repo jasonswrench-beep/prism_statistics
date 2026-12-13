@@ -121,7 +121,7 @@ fn mcnemar_test() {
 #[test]
 fn friedman_test() {
     let r = r();
-    let b = related::friedman(&scale(), &related::FriedmanSpec { variables: vec!["i1".into(), "i2".into(), "i3".into()] }).unwrap();
+    let b = related::friedman(&scale(), &related::FriedmanSpec { variables: vec!["i1".into(), "i2".into(), "i3".into()], post_hoc: false }).unwrap();
     close(f(&b, "n"), &r["fr.n"], 0.0);
     close(f(&b, "chi2"), &r["fr.chi2"], TOL);
     close(f(&b, "df"), &r["fr.df"], 0.0);
@@ -132,6 +132,18 @@ fn friedman_test() {
     let text = paragraph(&b).unwrap();
     assert!(text.contains("did not differ significantly, χ²(2, *N* = 78) = 0.18, *p* = .915, Kendall's *W* = .00"), "{text}");
     assert_eq!(b.cases.excluded.len(), 2);
+    assert!(!b.tables.iter().any(|t| t.id == "pairwise"));
+    // Pairwise signed-rank tests on the same 78 cases, Holm-adjusted, as R's wilcox.test(paired = TRUE) and
+    // p.adjust(, "holm") give them (PS-144).
+    let ph = related::friedman(&scale(), &related::FriedmanSpec { variables: vec!["i1".into(), "i2".into(), "i3".into()], post_hoc: true }).unwrap();
+    for (i, (v, raw)) in [(619.5, 0.946714326374235), (762.5, 0.596992189232856), (776.0, 0.520210702290076)].into_iter().enumerate() {
+        close(f(&ph, &format!("pair.{}.V", i + 1)), &serde_json::json!(v), 1e-9);
+        close(f(&ph, &format!("pair.{}.p", i + 1)), &serde_json::json!(raw), 1e-9);
+        close(f(&ph, &format!("pair.{}.p_holm", i + 1)), &serde_json::json!(1.0), 1e-12);
+    }
+    assert!(ph.tables.iter().any(|t| t.id == "pairwise" && t.rows.len() == 3));
+    let text = paragraph(&ph).unwrap();
+    assert!(text.contains("Holm's adjustment for the 3 comparisons, no pair differed significantly."), "{text}");
 }
 
 #[test]
@@ -165,6 +177,13 @@ fn factorial_anova_type_iii() {
     let r = r();
     let b = anova_factorial::run(&preview(), &fac(&["cond", "sex"])).unwrap();
     assert!(b.is_ok(), "{:?}", b.status);
+    // A question-length label is given once with its name, then the name (PS-77).
+    let mut long = preview();
+    long.variable_mut("cond").unwrap().label = "Which working arrangement do you have at present?".into();
+    let lb = anova_factorial::run(&long, &fac(&["cond", "sex"])).unwrap();
+    let para = prism_engine::templates::paragraph(&lb).unwrap();
+    assert_eq!(para.matches("Which working arrangement").count(), 1, "{para}");
+    assert!(para.contains("cond (\"Which working arrangement do you have at present?\")") && para.contains("main effect of cond"), "{para}");
     close(f(&b, "n"), &r["fa2.n"], 0.0);
     close(f(&b, "error.df"), &r["fa2.dfe"], 0.0);
     close(f(&b, "error.ss"), &r["fa2.rss"], TOL);
@@ -223,6 +242,15 @@ fn cronbach_alpha() {
     let text = paragraph(&b).unwrap();
     assert!(text.contains("Internal consistency of the five-item scale (i1, i2, i3, i4, and i5) was estimated with Cronbach's alpha, α = .77, 95% CI [.67, .84] (*N* = 78). McDonald's omega, from a one-factor model, was ω = .78. Before the analysis, i4 was reverse-scored."), "{text}");
     assert!(b.method_note.contains("reverse-scored for this analysis as (1 + 5) minus the value."));
+    // Items in the data's order whichever box they came from, and long wording left to the table (PS-122).
+    let mut worded = scale();
+    for (i, n) in ["i1", "i2", "i3", "i4", "i5"].iter().enumerate() {
+        worded.variable_mut(n).unwrap().label = format!("Item {} of the questionnaire, as worded for the participants", i + 1);
+    }
+    let w = reliability::run(&worded, &reliability::Spec { items: ["i1", "i2", "i3", "i5", "i4"].iter().map(|s| s.to_string()).collect(), reverse: vec!["i4".into()], scale_min: Some(1.0), scale_max: Some(5.0), level: 0.95 }).unwrap();
+    close(f(&w, "item.4.r_it"), &r["al.rit4"], TOL);
+    let wt = paragraph(&w).unwrap();
+    assert!(wt.contains("five-item scale (i1, i2, i3, i4, and i5)") && wt.contains("Before the analysis, i4 was reverse-scored."), "{wt}");
 }
 
 #[test]
@@ -277,7 +305,7 @@ fn logistic_regression() {
     close(f(&b, "pred.2.p"), &r["lg.cond.p"], 1e-8);
     close(f(&b, "accuracy"), &r["lg.accuracy"], TOL);
     let text = paragraph(&b).unwrap();
-    assert!(text.starts_with("A binary logistic regression predicted the probability that smoker was Yes (rather than No) from study hours and Condition. The model fit significantly better than one with no predictors, χ²(3, *N* = 57) = 9.31, *p* = .025, Nagelkerke *R*² = .20, and classified 66.7% of the cases correctly."), "{text}");
+    assert!(text.starts_with("A binary logistic regression predicted smoker (Yes rather than No) from study hours and Condition. The model fit significantly better than one with no predictors, χ²(3, *N* = 57) = 9.31, *p* = .025, Nagelkerke *R*² = .20, and classified 66.7% of the cases correctly."), "{text}");
     // The other category as the event flips the signs.
     let flipped = logistic::run(&preview(), &logistic::Spec { event: Some("1".into()), ..spec.clone() }).unwrap();
     close(-f(&flipped, "term.1.b"), &r["lg.hours.b"], 1e-9);
@@ -313,7 +341,7 @@ fn canonical_correlation() {
 fn power_and_sample_size() {
     use power::{Solve, Spec, Test};
     let r = r();
-    let spec = |test: Test, es: f64| Spec { test, solve_for: Solve::N, effect_size: Some(es), mean_difference: None, sd: None, means: None, groups: None, p1: None, p2: None, alpha: 0.05, power: 0.80, n: None };
+    let spec = |test: Test, es: f64| Spec { test, solve_for: Solve::N, effect_size: Some(es), mean_difference: None, sd: None, means: None, groups: None, p1: None, p2: None, alpha: 0.05, power: 0.80, n: None, effect_source: Default::default() };
     let check = |s: &Spec, n: &str, pw: &str| {
         let b = power::run(s).unwrap();
         close(f(&b, "n"), &r[n], 0.0);
@@ -340,6 +368,20 @@ fn power_and_sample_size() {
     let two = power::run(&Spec { effect_size: None, p1: Some(0.6), p2: Some(0.4), ..spec(Test::TwoProportions, 0.0) }).unwrap();
     close(f(&two, "n"), &r["pw.p2.n"], 0.0);
     assert!(power::run(&Spec { effect_size: None, ..spec(Test::Independent, 0.0) }).is_err());
+    // Sensitivity: the smallest effect a sample detects, as R's power.t.test(n = 30, power = .8, sd = 1, strict = TRUE,
+    // tol = 1e-12)$delta (both tails, as pwr; the default tolerance stops at about 1e-5).
+    let sens = power::run(&Spec { solve_for: Solve::Effect, n: Some(30), effect_size: None, ..spec(Test::Independent, 0.0) }).unwrap();
+    close(f(&sens, "effect"), &serde_json::json!(0.735621069597387), 1e-9);
+    close(f(&sens, "power"), &serde_json::json!(0.8), 1e-9);
+    assert!(paragraph(&sens).unwrap().contains("sensitivity power analysis for a two-sided independent-samples t test showed that 30 participants per group (*N* = 60) gave 80% power to detect effects of *d* = 0.74 or larger"), "{:?}", paragraph(&sens));
+    let one = power::run(&Spec { solve_for: Solve::Effect, n: Some(25), power: 0.9, effect_size: None, ..spec(Test::OneSample, 0.0) }).unwrap();
+    close(f(&one, "effect"), &serde_json::json!(0.675904989056936), 1e-9);
+    // A correlation's sensitivity reproduces the power asked for.
+    let rr = power::run(&Spec { solve_for: Solve::Effect, n: Some(80), effect_size: None, ..spec(Test::Correlation, 0.0) }).unwrap();
+    close(f(&rr, "power"), &serde_json::json!(0.8), 1e-9);
+    // Observed power is flagged when the effect is the study's own.
+    let obs = power::run(&Spec { solve_for: Solve::Power, n: Some(50), effect_source: power::EffectSource::ThisStudy, ..spec(Test::Independent, 0.4) }).unwrap();
+    assert!(obs.diagnostics.iter().any(|d| d.id == "observed_power" && d.state == prism_engine::result::DiagnosticState::ReviewNeeded));
 }
 
 #[test]
@@ -451,7 +493,7 @@ fn crosstabs_risk_ordinal_and_layers() {
 #[test]
 fn cochran_q() {
     let r = r();
-    let b = related::cochran(&scale(), &related::FriedmanSpec { variables: vec!["before".into(), "after".into()] }).unwrap();
+    let b = related::cochran(&scale(), &related::FriedmanSpec { variables: vec!["before".into(), "after".into()], post_hoc: false }).unwrap();
     close(f(&b, "Q"), &r["cq.Q"], TOL);
     close(f(&b, "p"), &r["cq.p"], 1e-9);
 }
@@ -483,9 +525,15 @@ fn rater_agreement() {
     close(f(&fl, "kappa"), &r["fl.k"], TOL);
     close(f(&fl, "z"), &r["fl.z"], 1e-8);
     close(f(&fl, "p"), &r["fl.p"], 1e-8);
+    // A percentile bootstrap of the cases brackets kappa, and the same seed gives the same interval (PS-125).
+    assert!(f(&fl, "ci.lower") < f(&fl, "kappa") && f(&fl, "kappa") < f(&fl, "ci.upper") && f(&fl, "ci.lower") >= -1.0 && f(&fl, "ci.upper") <= 1.0);
+    let again = agreement::fleiss(&ds, &agreement::RatersSpec { raters: raters.clone() }).unwrap();
+    assert_eq!(f(&again, "ci.lower"), f(&fl, "ci.lower"));
+    assert!(fl.tables[0].footnotes[0].contains("percentile bootstrap of the cases (1000 resamples, seed 20260101)"), "{:?}", fl.tables[0].footnotes);
     for (m, key) in [(agreement::Metric::Nominal, "kr.nominal"), (agreement::Metric::Ordinal, "kr.ordinal"), (agreement::Metric::Interval, "kr.interval"), (agreement::Metric::Ratio, "kr.ratio")] {
         let b = agreement::kripp(&ds, &agreement::KrippSpec { raters: raters.clone(), metric: m }).unwrap();
         close(f(&b, "alpha"), &r[key], 1e-9);
+        assert!(f(&b, "ci.lower") < f(&b, "alpha") && f(&b, "alpha") < f(&b, "ci.upper"), "{key}");
     }
     use agreement::{IccModel::*, IccType::*, IccUnit::*};
     for (model, kind, unit, name) in [(OneWay, Agreement, Single, "oneway.consistency.single"), (OneWay, Agreement, Average, "oneway.consistency.average"), (TwoWay, Consistency, Single, "twoway.consistency.single"), (TwoWay, Consistency, Average, "twoway.consistency.average"), (TwoWay, Agreement, Single, "twoway.agreement.single"), (TwoWay, Agreement, Average, "twoway.agreement.average")] {
@@ -504,21 +552,31 @@ fn rater_agreement() {
 #[test]
 fn explore_with_normality() {
     let r = r();
-    let all = &explore::run(&preview(), &explore::Spec { dependent: vec!["score".into()], factor: None, percentiles: true, normality: true, plots: true, level: 0.95 }).unwrap()[0];
+    let all = &explore::run(&preview(), &explore::Spec { dependent: vec!["score".into()], factor: None, percentiles: true, normality: true, plots: true, extremes: true, level: 0.95 }).unwrap()[0];
     for (k, rk, tol) in [("trimmed", "ex.trim", TOL), ("p10", "ex.p10", TOL), ("p95", "ex.p95", TOL), ("skew", "ex.skew", 1e-9), ("kurt", "ex.kurt", 1e-9), ("skew.se", "ex.skew.se", 1e-9), ("kurt.se", "ex.kurt.se", 1e-9), ("sw.W", "ex.sw.W", 1e-6), ("sw.p", "ex.sw.p", 1e-5), ("ks.D", "ex.ks.D", 1e-9), ("ks.p", "ex.ks.p", 1e-7)] {
         close(f(all, &format!("group.1.{k}")), &r[rk], tol);
     }
     assert_eq!(all.charts.len(), 2, "a box plot and a Q-Q plot");
+    // Extreme values: R's order(-score) gives rows 32, 8, 23, 4, 17 (88.8 … 74.6) and order(score) rows 33, 48, 1, 45, 49.
+    let ext = all.tables.iter().find(|t| t.id == "extremes").expect("an extreme-values table");
+    let case = |row: &Vec<prism_engine::result::Cell>| match (&row[3], &row[4]) { (prism_engine::result::Cell::Count { value }, prism_engine::result::Cell::Number { value: v, .. }) => (*value, *v), _ => panic!("{row:?}") };
+    let got: Vec<(usize, f64)> = ext.rows.iter().map(case).collect();
+    assert_eq!(got.iter().map(|g| g.0).collect::<Vec<_>>(), [32, 8, 23, 4, 17, 33, 48, 1, 45, 49]);
+    assert!((got[0].1 - 88.8).abs() < 1e-9 && (got[5].1 - 40.8).abs() < 1e-9);
     // Descriptives gives the same skewness and kurtosis as Explore.
     let d = descriptives::run(&preview(), &serde_json::from_value(serde_json::json!({ "variables": ["score"], "statistics": ["mean", "skewness", "kurtosis"] })).unwrap()).unwrap();
     close(f(&d, "score.skew"), &r["ex.skew"], 1e-9);
     close(f(&d, "score.kurt"), &r["ex.kurt"], 1e-9);
     assert!(paragraph(all).unwrap().starts_with("For exam score, *n* = 59"), "{:?}", paragraph(all));
-    let by = &explore::run(&preview(), &explore::Spec { dependent: vec!["score".into()], factor: Some("cond".into()), percentiles: true, normality: true, plots: true, level: 0.95 }).unwrap()[0];
+    let by = &explore::run(&preview(), &explore::Spec { dependent: vec!["score".into()], factor: Some("cond".into()), percentiles: true, normality: true, plots: true, extremes: true, level: 0.95 }).unwrap()[0];
     close(f(by, "group.2.sw.p"), &r["ex2.sw.p"], 1e-5);
     close(f(by, "group.2.ks.p"), &r["ex2.ks.p"], 1e-7);
     close(f(by, "group.2.trimmed"), &r["ex2.trim"], TOL);
     assert_eq!(by.charts.len(), 4, "a box plot and three Q-Q plots");
+    // The method note names percentiles and normality tests only when they were run (PS-56).
+    assert!(by.method_note.contains("Shapiro-Wilk") && by.method_note.contains("type 7"));
+    let bare = &explore::run(&preview(), &explore::Spec { dependent: vec!["score".into()], factor: None, percentiles: false, normality: false, plots: false, extremes: false, level: 0.95 }).unwrap()[0];
+    assert!(!bare.method_note.contains("Shapiro-Wilk") && !bare.method_note.contains("type 7"), "{}", bare.method_note);
 }
 
 #[test]
@@ -712,7 +770,29 @@ fn one_sided_tests() {
     close(f(&mw, "p"), &r["os.mw.p"], 1e-9);
     let wx = run("wx", serde_json::json!({ "pairs": [["pre", "post"]], "alternative": "greater" }), &ds);
     close(f(&wx, "p"), &r["os.wx.p"], 1e-9);
+    // A scatterplot on log axes (PS-79): ticks labelled in the original units, every point drawn, and a refusal
+    // for values at or below zero.
+    let sl = prism_engine::analysis::graphs::run(&ds, &serde_json::from_value(serde_json::json!({ "kind": "scatter", "x": "hours", "y": "score", "log_scale": true, "log_x": true, "line": true })).unwrap()).unwrap().remove(0);
+    let svg = &sl.charts[0].svg;
+    assert!(svg.contains("(log scale)") && svg.matches("<circle").count() > 20, "log scatter: {}", &svg[..svg.len().min(400)]);
+    assert!(sl.method_note.contains("fitted line isn't drawn"));
+    let mut neg = ds.clone();
+    neg.add_variable("negy", prism_engine::Column::Numeric((0..neg.n_rows()).map(|i| Some(i as f64 - 3.0)).collect())).unwrap();
+    assert!(prism_engine::analysis::graphs::run(&neg, &serde_json::from_value(serde_json::json!({ "kind": "scatter", "x": "hours", "y": "negy", "log_scale": true })).unwrap()).is_err());
     let pg = run("corr", serde_json::json!({ "variables": ["score", "hours"], "alternative": "greater" }), &ds);
+    // Equivalence (TOST) of the correlation against ±0.3 (PS-196), as Fisher's z tests written out in R: r
+    // 0.461112989692861 on 58 cases, z 5.99409434736916 and 1.40317670653403, p 1.02311278089265e-09 and
+    // 0.919717924074972, 90% CI [0.27006310862002, 0.617228780354149]: not equivalent.
+    let eq = run("corr", serde_json::json!({ "variables": ["score", "hours"], "equivalence": [-0.3, 0.3] }), &ds);
+    close(eq.number("pair.1.2.tost.lower.z").unwrap(), &serde_json::json!(5.99409434736916), 1e-10);
+    close(eq.number("pair.1.2.tost.upper.z").unwrap(), &serde_json::json!(1.40317670653403), 1e-10);
+    close(eq.number("pair.1.2.tost.p").unwrap(), &serde_json::json!(0.919717924074972), 1e-10);
+    close(eq.number("pair.1.2.tost.ci.lower").unwrap(), &serde_json::json!(0.27006310862002), 1e-10);
+    close(eq.number("pair.1.2.tost.ci.upper").unwrap(), &serde_json::json!(0.617228780354149), 1e-10);
+    assert!(eq.tables.iter().any(|t| t.id == "equivalence"));
+    // Scatterplots of the pairs (PS-79): one per pair, with the first coefficient only.
+    let sc = correlation::run(&ds, &serde_json::from_value(serde_json::json!({ "variables": ["score", "hours", "pre"], "coefficients": ["pearson", "spearman"], "plots": true })).unwrap()).unwrap();
+    assert_eq!((sc[0].charts.len(), sc[1].charts.len()), (3, 0));
     close(f(&pg, "pair.1.2.p"), &r["os.pear.p"], 1e-9);
     close(f(&pg, "pair.1.2.ci.lower"), &r["os.pear.lo"], 1e-10);
     close(f(&pg, "pair.1.2.ci.upper"), &serde_json::json!(1.0), 0.0);
@@ -795,6 +875,13 @@ fn curve_estimation() {
     let b = curve::run(&ds, &serde_json::from_value(spec).unwrap()).unwrap().remove(0);
     assert!(b.number("model.1.r2").is_some() && b.number("model.2.r2").is_none());
     assert!(paragraph(&b).unwrap().contains("The logarithmic curve could not be fitted."));
+    // With the option, the logarithmic curve is fitted to the cases above zero and says how many it left out (PS-93).
+    let spec = serde_json::json!({ "dependent": ["score"], "independent": "centered", "models": ["linear", "logarithmic"], "drop_nonpositive": true });
+    let d = curve::run(&ds, &serde_json::from_value(spec).unwrap()).unwrap().remove(0);
+    let left = d.number("model.2.dropped").unwrap();
+    assert!(left > 0.0 && d.number("model.2.r2").is_some() && d.number("model.1.dropped").is_none());
+    assert_eq!(d.number("model.2.df1").unwrap() + d.number("model.2.df2").unwrap() + 1.0 + left, d.number("n").unwrap());
+    assert!(d.tables[0].footnotes.iter().any(|f| f.contains("the logarithmic curve left out")), "{:?}", d.tables[0].footnotes);
 }
 
 #[test]
@@ -865,6 +952,16 @@ fn data_changes() {
     assert_eq!(t.valid + t.missing, ds.n_rows());
     assert!(matches!(ds.columns[ds.find("older").unwrap()], prism_engine::Column::Text(_)));
     assert!(data_ops::compute(&mut ds, "bad", "nosuch + 1", None, false, None).unwrap_err().to_string().contains("nosuch"));
+    // rank(): average ranks for ties, the user-missing -99 left missing, as R's rank(pre, na.last = "keep") (PS-11).
+    let rk = data_ops::compute(&mut ds, "pre_rank", "rank(pre)", None, false, None).unwrap();
+    let v = numbers(&ds, "pre_rank");
+    assert_eq!(rk.missing, 1);
+    close(v.iter().flatten().sum(), &serde_json::json!(1770.0), 1e-12);
+    assert_eq!(&v[..5], &[Some(46.0), Some(2.0), Some(22.5), Some(56.0), Some(25.0)]);
+    data_ops::compute(&mut ds, "pre_rank2", "rank(`pre`) * 2 + 0", None, false, None).unwrap();
+    assert_eq!(numbers(&ds, "pre_rank2")[2], Some(45.0));
+    assert!(data_ops::compute(&mut ds, "bad", "rank(pre + 1)", None, false, None).unwrap_err().to_string().contains("one variable name"));
+    assert!(data_ops::compute(&mut ds, "bad", "rank(older)", None, false, None).unwrap_err().to_string().contains("ranks numbers"));
 
     // D3: scale scores.
     let mut sc = scale();
@@ -976,6 +1073,23 @@ fn repeated_measures_and_mixed_anova() {
     close(f(&mx, "mauchly.p"), &r["mx.mauchly.p"], 1e-8);
     close(f(&mx, "interaction.ges"), &r["mx.int.ges"], 1e-10);
     close(f(&mx, "between.ges"), &r["mx.sex.ges"], 1e-10);
+    // Box's M and Levene's tests across sex (PS-85), against Box's M written out in R and car::leveneTest with
+    // center = median, on the 57 complete cases: M 6.20365659779827, χ²(6) 5.83691525848198; Levene F for pre, post
+    // and score 1.33246799488201, 0.594287549972825, 0.40955966302177 on 1 and 55 df.
+    close(f(&mx, "boxm.M"), &serde_json::json!(6.20365659779827), 1e-10);
+    close(f(&mx, "boxm.chi2"), &serde_json::json!(5.83691525848198), 1e-10);
+    close(f(&mx, "boxm.df"), &serde_json::json!(6.0), 0.0);
+    close(f(&mx, "measure.1.levene.F"), &serde_json::json!(1.33246799488201), 1e-10);
+    close(f(&mx, "measure.2.levene.F"), &serde_json::json!(0.594287549972825), 1e-10);
+    close(f(&mx, "measure.3.levene.F"), &serde_json::json!(0.40955966302177), 1e-10);
+    close(f(&mx, "measure.1.levene.p"), &serde_json::json!(0.253357729727421), 1e-9);
+    // Simple effects of sex at each measure (PS-85), as anova(lm(measure ~ sex)) on the same cases: F 0.0910912147693294,
+    // 0.403429805524998, 0.0632771755446035 on 1 and 55 df; η² for pre 0.00165346542899678.
+    close(f(&mx, "measure.1.simple.F"), &serde_json::json!(0.0910912147693294), 1e-10);
+    close(f(&mx, "measure.2.simple.F"), &serde_json::json!(0.403429805524998), 1e-10);
+    close(f(&mx, "measure.3.simple.F"), &serde_json::json!(0.0632771755446035), 1e-10);
+    close(f(&mx, "measure.1.simple.p"), &serde_json::json!(0.763932755789473), 1e-9);
+    close(f(&mx, "measure.1.simple.eta2"), &serde_json::json!(0.00165346542899678), 1e-10);
     // Paired comparisons with a between factor: the three pairs within each group, adjusted across all six.
     let pc = run(serde_json::json!({ "measures": ["pre", "post", "score"], "between": "sex", "post_hoc": "holm" }));
     let t = pc.tables.iter().find(|t| t.id == "post_hoc").expect("comparisons within each group");
@@ -1074,6 +1188,10 @@ fn mediation_and_moderation() {
     close(f(&me, "indirect.total.effect") + f(&me, "direct.b"), &r["me.total"], 1e-10);
     assert!(f(&me, "indirect.1.lower") < f(&me, "indirect.1.upper"));
     assert!(paragraph(&me).unwrap().contains("indirect"));
+    // The path diagram carries the coefficients shown in the Paths table (PS-107).
+    let pd = me.charts.iter().find(|c| c.id == "paths").expect("a path diagram");
+    assert_eq!(pd.svg.matches("marker-end").count(), 5, "two a, two b and the direct path");
+    assert!(pd.svg.contains("a1 = ") && pd.svg.contains("b2 = ") && pd.svg.contains("(c = "));
     let mo = process::moderation(&ds, &serde_json::from_value(serde_json::json!({ "x": "hours", "w": "pre", "y": "score" })).unwrap()).unwrap();
     close(f(&mo, "xw.b"), &r["mo.xw"], 1e-10);
     close(f(&mo, "xw.p"), &r["mo.xw.p"], 1e-8);
@@ -1082,6 +1200,9 @@ fn mediation_and_moderation() {
     close(f(&mo, "slope.1.se"), &r["mo.slope16.se"], 1e-10);
     close(f(&mo, "jn.1"), &r["mo.jn.lo"], 1e-6);
     close(f(&mo, "jn.2"), &r["mo.jn.hi"], 1e-6);
+    // The note names only the regions inside the data (PS-105).
+    let jn = match mo.fields.get("jn.text") { Some(prism_engine::result::Field::Text(t)) => t.clone(), _ => String::new() };
+    assert!(jn.starts_with("The slope of ") && !jn.contains("that is outside"), "{jn}");
     let mc = process::moderation(&ds, &serde_json::from_value(serde_json::json!({ "x": "hours", "w": "pre", "y": "score", "center": true })).unwrap()).unwrap();
     close(f(&mc, "x.b"), &r["mo.c.x"], 1e-10);
     // Centering doesn't move the simple slopes or the Johnson-Neyman values.
@@ -1114,8 +1235,21 @@ fn ordinal_multinomial_and_count_regression() {
     close(f(&or, "term.2.b"), &r["or.sex"], 1e-6);
     close(f(&or, "theta.2"), &r["or.theta2"], 1e-6);
     close(f(&or, "loglik"), &r["or.ll"], 1e-9);
+    // Brant's test of proportional odds (PS-198), against the binary logits at each cut and their joint covariance
+    // written out in R with glm (Brant, 1990): omnibus 0.737828810806833 on 2 df, p 0.691484595262298; hours
+    // 0.168039645821013, sex 0.475126906663215 on 1 df each.
+    close(f(&or, "brant.chi2"), &serde_json::json!(0.737828810806833), 1e-6);
+    close(f(&or, "brant.df"), &serde_json::json!(2.0), 0.0);
+    close(f(&or, "brant.p"), &serde_json::json!(0.691484595262298), 1e-6);
+    close(f(&or, "term.1.brant.chi2"), &serde_json::json!(0.168039645821013), 1e-6);
+    close(f(&or, "term.2.brant.chi2"), &serde_json::json!(0.475126906663215), 1e-6);
+    assert_eq!(or.diagnostics.iter().find(|d| d.id == "parallel").unwrap().state, prism_engine::result::DiagnosticState::NoConcernDetected);
     assert!(paragraph(&or).unwrap().contains("ordinal"));
     let mn = glm_more::multinomial(&ds, &spec(serde_json::json!({ "dependent": "cond", "covariates": ["hours"], "factors": [{ "name": "sex" }] }))).unwrap();
+    // The checks (PS-99, PS-198): cases per category and no separation in this model.
+    let size = mn.diagnostics.iter().find(|d| d.id == "size").unwrap();
+    assert!(size.message.starts_with("Cases in each category: Lecture "), "{}", size.message);
+    assert_eq!(mn.diagnostics.iter().find(|d| d.id == "separation").unwrap().state, prism_engine::result::DiagnosticState::NoConcernDetected);
     close(f(&mn, "cat.1.term.1.b"), &r["mn.c2.hours"], 1e-6);
     close(f(&mn, "cat.2.term.2.b"), &r["mn.c3.sex"], 1e-6);
     close(f(&mn, "cat.1.term.1.se"), &r["mn.c2.hours.se"], 1e-4);
@@ -1162,9 +1296,37 @@ fn robust_errors_and_trimmed_means() {
     close(f(&yd, "p"), &r["yd.p"], 1e-8);
     close(f(&yd, "diff"), &r["yd.diff"], 1e-12);
     let t1 = trimmed::t1way(&ds, &serde_json::from_value(serde_json::json!({ "dependent": ["score"], "factor": "cond" })).unwrap()).unwrap().remove(0);
+    // Pairwise comparisons (PS-87), against WRS2::lincon(score ~ factor(cond), tr = 0.2): differences −3.10576923076923,
+    // 4.34423076923077 and 7.45, Hochberg p 0.2883310447688225, 0.1099831701861516, 0.0461754259764229; lincon's
+    // intervals use a tabled critical value, so they are compared to about 0.5%.
+    let pw = trimmed::t1way(&ds, &serde_json::from_value(serde_json::json!({ "dependent": ["score"], "factor": "cond", "pairwise": true })).unwrap()).unwrap().remove(0);
+    for (k, (d, pa, lo, hi)) in [(-3.10576923076923, 0.2883310447688225, -10.49916949054334, 4.28763102900487), (4.34423076923077, 0.1099831701861516, -1.17073768152961, 9.85919921999114), (7.45, 0.0461754259764229, 0.15946294434326, 14.74053705565674)].into_iter().enumerate() {
+        let key = format!("pair.{}", k + 1);
+        close(f(&pw, &format!("{key}.diff")), &serde_json::json!(d), 1e-10);
+        close(f(&pw, &format!("{key}.p.adjusted")), &serde_json::json!(pa), 1e-8);
+        let half = (hi - lo) / 2.0;
+        let got = (f(&pw, &format!("{key}.ci.upper")) - f(&pw, &format!("{key}.ci.lower"))) / 2.0;
+        assert!((got - half).abs() / half < 0.005, "pair {k}: half-width {got} vs lincon {half}");
+    }
     close(f(&t1, "F"), &r["t1.F"], 1e-10);
     close(f(&t1, "df2"), &r["t1.df2"], 1e-10);
     close(f(&t1, "p"), &r["t1.p"], 1e-9);
+    // Wilcox and Tian's ξ with equal groups, as WRS2's t1wayv2 computes it (base R: var of the trimmed means over the
+    // winsorized variance of all values divided by the normal-consistency constant) (PS-87).
+    let (g1, g2, g3) = ([3.1, 4.5, 2.2, 5.8, 4.1, 3.9, 9.5, 4.4, 3.3, 4.0], [5.2, 6.1, 4.9, 7.7, 5.5, 6.3, 5.9, 12.0, 6.6, 5.1], [4.2, 3.8, 5.1, 4.6, 4.9, 3.5, 4.4, 4.0, 0.5, 4.8]);
+    let mut csv = String::from("g,y\n");
+    for (k, g) in [g1, g2, g3].iter().enumerate() {
+        for v in g.iter() {
+            csv += &format!("{},{v}\n", k + 1);
+        }
+    }
+    let (eq, _) = prism_engine::import::read_bytes("eq.csv", "eq", csv.as_bytes(), None).unwrap();
+    let te = trimmed::t1way(&eq, &serde_json::from_value(serde_json::json!({ "dependent": ["y"], "factor": "g" })).unwrap()).unwrap().remove(0);
+    close(f(&te, "xi"), &serde_json::json!(0.825210026496394), 1e-10);
+    assert!(paragraph(&te).unwrap().contains("ξ = .83"), "{}", paragraph(&te).unwrap());
+    // Unequal groups: seeded subsamples, so the same data give the same ξ.
+    let again = trimmed::t1way(&ds, &serde_json::from_value(serde_json::json!({ "dependent": ["score"], "factor": "cond" })).unwrap()).unwrap().remove(0);
+    assert_eq!(f(&t1, "xi"), f(&again, "xi"));
     for b in [&yu, &yd, &t1] {
         assert!(paragraph(b).is_some(), "{}", b.title);
     }
@@ -1196,6 +1358,10 @@ fn linear_mixed_models() {
     close(f(&m3, "deviance"), &r["lmm3.dev"], 1e-9);
     close(f(&m3, "re.1.var"), &r["lmm3.tau"], 1e-6);
     assert!(paragraph(&m2).unwrap().contains("mixed"));
+    // The paragraph gives the slope's SD and its correlation with the intercept, as lme4's VarCorr prints them.
+    let text = paragraph(&m2).unwrap();
+    let want = format!("the slope of Days had *SD* = {} (correlation with the intercept", prism_engine::apa::num(f(&m2, "re.2.var").sqrt(), 2));
+    assert!(text.contains(&want), "{text}");
     // Sixty people measured over time: more clusters than a grouping factor may have categories, as studies often have.
     let mut many = Dataset::new("many");
     let (mut id, mut t, mut y) = (Vec::new(), Vec::new(), Vec::new());
@@ -1359,15 +1525,26 @@ fn permutation_tests() {
     let x8 = [1.2, 3.4, 2.2, 5.1, 4.0, 6.3, 0.7, 2.9];
     let y8 = [2.0, 3.1, 1.5, 4.8, 5.5, 5.9, 1.1, 2.4];
     let dd = [0.5, -1.3, 2.1, 0.8, -0.2, 1.7, 2.6, -0.9];
-    let two = permutation::two_groups(&x8, &y8, 1000, 100_000, 1);
+    let two = permutation::two_groups(&x8, &y8, 1000, 100_000, 1, prism_engine::analysis::sided::Alternative::TwoSided);
     assert!(two.exact && two.count == 12_870);
     close(two.p, &r["perm.two"], 1e-12);
-    let pd = permutation::paired(&dd, 1000, 100_000, 1);
+    let pd = permutation::paired(&dd, 1000, 100_000, 1, prism_engine::analysis::sided::Alternative::TwoSided);
     assert!(pd.exact && pd.count == 256);
     close(pd.p, &r["perm.paired"], 1e-12);
-    let pc = permutation::correlation(&x8, &y8, 1000, 100_000, 1);
+    let pc = permutation::correlation(&x8, &y8, 1000, 100_000, 1, prism_engine::analysis::sided::Alternative::TwoSided);
     assert!(pc.exact && pc.count == 40_320);
     close(pc.p, &r["perm.cor"], 1e-12);
+    // One-sided, by full enumeration in R (mean of the statistic over every rearrangement at or beyond the observed).
+    use prism_engine::analysis::sided::Alternative::{Greater, Less};
+    for (side, want) in [(Greater, 0.531779331779332), (Less, 0.478943278943279)] {
+        close(permutation::two_groups(&x8, &y8, 1000, 100_000, 1, side).p, &serde_json::json!(want), 1e-12);
+    }
+    for (side, want) in [(Greater, 0.1171875), (Less, 0.89453125)] {
+        close(permutation::paired(&dd, 1000, 100_000, 1, side).p, &serde_json::json!(want), 1e-12);
+    }
+    for (side, want) in [(Greater, 0.000744047619047619), (Less, 0.999280753968254)] {
+        close(permutation::correlation(&x8, &y8, 1000, 100_000, 1, side).p, &serde_json::json!(want), 1e-12);
+    }
     // Monte Carlo on the preview data: seeded, and close to the usual tests' p values.
     let ds = preview();
     let run = |v: serde_json::Value| permutation::run(&ds, &serde_json::from_value(v).unwrap()).unwrap();
@@ -1375,13 +1552,29 @@ fn permutation_tests() {
     assert_eq!(f(&mc, "exact"), 0.0);
     let again = run(serde_json::json!({ "test": "two_groups", "variables": ["score"], "group": "sex", "groups": [1, 2], "resamples": 20000 }));
     assert_eq!(f(&mc, "p"), f(&again, "p"));
+    // A bootstrap interval around the difference and Cohen's d with the pooled SD, as the Student t test has it.
+    assert!(f(&mc, "ci.lower") < f(&mc, "statistic") && f(&mc, "statistic") < f(&mc, "ci.upper"));
+    assert_eq!(f(&mc, "ci.lower"), f(&again, "ci.lower"));
+    let text = paragraph(&mc).unwrap();
+    assert!(text.contains("two-sided permutation") && text.contains("95% CI [") && text.contains("*d* = "), "{text}");
+    // The ANOVA has no one-sided form.
+    let e = permutation::run(&ds, &serde_json::from_value(serde_json::json!({ "test": "anova", "variables": ["score"], "group": "cond", "alternative": "greater" })).unwrap()).unwrap_err();
+    assert!(e.to_string().contains("no one-sided form"), "{e}");
     let student = ttest_independent::run(&ds, &serde_json::from_value(serde_json::json!({ "test_variables": ["score"], "grouping_variable": "sex", "groups": [1, 2], "estimator": "student" })).unwrap()).unwrap().remove(0);
     assert!((f(&mc, "p") - f(&student, "p")).abs() < 0.03, "{} vs {}", f(&mc, "p"), f(&student, "p"));
+    close(f(&mc, "effect"), &serde_json::json!(f(&student, "d")), 1e-9);
     let an = run(serde_json::json!({ "test": "anova", "variables": ["score"], "group": "cond", "resamples": 20000 }));
     let aov = anova_oneway::run(&ds, &serde_json::from_value(serde_json::json!({ "dependent": ["score"], "factor": "cond" })).unwrap()).unwrap().remove(0);
     close(f(&an, "statistic"), &serde_json::json!(f(&aov, "F")), 1e-12);
     assert!((f(&an, "p") - f(&aov, "p")).abs() < 0.01);
     assert!(paragraph(&an).unwrap().contains("permutation"));
+    // Its df and η² are the classical ANOVA's; the groups table lists each group.
+    for k in ["df1", "df2", "eta2"] {
+        close(f(&an, k), &serde_json::json!(f(&aov, k)), 1e-12);
+    }
+    assert!(an.tables.iter().any(|t| t.id == "groups"));
+    assert!(an.diagnostics.iter().any(|d| d.id == "exchangeability"));
+    assert!(paragraph(&an).unwrap().contains("*F*(") && paragraph(&an).unwrap().contains("η² = "), "{:?}", paragraph(&an));
 }
 
 #[test]
@@ -1394,6 +1587,29 @@ fn survival_and_roc() {
     close(f(&km, "group.1.median.upper"), &r["km.med1.hi"], 0.0);
     close(f(&km, "group.2.median"), &r["km.med2"], 0.0);
     close(f(&km, "logrank.chi2"), &r["lr.chi2"], 1e-10);
+    // The weighted tests (PS-167): Peto-Peto against survdiff(rho = 1); Breslow and Tarone-Ware against the same sum
+    // written out in R with weights n and sqrt(n) (which gives survdiff's value for the Peto weights too).
+    close(f(&km, "peto.chi2"), &serde_json::json!(12.7141514011575), 1e-9);
+    close(f(&km, "breslow.chi2"), &serde_json::json!(12.4721353312626), 1e-9);
+    close(f(&km, "tarone.chi2"), &serde_json::json!(12.4555439022151), 1e-9);
+    assert_eq!(km.tables.iter().find(|t| t.id == "tests").unwrap().rows.len(), 4);
+    assert!(km.charts[0].svg.matches("<line").count() > 40, "censoring ticks");
+    // Censoring differs by sex (26 of 138 men, 37 of 90 women in R's tapply), more than 20 points: review (PS-198).
+    let cens = km.diagnostics.iter().find(|d| d.id == "censoring").unwrap();
+    assert_eq!(cens.state, prism_engine::result::DiagnosticState::ReviewNeeded, "{}", cens.message);
+    assert!(cens.message.contains("19%") && cens.message.contains("41%"), "{}", cens.message);
+    assert!(km.diagnostics.iter().any(|d| d.id == "crossing") && km.diagnostics.iter().any(|d| d.id == "independent"));
+    // Survival at chosen times, as summary(survfit(...), times = c(100, 365)): 0.863968967645244 with 196 at risk and
+    // 31 events, then 0.409241624460064, 65 and 90.
+    let at = survival::km(&lung, &serde_json::from_value(serde_json::json!({ "time": "time", "status": "status", "events": [2], "times": [100, 365] })).unwrap()).unwrap();
+    close(f(&at, "group.1.at.1.surv"), &serde_json::json!(0.863968967645244), 1e-12);
+    close(f(&at, "group.1.at.2.surv"), &serde_json::json!(0.409241624460064), 1e-12);
+    close(f(&at, "group.1.at.1.risk"), &serde_json::json!(196.0), 0.0);
+    close(f(&at, "group.1.at.2.risk"), &serde_json::json!(65.0), 0.0);
+    let steps = at.tables.iter().find(|t| t.id == "steps").unwrap();
+    assert_eq!(steps.rows.len(), 2);
+    assert_eq!(serde_json::to_value(&steps.rows[0][3]).unwrap()["value"], 31);
+    assert_eq!(serde_json::to_value(&steps.rows[1][3]).unwrap()["value"], 90);
     // The overall curve at time 100.
     let ts = |n: &str| -> Vec<Option<f64>> { match &lung.columns[lung.find(n).unwrap()] { prism_engine::Column::Numeric(v) => v.clone(), _ => unreachable!() } };
     let data: Vec<(f64, bool)> = ts("time").iter().zip(ts("status")).map(|(t, s)| (t.unwrap(), s == Some(2.0))).collect();
@@ -1418,6 +1634,16 @@ fn survival_and_roc() {
     close(f(&roc, "var.1.auc"), &r["roc.auc2"], 1e-12);
     close(f(&roc, "var.1.lower"), &r["roc.lo2"], 1e-10);
     close(f(&roc, "var.1.cutoff"), &r["roc.best"], 1e-12);
+    // DeLong's paired test of two AUCs (PS-189), against the 1988 formulas written out in base R on the cases valid on
+    // smoker, score and pre: AUCs 0.442261904761905 and 0.467261904761905, SE 0.104878996805868, z −0.238369938323069.
+    let two = survival::roc(&preview(), &serde_json::from_value(serde_json::json!({ "variables": ["score", "pre"], "state": "smoker", "positive": 2 })).unwrap()).unwrap();
+    close(f(&two, "compare.1.n"), &serde_json::json!(58.0), 0.0);
+    close(f(&two, "compare.1.auc1"), &serde_json::json!(0.442261904761905), 1e-12);
+    close(f(&two, "compare.1.auc2"), &serde_json::json!(0.467261904761905), 1e-12);
+    close(f(&two, "compare.1.se"), &serde_json::json!(0.104878996805868), 1e-12);
+    close(f(&two, "compare.1.z"), &serde_json::json!(-0.238369938323069), 1e-10);
+    close(f(&two, "compare.1.p"), &serde_json::json!(0.811594181240941), 1e-10);
+    assert!(two.tables.iter().any(|t| t.id == "compare"));
     for b in [&km, &cx, &roc] {
         assert!(paragraph(b).is_some(), "{}", b.title);
     }
@@ -1483,4 +1709,11 @@ fn survey_design() {
     for b in [&m, &g] {
         assert!(paragraph(b).is_some(), "{}", b.title);
     }
+    // The design's checks (PS-198): Kish's design effect of the stratified weights, n Σw² / (Σw)² in R, 1.18637098474
+    // (effective n 168.581331281); the 15 clusters of apiclus1 leave 14 degrees of freedom, too few.
+    close(f(&m, "deff.weights"), &serde_json::json!(1.18637098474), 1e-10);
+    close(f(&m, "n.effective"), &serde_json::json!(168.581331281), 1e-10);
+    let df_check = |b: &prism_engine::result::ResultBundle| b.diagnostics.iter().find(|d| d.id == "design_df").unwrap().state;
+    assert_eq!(df_check(&m), prism_engine::result::DiagnosticState::NoConcernDetected);
+    assert_eq!(df_check(&g), prism_engine::result::DiagnosticState::ReviewNeeded);
 }

@@ -35,6 +35,7 @@ export const FUNCTIONS: FormulaFunction[] = [
   { name: 'rowmin', usage: 'rowmin(a, b, …)', group: 'Across variables', does: "The smallest of a case's values, leaving out missing ones.", example: 'rowmin(t1, t2, t3)' },
   { name: 'rowmax', usage: 'rowmax(a, b, …)', group: 'Across variables', does: "The largest of a case's values, leaving out missing ones.", example: 'rowmax(t1, t2, t3)' },
   { name: 'nmiss', usage: 'nmiss(a, b, …)', group: 'Across variables', does: 'How many of the values given are missing for the case.', example: 'ifelse(nmiss(i1, i2, i3) <= 1, rowmean(i1, i2, i3), NA)' },
+  { name: 'rank', usage: 'rank(x)', group: 'Across variables', does: "The case's rank on one variable among all cases: 1 for the smallest, tied values sharing their average rank; a missing value stays missing (as R's rank with na.last = \"keep\").", example: 'rank(score)' },
   { name: 'date', usage: 'date("2026-01-05")', group: 'Dates', does: 'A date written as text, as a number of days, to compare with or subtract from a date variable.', example: 'visit - date("2026-01-01")' },
   { name: 'datetime', usage: 'datetime("2026-01-05 14:30")', group: 'Dates', does: 'A date and time, in seconds.', example: 'arrived >= datetime("2026-01-05 08:00")' },
   { name: 'time', usage: 'time("14:30")', group: 'Dates', does: 'A clock time or span, in seconds.', example: 'finish - start > time("00:30")' },

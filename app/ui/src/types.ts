@@ -201,4 +201,6 @@ export interface TTestSpec {
   level: number;
   alternative?: 'two_sided' | 'greater' | 'less';
   bayes?: boolean;
+  /** Bounds for an equivalence test (TOST), in the variable's units. */
+  equivalence?: [number, number] | null;
 }

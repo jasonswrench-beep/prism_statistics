@@ -187,7 +187,10 @@ table.dg td.num{font-feature-settings:"tnum" 1}
 /* Data View sums fixed column widths to draw only the cells in view (gridwindow.ts); Variable View sizes to its content. */
 table.dg:not(.vv){table-layout:fixed}
 table.dg:not(.vv) th,table.dg:not(.vv) td{overflow:hidden;text-overflow:ellipsis}
-.vv td.missing{min-width:170px}
+.vv td.missing{min-width:150px}
+/* The Values button keeps to one short line; its title gives every label (PS-20). The Name column stays in view while
+   the wide grid scrolls sideways (td.id is sticky). */
+.vv .vlabels{max-width:210px;overflow:hidden;text-overflow:ellipsis;display:block}
 .vv .misscell{display:flex;align-items:center;gap:6px}
 .vv .misscell input{flex:0 1 auto;width:auto;field-sizing:content;min-width:40px}
 .vv .misscell .fieldhint{flex:none}
@@ -199,6 +202,9 @@ table.dg thead th{position:sticky;top:0;background:#FAF9FE;z-index:2;font-weight
 table.dg thead th small{display:block;font-weight:400;color:var(--muted);font-size:11px}
 table.dg .rn{position:sticky;left:0;background:#FAF9FE;color:var(--muted);text-align:right;z-index:1;min-width:48px}
 table.dg thead .rn{z-index:3}
+/* Rows Select Cases leaves out: muted, and the row number struck through. */
+table.dg tr.out td{color:var(--muted)}
+table.dg tr.out th.rn{text-decoration:line-through}
 table.dg td.id{position:sticky;left:48px;background:#fff;z-index:1;box-shadow:1px 0 0 var(--line)}
 table.dg thead th.id{left:48px;z-index:3}
 table.dg td:focus{outline:2px solid var(--accent);outline-offset:-2px;background:#F3F0FF;box-shadow:none;border-radius:0}
@@ -229,7 +235,8 @@ table.dg td.lbl{font-style:italic}
 .dialog>header{display:flex;align-items:center;gap:10px;padding:14px 18px;border-bottom:1px solid var(--line)}
 .dialog>header h2{font-size:17px}
 .dialog>header .x{margin-left:auto}
-.dialog .dbody{padding:16px 18px;display:grid;gap:14px}
+/* One column no wider than the dialog: a wide preview table or long line scrolls in its own box instead of widening the dialog past the screen (PS-19, PS-20). */
+.dialog .dbody{padding:16px 18px;display:grid;grid-template-columns:minmax(0,1fr);gap:14px}
 .transfer{display:grid;grid-template-columns:1fr auto 1.15fr;gap:12px;align-items:start}
 .listbox{border:1px solid var(--line);border-radius:10px;background:#fff;min-height:64px;padding:4px;list-style:none;margin:0}
 .listbox.tall{height:310px;overflow:auto}
@@ -248,6 +255,9 @@ table.dg td.lbl{font-style:italic}
 .arrowbtn:hover{background:var(--pill)}
 .arrowbtn:disabled{opacity:.45;cursor:default;background:#fff}
 .transfer.two{grid-template-columns:1fr 1.3fr}
+/* In a dialog with many boxes (Training Evaluation has ten), the variable list stays in view while the boxes scroll
+   past it (PS-115). Side by side only: stacked in one column it would cover the boxes. */
+@media (min-width:901px){.transfer>:first-child{position:sticky;top:0}}
 .roles{display:grid;gap:12px}
 .rolerow{display:grid;grid-template-columns:auto 1fr;gap:8px;align-items:start}
 .rolerow .arrowbtn{margin-top:22px}
@@ -274,7 +284,8 @@ details.opt .optbody{padding:0 0 12px;display:grid;gap:8px}
 
 /* ---------- output ---------- */
 .outgrid{display:grid;grid-template-columns:230px 1fr;gap:16px;min-height:100%}
-.outline{padding:10px}
+/* The outline stays in view while the output scrolls past it (PS-25). */
+.outline{padding:10px;position:sticky;top:12px;align-self:start;max-height:calc(100vh - 120px);overflow:auto}
 .outline ul{list-style:none;margin:0;padding:0 0 0 12px}
 .outline>ul{padding:0}
 .outline li>button{background:none;border:0;padding:5px 8px;border-radius:7px;cursor:pointer;width:100%;text-align:left;display:flex;gap:6px;align-items:center}
@@ -282,6 +293,11 @@ details.opt .optbody{padding:0 0 12px;display:grid;gap:8px}
 .outline li>button[aria-current="true"]{background:var(--pill);color:var(--accent-ink);font-weight:600}
 .result{padding:0;overflow:hidden}
 .result>.rhead{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:14px 16px 8px}
+/* The title takes the free width and wraps inside itself, so the buttons keep to its row (PS-147). */
+.result>.rhead h2{flex:1 1 14em;min-width:0;overflow-wrap:anywhere}
+.result>.rhead .editsettings{flex:none;white-space:nowrap}
+/* Too narrow for the title and every button: the title takes its own row and the buttons keep together below it. */
+@media (max-width:1100px){.result>.rhead h2{flex-basis:100%}}
 .result>.rhead h2 button{all:unset;cursor:pointer}
 .result>.rhead h2 button:hover{text-decoration:underline;text-decoration-color:var(--accent)}
 .result>.rhead h2 button:focus-visible{box-shadow:var(--focus);border-radius:4px}
@@ -292,9 +308,16 @@ details.opt .optbody{padding:0 0 12px;display:grid;gap:8px}
 table.apa{border-collapse:collapse;font-feature-settings:"tnum" 1;margin:6px 0 4px;min-width:520px}
 table.apa caption{text-align:left;font-weight:600;padding-bottom:6px}
 table.apa caption i{font-weight:400}
-table.apa th,table.apa td{padding:5px 14px;text-align:right}
+table.apa th,table.apa td{padding:5px 11px;text-align:right}
+/* A wide table scrolls sideways inside its card; its first column (the row names) stays in view, and is wide enough
+   that a label like "Study hours per week" isn't broken a word to a line (PS-20). */
+table.apa td:first-child,table.apa th:first-child{position:sticky;left:0;background:var(--paper);z-index:1}
+table.apa td.txt:first-child{min-width:10em;max-width:22em}
+table.apa th.left,table.apa td.left{text-align:left;white-space:normal;min-width:14em}
 table.apa th,table.apa td.txt{font-feature-settings:"tnum" 0}
 table.apa td:not(.txt){white-space:nowrap}
+/* Short text cells such as "< .001" or "—" never break across lines (PS-108). */
+table.apa td.short{white-space:nowrap}
 table.apa th:first-child,table.apa td:first-child{text-align:left;padding-left:0}
 table.apa thead th{border-top:1.5px solid var(--ink);border-bottom:1px solid var(--ink);font-weight:600}
 table.apa tbody tr:last-child td{border-bottom:1.5px solid var(--ink)}
@@ -410,7 +433,9 @@ pre.code .k{color:#7C3AED}pre.code .s{color:#0F7A55}pre.code .c{color:#8A8FB0}pr
 .powerfield .fieldhint{margin:0}
 .powerset{border:1px solid var(--line);border-radius:10px;padding:6px 12px 10px;display:grid;gap:6px;margin:0}
 .powerset legend{font-weight:600;font-size:13px;padding:0 4px}
-.result>.rhead .editsettings{margin-left:auto;padding:5px 10px;font-size:12.5px;gap:6px}
+/* The title takes the free space, so the buttons sit together at its right with even gaps, and start a line evenly
+   when they wrap (PS-25); an auto margin on each spread them apart. */
+.result>.rhead .editsettings{margin-left:0;padding:5px 10px;font-size:12.5px;gap:6px}
 .result>.rhead .editsettings svg{width:14px;height:14px}
 
 .dg td.editable{cursor:cell}
@@ -795,6 +820,8 @@ table.dg td.found{outline:2px solid #C86B00;outline-offset:-2px;background:#FFF4
 .rec.instructor { border-left-color: #B45309; }
 .rec p { margin: 4px 0 0; overflow-wrap: anywhere; }
 .rec .said { white-space: pre-wrap; }
+.rec .reccode { margin-top: 4px; }
+.rec .reccode pre { margin: 4px 0 0; padding: 6px 8px; background: var(--wash); border: 1px solid var(--line); border-radius: 6px; max-height: 240px; overflow: auto; white-space: pre-wrap; font-family: var(--mono); font-size: 12px; }
 .rec .guidance { margin: 2px 0 4px; padding-left: 18px; }
 .rechead { display: flex; gap: 8px; flex-wrap: wrap; align-items: baseline; font-size: 12px; color: var(--muted); }
 .rechead .who { font-weight: 700; color: var(--ink); }
@@ -820,7 +847,7 @@ table.dg td.found{outline:2px solid #C86B00;outline-offset:-2px;background:#FFF4
 .rawlines .ln{display:inline-block;width:3.2em;color:var(--muted);user-select:none}
 .rawlines .skipped{text-decoration:line-through;color:var(--muted)}
 .previewhead{font-size:14px;margin:10px 0 4px}
-.previewtable{max-height:260px;overflow:auto}
+.previewtable{max-height:260px;overflow:auto;max-width:100%}
 .previewtable th small{display:block;font-weight:400;color:var(--muted)}
 .dg tr.entry th.rn{color:var(--accent-ink)}
 .welcome-start{margin-top:16px}
@@ -887,6 +914,7 @@ table.dg tbody td.editing{user-select:text}
 /* Guidance across analyses */
 .menuwrap{position:relative;display:inline-block}
 .popmenu{position:absolute;z-index:30;top:calc(100% + 4px);right:0;width:min(360px,80vw);background:var(--paper);border:1px solid var(--line);border-radius:10px;box-shadow:0 8px 24px rgba(0,0,0,.14);padding:4px}
+.popmenu.rightward{right:auto;left:0}
 .popmenu button{display:flex;flex-direction:column;align-items:flex-start;gap:2px;width:100%;text-align:left;background:none;border:0;border-radius:7px;padding:7px 9px;cursor:pointer;color:var(--ink)}
 .popmenu button:hover,.popmenu button:focus-visible{background:var(--hover)}
 .popmenu small{color:var(--muted)}
@@ -911,3 +939,8 @@ table.dg tbody td.editing{user-select:text}
 .pill.warn{background:var(--warn-bg);border-color:var(--warn-line);color:var(--warn-ink)}
 table.apa.console td,table.apa.console th[scope=row]{font-family:var(--mono);font-size:13px;white-space:pre;text-align:left}
 .codebox{width:100%;box-sizing:border-box;font-family:var(--mono)}
+/* Recode rules: fixed widths for each part, so rows line up (PS-25). */
+.rulerow{display:grid;grid-template-columns:130px 192px 14px 140px 210px auto;gap:6px;align-items:center;margin-bottom:4px}
+.rulerow>select{width:100%}
+.ruleold,.rulenew{display:inline-flex;gap:6px;align-items:center}
+@media (max-width:900px){.rulerow{grid-template-columns:1fr;}}

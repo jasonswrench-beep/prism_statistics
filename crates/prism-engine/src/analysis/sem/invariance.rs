@@ -11,13 +11,13 @@ use super::{core, prepare, Estimator, Missing, Spec};
 use crate::analysis::common::{self, *};
 use crate::error::{Error, Result};
 use crate::model::Dataset;
-use crate::result::{ResultBundle, Table};
+use crate::result::{Diagnostic, DiagnosticState, ResultBundle, Table};
 
 pub const INVARIANCE: &str = "sem.invariance";
 /// 2: with fixed observed predictors, the scaled (MLM, MLR) tests leave the predictors' own moments out, as lavaan.
 /// 3: with MLR and missing data, CFI and RMSEA are the FIML-corrected robust ones (Zhang and Savalei 2020) rather than
 /// the scaled ones.
-pub const METHOD_VERSION: u32 = 3;
+pub const METHOD_VERSION: u32 = 4;
 
 fn yes() -> bool {
     true
@@ -135,6 +135,7 @@ pub fn run(ds: &Dataset, spec: &InvarianceSpec) -> Result<ResultBundle> {
     );
     let mut b = common::bundle(INVARIANCE, METHOD_VERSION, format!("Measurement Invariance: {gname}"), serde_json::to_value(spec).expect("a spec always serializes"), accounting.unwrap_or_default(), note);
     set_text(&mut b, "group.label", gname);
+    set_text(&mut b, "group.name", &spec.group);
     set(&mut b, "robust", f64::from(u8::from(robust)));
     if let Some(f) = failure {
         fail(&mut b, f);
@@ -187,6 +188,21 @@ pub fn run(ds: &Dataset, spec: &InvarianceSpec) -> Result<ResultBundle> {
             })
             .collect(),
         footnotes: vec!["Each model is compared with the one above it. A common supplement to the χ² difference test (which is sensitive to sample size) is the change in CFI: a drop of more than .010, with an RMSEA increase of more than .015, suggests the added equality constraints do not hold (Chen, 2007).".into()],
+    });
+    // Checks (PS-198): the configural model is the baseline, so it has to fit; then the first step whose CFI drops
+    // by more than .010 (Chen, 2007) is where invariance stops holding.
+    let first = &fits[0];
+    let fits_ok = first.cfi >= 0.95 && first.rmsea <= 0.08;
+    let said = format!("The {} model: CFI = {}, RMSEA = {}", first.label.to_lowercase(), small(first.cfi), small(first.rmsea));
+    b.diagnostics.push(if fits_ok {
+        Diagnostic { id: "baseline".into(), title: "Baseline fit".into(), state: DiagnosticState::NoConcernDetected, message: format!("{said}.") }
+    } else {
+        Diagnostic { id: "baseline".into(), title: "Baseline fit".into(), state: DiagnosticState::ReviewNeeded, message: format!("{said}. The first model fits poorly (CFI below .95 or RMSEA above .08), so the later steps are compared with a poor baseline. Improve the measurement model in each group first.") }
+    });
+    let drop = fits.windows(2).position(|w| w[1].cfi - w[0].cfi < -0.010);
+    b.diagnostics.push(match drop {
+        None => Diagnostic { id: "steps".into(), title: "Change in fit".into(), state: DiagnosticState::NoConcernDetected, message: format!("CFI drops by .010 or less at every step, so invariance holds through the {} model by Chen's (2007) criterion.", fits[fits.len() - 1].label.to_lowercase()) },
+        Some(i) => Diagnostic { id: "steps".into(), title: "Change in fit".into(), state: DiagnosticState::ReviewNeeded, message: { let (a, z) = (fits[i].label.to_lowercase(), fits[i + 1].label.to_lowercase()); format!("CFI drops by {} from the {a} to the {z} model, more than .010 (Chen, 2007): invariance holds through the {a} model but not the {z} one. Free the parameters that differ (partial invariance) before comparing the groups on what the {z} model holds equal.", small(fits[i].cfi - fits[i + 1].cfi)) } },
     });
     Ok(b)
 }

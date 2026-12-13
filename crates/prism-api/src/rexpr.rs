@@ -28,6 +28,24 @@ pub fn name(n: &str) -> String {
 
 /// The R code for a formula, and whether it uses the row functions. Err with the reason when the engine can't read it.
 pub fn to_r(text: &str) -> Result<(String, bool), String> {
+    // rank(name) is expanded before the formula is read, as the engine expands it: each call stands in as a name
+    // that is then written as R's rank of that variable, missing values kept missing (PS-11).
+    let calls = prism_engine::data_ops::rank_calls(text).map_err(|e| e.to_string())?;
+    if !calls.is_empty() {
+        let mut plain = String::new();
+        let mut at = 0;
+        for (k, (start, end, _)) in calls.iter().enumerate() {
+            plain.push_str(&text[at..*start]);
+            plain.push_str(&format!("`.rank{}`", k + 1));
+            at = *end;
+        }
+        plain.push_str(&text[at..]);
+        let (mut expr, rows) = to_r(&plain)?;
+        for (k, (_, _, var)) in calls.iter().enumerate() {
+            expr = expr.replace(&name(&format!(".rank{}", k + 1)), &format!("rank({}, na.last = \"keep\")", name(var)));
+        }
+        return Ok((expr, rows));
+    }
     prism_engine::data_ops::check_formula(text)?;
     let chars: Vec<char> = text.chars().collect();
     let mut out = String::new();
@@ -174,5 +192,12 @@ mod tests {
             }
         }
         assert!(to_r("unlink(dir())").is_err() && to_r("system('x')").is_err() && to_r("x; y").is_err());
+        // rank() of a variable, missing values kept missing as the engine keeps them (PS-11).
+        assert_eq!(to_r("rank(score) / 2").unwrap().0, "rank(`score`, na.last = \"keep\") / 2.0");
+        assert_eq!(to_r("rank(`Stat age`)").unwrap().0, "rank(`Stat age`, na.last = \"keep\")");
+        for bad in ["rank(x + 1)", "rank(`x`); system('x')", "rank(x", "rank(`a)b`)"] {
+            let r = to_r(bad);
+            assert!(r.is_err() || !r.as_ref().unwrap().0.contains("system"), "{bad}: {r:?}");
+        }
     }
 }

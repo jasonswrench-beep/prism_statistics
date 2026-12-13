@@ -108,7 +108,7 @@ export function DescribeDialog({ kind, dataset, initial, onClose, onDone, onPast
               </summary>
               <div className="optbody" style={{ gridTemplateColumns: 'repeat(auto-fill,minmax(230px,1fr))' }}>
                 {STATS.map((s) => (
-                  <label className="radio" key={s.id}>
+                  <label className="check" key={s.id}>
                     <input type="checkbox" checked={stats.includes(s.id)} onChange={(e) => setStats(e.target.checked ? [...stats, s.id] : stats.filter((x) => x !== s.id))} />
                     <span>{s.label}</span>
                   </label>

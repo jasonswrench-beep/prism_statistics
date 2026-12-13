@@ -21,6 +21,8 @@ Choose **Transform › Compute Variable**. Type the **Target variable** name and
 - **Random seed**: appears when the formula draws random numbers (below).
 - **Paste**: adds the change to the script without making it.
 
+`rank(x)` gives each case its rank on one variable among all the cases (1 for the smallest, ties sharing their average rank, missing values left missing), so `rank(score) / 57` is a percentile-like position. **Transform › Rank Cases** offers more ways to rank.
+
 ## Random draws
 `runif(min, max)`, `rnorm(mean, sd)`, `rbinom(size, prob)` and `rpois(mean)` draw a random number for every case: `runif() < 0.5` assigns about half the cases at random, `round(rnorm(100, 15))` makes practice scores. Their arguments are numbers, not variables. The draws come from a fixed generator (SplitMix64, by PrismStatistics's method version 1), and the **Random seed** decides them: the same seed gives the same numbers on every computer and in every later version, and the preview shows the numbers the change will make. The generator, the method's version and the seed are kept with the change, so running it again (or a script made from the history) draws the same numbers. **New seed** picks another. R's generators give other numbers, so the R script export doesn't draw them again; it says so, and the data you export keep them.
 

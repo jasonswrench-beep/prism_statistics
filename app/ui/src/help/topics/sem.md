@@ -7,7 +7,7 @@ Fits a covariance-based structural equation model: latent variables, regression 
 - For a plain CFA, **Factor Analysis of a Scale (CFA)** is quicker; for composite models, use **PLS-SEM**.
 
 ## How to run it
-Choose **Analyze › Structural Equation Modeling › Structural Equation Model**. Drag variables from **Variables** onto the canvas (or use **Add to diagram**), make latent variables with **New latent variable** and **Add oval**, and draw arrows with the **Path** and **Covariance** tools. Or type in **Text model**: `f =~ x1 + x2 + x3`, `y ~ f`, `a ~~ b`, labels like `a*x`, fixed values like `1*x`, and defined effects like `ab := a*b`. Under **Groups and clusters**, pick a grouping variable for a multigroup model or a cluster variable for a two-level model.
+Choose **Analyze › Structural Equation Modeling › Structural Equation Model**. Drag variables from **Variables** onto the canvas (or use **Add to diagram**), make latent variables with **New latent variable** and **Add oval**, and draw arrows with the **Path** and **Covariance** tools. **Automatic layout** arranges the boxes again; **Fit to view** shrinks a large diagram to fit the canvas, and boxes can still be dragged while it is on. Or type in **Text model**: `f =~ x1 + x2 + x3`, `y ~ f`, `a ~~ b`, labels like `a*x`, fixed values like `1*x`, and defined effects like `ab := a*b`. Under **Groups and clusters**, pick a grouping variable for a multigroup model or a cluster variable for a two-level model.
 
 ## Options
 - **Estimator**: Maximum likelihood (default); robust MLM or MLR; WLSMV for ordinal indicators; or Bayesian (MCMC) with blavaan's default priors.
