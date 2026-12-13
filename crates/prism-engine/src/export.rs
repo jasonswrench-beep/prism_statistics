@@ -190,7 +190,8 @@ pub fn subscript(s: &str) -> Option<String> {
 }
 
 /// Statistical symbols that APA sets in italics when they head a column.
-const SYMBOLS: [&str; 20] = ["t", "F", "p", "df", "df1", "df2", "N", "n", "M", "SD", "SE", "r", "rho", "B", "U", "V", "H", "z", "R", "R²"];
+/// The interface keeps the same list (`HEADING_SYMBOLS` in app/ui/src/format.ts).
+const SYMBOLS: [&str; 21] = ["t", "F", "p", "df", "df1", "df2", "N", "n", "M", "SD", "SE", "r", "rho", "B", "U", "V", "H", "z", "R", "R²", "χ²"];
 
 /// A column heading with its leading statistical symbol in italics ("p (two-sided)" → *p* (two-sided)).
 pub fn heading_runs(h: &str) -> Vec<Run> {
@@ -564,6 +565,7 @@ mod tests {
         assert_eq!(heading_runs("p (two-sided)")[0].text, "p");
         assert!(heading_runs("p (two-sided)")[0].italic);
         assert!(!heading_runs("Mean")[0].italic);
+        assert!(heading_runs("χ²")[0].italic);
         assert_eq!(cell_text(&Cell::P { value: 0.0001 }), "< .001");
         // A proportion is written without the leading zero (PS-77).
         assert_eq!(cell_text(&Cell::Bare { value: 0.0104, decimals: 3 }), ".010");

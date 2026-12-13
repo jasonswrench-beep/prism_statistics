@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { cellText, fileName, maskAccount, withoutAccount, italicRuns, italicStats, fixed, num, parseCodes, parseValueLabels, pCell, plainText } from './format';
+import { cellText, fileName, maskAccount, withoutAccount, headingRuns, italicRuns, italicStats, fixed, num, parseCodes, parseValueLabels, pCell, plainText } from './format';
 
 test('numbers and p values read like the engine writes them', () => {
   assert.equal(num(-1.5, 2), '−1.50');
@@ -14,6 +14,13 @@ test('numbers and p values read like the engine writes them', () => {
   assert.equal(cellText({ kind: 'number', value: -118109.6293, decimals: 2 }), '\u2212118,109.63');
   assert.equal(cellText({ kind: 'count', value: 1182 }), '1,182');
   assert.equal(cellText({ kind: 'number', value: 999.5, decimals: 1 }), '999.5');
+});
+
+test('a table heading italicizes its leading statistic symbol, as the exports do', () => {
+  assert.deepEqual(headingRuns('p (two-sided)'), [{ text: 'p', italic: true }, { text: ' (two-sided)', italic: false }]);
+  assert.deepEqual(headingRuns('χ²'), [{ text: 'χ²', italic: true }]);
+  assert.deepEqual(headingRuns('Mean'), [{ text: 'Mean', italic: false }]);
+  assert.deepEqual(headingRuns('Predictor'), [{ text: 'Predictor', italic: false }]);
 });
 
 test('italic markers become runs', () => {

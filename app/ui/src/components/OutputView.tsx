@@ -3,7 +3,7 @@
 
 import { useEffect, useState } from 'react';
 import { call } from '../bridge';
-import { cellText, italicRuns, italicStats, plainText } from '../format';
+import { cellText, headingRuns, italicRuns, italicStats, plainText } from '../format';
 import { chooseItemPath, download } from '../files';
 import type { DiagnosticState, OutputItem, ResultTable } from '../types';
 import { Icon } from './Icon';
@@ -369,7 +369,7 @@ export function OutputView({ items, onCopied, onChanged, onDataChanged, onExport
                         <tr>
                           {t.columns.map((c, j) => (
                             <th key={c} scope="col" className={prose.has(j) ? 'left' : undefined}>
-                              {c}
+                              {headingRuns(c).map((r, i) => (r.italic ? <i key={i}>{r.text}</i> : <span key={i}>{r.text}</span>))}
                             </th>
                           ))}
                         </tr>

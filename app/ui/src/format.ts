@@ -92,6 +92,17 @@ export function italicStats(text: string): string {
   return text.replace(/(^|[\s([,;])(p|t|F|r|z|n|N|M|SD|d|U|W|H)(?=\s?[<=>≤≥]|\()/g, (_m, pre: string, sym: string) => `${pre}*${sym}*`);
 }
 
+/** Statistical symbols that APA sets in italics when they head a column; as export.rs `SYMBOLS`. */
+const HEADING_SYMBOLS = new Set(['t', 'F', 'p', 'df', 'df1', 'df2', 'N', 'n', 'M', 'SD', 'SE', 'r', 'rho', 'B', 'U', 'V', 'H', 'z', 'R', 'R²', 'χ²']);
+
+/** A column heading with its leading statistical symbol in italics ("p (two-sided)" → *p* (two-sided)), as the
+ *  exports set it (export.rs `heading_runs`). */
+export function headingRuns(h: string): { text: string; italic: boolean }[] {
+  const first = h.split(/[ (]/)[0];
+  if (!HEADING_SYMBOLS.has(first)) return [{ text: h, italic: false }];
+  return h.length > first.length ? [{ text: first, italic: true }, { text: h.slice(first.length), italic: false }] : [{ text: first, italic: true }];
+}
+
 export function italicRuns(text: string): { text: string; italic: boolean; sub?: boolean }[] {
   return text
     .split(/(\*[^*]+\*|<sub>[^<]*<\/sub>)/)
