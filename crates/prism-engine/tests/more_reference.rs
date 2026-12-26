@@ -1801,3 +1801,13 @@ fn survey_design() {
     assert_eq!(df_check(&m), prism_engine::result::DiagnosticState::NoConcernDetected);
     assert_eq!(df_check(&g), prism_engine::result::DiagnosticState::ReviewNeeded);
 }
+
+/// A rating of zero has a place on a ratio scale. Two ratings of zero agree, so they add nothing to disagreement (their
+/// difference is 0/0 by the formula). The expected value is R's irr::kripp.alpha(ratings, "ratio").
+#[test]
+fn ratio_alpha_with_zeros() {
+    let units: Vec<Vec<f64>> = [(0, 0), (0, 1), (1, 1), (2, 2), (4, 5), (5, 5), (0, 0)].iter().map(|&(a, b)| vec![f64::from(a), f64::from(b)]).collect();
+    let (alpha, pairable, _) = agreement::kripp_alpha(&units, agreement::Metric::Ratio).expect("defined");
+    assert!((alpha - 0.7474379706224629).abs() < 1e-9, "{alpha}");
+    assert_eq!(pairable, 7);
+}

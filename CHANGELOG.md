@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Krippendorff's alpha at the ratio level is given when a rating is zero. It was left undefined, because the difference between two zeros was worked out as 0/0.
+
 ## 1.1.0
 
 The fix list from working through the book's lessons, finished: every item on it is fixed. New since 1.0.1 include Gray's test in Competing Risks, ln(), mean() and groupmean() in Compute, Joint Display's document count from PrismQDA case tables (PSTAT-1 revision 1.4), and statistic symbols in italics in on-screen table headings.

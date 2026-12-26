@@ -318,6 +318,8 @@ pub fn kripp_alpha(units: &[Vec<f64>], metric: Metric) -> Option<(f64, usize, f6
         match metric {
             Metric::Nominal => f64::from(u8::from(c != k)),
             Metric::Interval => (values[c] - values[k]).powi(2),
+            // A value never differs from itself; without this, zero gives 0/0 and alpha is lost.
+            Metric::Ratio if c == k => 0.0,
             Metric::Ratio => ((values[c] - values[k]) / (values[c] + values[k])).powi(2),
             Metric::Ordinal => {
                 let (lo, hi) = (c.min(k), c.max(k));
