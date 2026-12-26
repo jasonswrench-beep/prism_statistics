@@ -7,6 +7,7 @@
 
 use std::sync::Mutex;
 
+mod reliability_app;
 mod updates;
 
 use prism_api::Session;
@@ -57,6 +58,16 @@ async fn call(app: tauri::AppHandle, cmd: String, args: Option<Value>, engine: S
     }
     if cmd == "ai_draft" {
         return ai_draft(args, &engine).await;
+    }
+    // Whether Prism Reliability is on this computer, so the agreement analyses offer it only then.
+    if cmd == "reliability.app" {
+        return Ok(serde_json::json!({ "found": reliability_app::find().is_some() }));
+    }
+    if cmd == "reliability.open" {
+        let ratings = engine.0.lock().unwrap_or_else(|e| e.into_inner()).handle("reliability_data", args)?;
+        let program = reliability_app::find().ok_or("Prism Reliability isn't on this computer any more.")?;
+        reliability_app::open(&program, ratings.to_string().into_bytes()).map_err(|e| format!("Prism Reliability couldn't be started: {e}"))?;
+        return Ok(Value::Null);
     }
     // Commands catch their own failures (Session::handle), so a poisoned lock still holds a usable session.
     let mut session = engine.0.lock().unwrap_or_else(|e| e.into_inner());

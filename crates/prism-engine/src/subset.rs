@@ -159,8 +159,16 @@ pub fn excluded_rows(ds: &Dataset, condition: &str) -> Result<Vec<usize>> {
     Ok(out)
 }
 
-/// The parts an analysis runs on under `settings`.
-pub fn parts(ds: &Dataset, settings: &DataSettings) -> Result<Vec<Part>> {
+/// The rows (0-based) an analysis uses under Select Cases and Weight Cases, whatever Split File says: a weighted case is
+/// there as many times as its weight.
+pub fn used_rows(ds: &Dataset, settings: &DataSettings) -> Result<Vec<usize>> {
+    used(ds, settings).map(|(rows, _, _)| rows)
+}
+
+type Selection = Option<(String, usize, usize)>;
+
+/// The rows used, the sentences for the method note, and what Select Cases left out (see [`Part::selection`]).
+fn used(ds: &Dataset, settings: &DataSettings) -> Result<(Vec<usize>, Vec<String>, Selection)> {
     let n = ds.n_rows();
     let mut rows: Vec<usize> = (0..n).collect();
     let mut notes = Vec::new();
@@ -194,6 +202,12 @@ pub fn parts(ds: &Dataset, settings: &DataSettings) -> Result<Vec<Part>> {
         ));
         rows = weighted;
     }
+    Ok((rows, notes, selection))
+}
+
+/// The parts an analysis runs on under `settings`.
+pub fn parts(ds: &Dataset, settings: &DataSettings) -> Result<Vec<Part>> {
+    let (rows, notes, selection) = used(ds, settings)?;
     let base = select_rows(ds, &rows);
     let note = notes.join(" ");
     let Some(split) = &settings.split else {

@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Krippendorff's alpha at the ratio level is given when a rating is zero. It was left undefined, because the difference between two zeros was worked out as 0/0.
+- Cohen's kappa, Fleiss' kappa, Krippendorff's alpha and the intraclass correlation can open their ratings in Prism Reliability, when that program is on the computer. Select Cases and Weight Cases are applied, and nothing is written to a file.
 
 ## 1.1.0
 

@@ -21,6 +21,7 @@ pub mod mcp;
 mod memory;
 mod linked;
 mod package;
+mod raters;
 mod rbridge;
 mod support;
 mod teach;
@@ -1153,6 +1154,18 @@ impl Session {
                 }
                 let a: A = parse(args)?;
                 self.group_codes(&a.name, &a.with)
+            }
+            // The ratings of an agreement analysis as Prism Reliability reads them; nothing is added to the output.
+            "reliability_data" => {
+                #[derive(Deserialize)]
+                struct A {
+                    command: String,
+                    args: Value,
+                }
+                let a: A = parse(args)?;
+                let p = self.project()?;
+                teach::check_allowed(p, &a.command)?;
+                raters::request(&p.dataset, &p.data_settings, &a.command, &a.args)
             }
             c if ANALYSES.contains(&c) => {
                 if planning(c) && self.project.is_none() {

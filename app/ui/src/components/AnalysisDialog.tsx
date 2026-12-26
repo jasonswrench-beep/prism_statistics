@@ -9,6 +9,9 @@ import { fromRoles, optionDefault, optionShown, problem, visibleRoles, type Anal
 import type { DatasetInfo, GroupCode, OutputItem, VariableInfo } from '../types';
 import { Icon, MeasureMark } from './Icon';
 
+/** The analyses whose ratings Prism Reliability can open. */
+const RATER_ANALYSES = ['kappa', 'fleiss', 'kripp', 'icc'];
+
 function defaults(def: AnalysisDef): Record<string, OptionValue> {
   return Object.fromEntries(def.options.map((o) => [o.key, optionDefault(o)]));
 }
@@ -122,6 +125,30 @@ export function AnalysisDialog({ def, dataset, initial, onClose, onDone, onPaste
       setError((e as Error).message);
     } finally {
       setRunning(false);
+    }
+  };
+
+  // Prism Reliability is a program of its own, offered for the agreement analyses when it is on this computer.
+  const [reliability, setReliability] = useState(false);
+  const [opening, setOpening] = useState('');
+  useEffect(() => {
+    if (!RATER_ANALYSES.includes(def.command)) return;
+    let live = true;
+    call<{ found: boolean }>('reliability.app', {})
+      .then((r) => live && setReliability(r.found))
+      .catch(() => live && setReliability(false));
+    return () => {
+      live = false;
+    };
+  }, [def.command]);
+  const openReliability = async () => {
+    setError(null);
+    setOpening('');
+    try {
+      await call('reliability.open', { command: def.command, args: def.build(collected) });
+      setOpening('Opening these ratings in Prism Reliability.');
+    } catch (e) {
+      setError((e as Error).message);
     }
   };
 
@@ -277,6 +304,11 @@ export function AnalysisDialog({ def, dataset, initial, onClose, onDone, onPaste
 
           <OptionList def={def} options={options} setOptions={setOptions} />
 
+          {reliability && (
+            <p className="fieldhint">
+              Prism Reliability gives more agreement coefficients for the same ratings, and builds a report. Select Cases and Weight Cases are applied; Split File isn’t, so every group goes together. <span role="status">{opening}</span>
+            </p>
+          )}
           {error && (
             <div className="errbox" role="alert">
               {error}
@@ -315,6 +347,11 @@ export function AnalysisDialog({ def, dataset, initial, onClose, onDone, onPaste
           <button type="button" className="btn" onClick={onClose}>
             Cancel
           </button>
+          {reliability && (
+            <button type="button" className="btn" disabled={!!firstProblem || !!codeError} onClick={openReliability}>
+              Open in Prism Reliability
+            </button>
+          )}
           {onPaste && (
             <button type="button" className="btn" disabled={!!firstProblem || !!codeError} onClick={() => onPaste(def.command, def.build(collected))} title="Add this analysis to the script without running it">
               Paste
