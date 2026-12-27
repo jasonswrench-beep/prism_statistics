@@ -15,7 +15,7 @@ export function watchPending(f: (n: number) => void): () => void {
   watchers.add(f);
   return () => watchers.delete(f);
 }
-const QUIET = new Set(['job_status', 'cancel_job', 'autosave']);
+const QUIET = new Set(['job_status', 'cancel_job', 'autosave', 'apps.state']);
 
 export async function call<T>(cmd: string, args: unknown = {}): Promise<T> {
   if (QUIET.has(cmd)) return send<T>(cmd, args);

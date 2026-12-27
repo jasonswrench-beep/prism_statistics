@@ -4,6 +4,7 @@
 import { fileName } from './format';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { call, inTauri } from './bridge';
+import { openApp, otherApps, PRISM_APPS, type OtherPrismApp } from './prismapps';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { DataView, type FindRequest } from './components/DataView';
 import { SettingsDialog } from './components/SettingsDialog';
@@ -31,7 +32,7 @@ import { ScriptView } from './components/ScriptView';
 import { ReportView } from './components/ReportView';
 import { DescribeDialog, type DescribeKind } from './components/DescribeDialog';
 import { Icon } from './components/Icon';
-import { MenuBar, type Menu } from './components/MenuBar';
+import { MenuBar, type Menu, type MenuEntry } from './components/MenuBar';
 import { ProcedureSearch } from './components/ProcedureSearch';
 import { ImportPreviewDialog, type PreviewSource, type TextOptions } from './components/ImportPreviewDialog';
 import { ExportCheckDialog, type Checks } from './components/ExportCheckDialog';
@@ -176,9 +177,11 @@ export function App() {
   const [error, setError] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
-  const say = useCallback((msg: string) => {
+  const [prismApps, setPrismApps] = useState<OtherPrismApp[]>([]);
+  useEffect(() => void otherApps().then(setPrismApps), []);
+  const say = useCallback((msg: string, ms = 3600) => {
     setToast(msg);
-    window.setTimeout(() => setToast((t) => (t === msg ? null : t)), 3600);
+    window.setTimeout(() => setToast((t) => (t === msg ? null : t)), ms);
   }, []);
 
   /** Brings the title bar and the output's out-of-date marks up to date after a change. */
@@ -679,6 +682,9 @@ export function App() {
   // An assignment that limits the procedures dims the others (the engine refuses them too).
   const notAllowed = (id: string) => !!project?.allowed && !project.allowed.includes(commandOf(id));
   const open = (id: string, label: string) => ({ id, label, onSelect: () => openAnalysis(id), disabled: needData || notAllowed(id) });
+  // The other Prism apps, each a program of its own. In a browser, which can start none, there is no such menu.
+  const otherAppsMenu: MenuEntry[] = prismApps.length ? ['-', { label: 'Other Prism Apps', submenu: prismApps.map((a) => ({ id: `prism_${a.id}`, label: PRISM_APPS[a.id].menu, onSelect: () => openApp(a.id).then((s) => say(s, 9000), (e: Error) => say(e.message, 9000)) })) }] : [];
+
   const menus: Menu[] = [
     {
       label: 'File',
@@ -752,7 +758,7 @@ export function App() {
     },
     { label: 'Graphs', items: [open('chart_builder', 'Chart Builder…'), open('chart_histogram', 'Histogram…'), open('chart_boxplot', 'Box Plot…'), open('chart_bar', 'Bar Chart…'), open('chart_scatter', 'Scatterplot…'), open('chart_qq', 'Normal Q-Q Plot…')] },
     { label: 'Results', items: [{ label: 'Clear output', disabled: needData, onSelect: async () => (setOutput(await call<OutputItem[]>('clear_results')), refresh()) }] },
-    { label: 'Tools', items: [{ label: 'Teaching', submenu: [{ id: 'simulation', label: 'Simulations…', onSelect: () => setDialog('simulation'), disabled: notAllowed('simulation') }, { id: 'practice', label: 'Practice Data…', onSelect: () => setDialog('practice') }, { id: 'assignment', label: project?.assignment ? `Assignment: ${project.assignment}…` : 'Assignment…', onSelect: () => setDialog('assignment'), disabled: needData }] }, '-', { id: 'rcode', label: 'Run R Code…', onSelect: () => setDialog('rcode'), disabled: needData }, { id: 'extensions', label: 'Extensions…', onSelect: () => setDialog('extensions') }, '-', { label: 'AI writing (experimental)…', onSelect: () => setDialog('ai') }, { label: 'Connect an AI assistant…', onSelect: () => setDialog('mcp') }, '-', { label: 'Settings…', onSelect: () => setDialog('settings') }] },
+    { label: 'Tools', items: [{ label: 'Teaching', submenu: [{ id: 'simulation', label: 'Simulations…', onSelect: () => setDialog('simulation'), disabled: notAllowed('simulation') }, { id: 'practice', label: 'Practice Data…', onSelect: () => setDialog('practice') }, { id: 'assignment', label: project?.assignment ? `Assignment: ${project.assignment}…` : 'Assignment…', onSelect: () => setDialog('assignment'), disabled: needData }] }, '-', { id: 'rcode', label: 'Run R Code…', onSelect: () => setDialog('rcode'), disabled: needData }, { id: 'extensions', label: 'Extensions…', onSelect: () => setDialog('extensions') }, '-', { label: 'AI writing (experimental)…', onSelect: () => setDialog('ai') }, { label: 'Connect an AI assistant…', onSelect: () => setDialog('mcp') }, ...otherAppsMenu, '-', { label: 'Settings…', onSelect: () => setDialog('settings') }] },
     {
       label: 'Help',
       items: [

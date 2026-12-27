@@ -5,6 +5,7 @@ import { useState } from 'react';
 import { call } from '../bridge';
 import type { OutputItem } from '../types';
 import { Modal } from './Modal';
+import { OtherApp } from './OtherApp';
 
 type Test = 'one_sample' | 'paired' | 'independent' | 'anova' | 'correlation' | 'one_proportion' | 'two_proportions';
 
@@ -219,6 +220,7 @@ export function PowerDialog({ initial, onClose, onDone, onPaste }: { initial?: R
         {solve !== 'n' && field('n', twoGroups(test) && f.ratio.trim() !== '1' ? 'N in group 1' : grouped(test) ? 'N per group' : test === 'paired' ? 'Number of pairs' : 'N')}
       </div>
       <p className="fieldhint">Base the effect on earlier studies or on the smallest effect that would matter, not on a label like &ldquo;medium&rdquo;. A one-sided test needs the direction fixed before the data are seen.</p>
+      <OtherApp id="power" />
       {error && (
         <p role="alert" className="errbox">
           {error}

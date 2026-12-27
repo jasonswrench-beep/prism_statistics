@@ -9,6 +9,7 @@ import { call } from '../bridge';
 import { ANALYSES, type OptionValue } from '../analyses';
 import type { DatasetInfo, OutputItem, VariableInfo } from '../types';
 import { Icon } from './Icon';
+import { OtherApp } from './OtherApp';
 import { cfaModel, validName, type Factor } from '../cfa';
 
 export function CfaDialog({ dataset, onClose, onDone, onPaste, onOpenBuilder }: { dataset: DatasetInfo; onClose: () => void; onDone: (items: OutputItem[]) => void; onPaste?: (command: string, args: unknown) => void; onOpenBuilder: (args: Record<string, unknown>) => void }) {
@@ -215,6 +216,7 @@ export function CfaDialog({ dataset, onClose, onDone, onPaste, onOpenBuilder }: 
               <span className="fieldhint">Reliability (ω, AVE) and discriminant validity (HTMT) come with the results. To change the model (a cross-loading, a correlated residual), use Open in Model Builder.</span>
             </div>
           </details>
+          <OtherApp id="sem" />
           {two.length > 0 && !firstProblem && (
             <div className="inline-err" aria-live="polite">
               <Icon name="info" />
