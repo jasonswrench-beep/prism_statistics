@@ -15,6 +15,7 @@ import type { DatasetInfo, OutputItem } from '../types';
 import { boundary, inferEdge, modelText, paramName, size, validName, type DEdge, type DNode, type Diagram, type NodeKind } from '../semdiagram';
 import { OptionList } from './AnalysisDialog';
 import { Icon } from './Icon';
+import { OtherApp } from './OtherApp';
 
 type Tool = 'select' | 'path' | 'cov';
 type Selection = { node: string } | { edge: number } | null;
@@ -544,6 +545,7 @@ export function SemBuilder({ kind, def, dataset, initial, initialArgs, onClose, 
             </div>
           </details>
           <OptionList def={def} options={options} setOptions={setOptions} skip={['model']} />
+          {kind === 'sem' && <OtherApp id="sem" />}
           {error && (
             <div className="errbox" role="alert">
               {error}

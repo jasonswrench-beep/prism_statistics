@@ -7,10 +7,9 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { call } from '../bridge';
 import { fromRoles, optionDefault, optionShown, problem, visibleRoles, type AnalysisDef, type Collected, type OptionValue, type RoleDef } from '../analyses';
 import type { DatasetInfo, GroupCode, OutputItem, VariableInfo } from '../types';
+import { appFor } from '../prismapps';
 import { Icon, MeasureMark } from './Icon';
-
-/** The analyses whose ratings Prism Reliability can open. */
-const RATER_ANALYSES = ['kappa', 'fleiss', 'kripp', 'icc'];
+import { OtherApp, useOtherApp } from './OtherApp';
 
 function defaults(def: AnalysisDef): Record<string, OptionValue> {
   return Object.fromEntries(def.options.map((o) => [o.key, optionDefault(o)]));
@@ -128,19 +127,10 @@ export function AnalysisDialog({ def, dataset, initial, onClose, onDone, onPaste
     }
   };
 
-  // Prism Reliability is a program of its own, offered for the agreement analyses when it is on this computer.
-  const [reliability, setReliability] = useState(false);
+  const other = appFor(def.command);
+  // Prism Reliability is a program of its own, given the ratings of the agreement analyses when it is on this computer.
+  const reliability = useOtherApp(other === 'reliability' ? other : null) === true;
   const [opening, setOpening] = useState('');
-  useEffect(() => {
-    if (!RATER_ANALYSES.includes(def.command)) return;
-    let live = true;
-    call<{ found: boolean }>('reliability.app', {})
-      .then((r) => live && setReliability(r.found))
-      .catch(() => live && setReliability(false));
-    return () => {
-      live = false;
-    };
-  }, [def.command]);
   const openReliability = async () => {
     setError(null);
     setOpening('');
@@ -304,6 +294,7 @@ export function AnalysisDialog({ def, dataset, initial, onClose, onDone, onPaste
 
           <OptionList def={def} options={options} setOptions={setOptions} />
 
+          {other && !reliability && <OtherApp id={other} />}
           {reliability && (
             <p className="fieldhint">
               Prism Reliability gives more agreement coefficients for the same ratings, and builds a report. Select Cases and Weight Cases are applied; Split File isn’t, so every group goes together. <span role="status">{opening}</span>
