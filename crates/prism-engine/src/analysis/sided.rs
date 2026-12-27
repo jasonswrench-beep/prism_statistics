@@ -136,71 +136,65 @@ pub fn rank_interval(r: f64, n: usize, level: f64, alt: Alternative, kendall: bo
     })
 }
 
-/// The tail of S, the sum of squared rank differences of n untied pairs (R's `prho`, AS 89): P(S < is) when
-/// `lower_tail`, otherwise P(S >= is). Exact up to 9 pairs, the Edgeworth series above.
-fn prho(n: usize, is: f64, lower_tail: bool) -> f64 {
-    let nf = n as f64;
-    let n3 = nf * (nf * nf - 1.0) / 3.0;
-    if is <= 0.0 {
-        return if lower_tail { 0.0 } else { 1.0 };
-    }
-    if is > n3 {
-        return if lower_tail { 1.0 } else { 0.0 };
-    }
-    if n <= 9 {
-        let mut perm: Vec<usize> = (1..=n).collect();
-        let (mut total, mut at_least) = (0u64, 0u64);
-        let mut count = |p: &[usize]| {
-            total += 1;
-            let ise: usize = p.iter().enumerate().map(|(i, &v)| (i + 1).abs_diff(v).pow(2)).sum();
-            if is <= ise as f64 {
-                at_least += 1;
-            }
-        };
-        let mut c = vec![0usize; n];
-        count(&perm);
-        let mut i = 0;
-        while i < n {
-            if c[i] < i {
-                if i % 2 == 0 {
-                    perm.swap(0, i);
-                } else {
-                    perm.swap(c[i], i);
-                }
-                count(&perm);
-                c[i] += 1;
-                i = 0;
-            } else {
-                c[i] = 0;
-                i += 1;
+/// How many of the n! orderings of n ranks have each sum of squared rank differences S. The orderings are built one place at
+/// a time: which ranks are used up (a set, as bits) and the sum so far are all that the rest depends on.
+fn spearman_counts(n: usize) -> Vec<f64> {
+    let sums = n * (n * n - 1) / 3 + 1;
+    let mut by_set = vec![Vec::new(); 1 << n];
+    by_set[0] = vec![0.0; sums];
+    by_set[0][0] = 1.0;
+    for set in 0..(1usize << n) - 1 {
+        let here = std::mem::take(&mut by_set[set]);
+        let place = set.count_ones() as usize;
+        for rank in (0..n).filter(|r| set & (1 << r) == 0) {
+            let step = place.abs_diff(rank).pow(2);
+            let next = &mut by_set[set | (1 << rank)];
+            next.resize(sums, 0.0);
+            for (s, count) in here.iter().enumerate().filter(|(_, c)| **c > 0.0) {
+                next[s + step] += count;
             }
         }
-        let all = total as f64;
-        return if lower_tail { (all - at_least as f64) / all } else { at_least as f64 / all };
     }
-    const C: [f64; 12] = [0.2274, 0.2531, 0.1745, 0.0758, 0.1033, 0.3932, 0.0879, 0.0151, 0.0072, 0.0831, 0.0131, 4.6e-4];
-    let b = 1.0 / nf;
-    let x = (6.0 * (is - 1.0) * b / (nf * nf - 1.0) - 1.0) * (1.0 / b - 1.0).sqrt();
-    let mut y = x * x;
-    let u = x * b * (C[0] + b * (C[1] + C[2] * b) + y * (-C[3] + b * (C[4] + C[5] * b) - y * b * (C[6] + C[7] * b - y * (C[8] - C[9] * b + y * b * (C[10] - C[11] * y)))));
-    y = u / (y / 2.0).exp();
-    let tail = if lower_tail { norm_cdf(x) } else { norm_sf(x) };
-    (if lower_tail { -y } else { y } + tail).clamp(0.0, 1.0)
+    by_set.pop().unwrap_or_default()
 }
 
-/// Spearman's rho without ties (the exact or Edgeworth test): the one-sided p value, as R's `cor.test`.
+/// One tail of Spearman's S when the ranks are unrelated and have no ties: P(S <= s), or P(S >= s) when `upper`. Up to 9
+/// pairs it is counted. Beyond that it is the Edgeworth series of Best and Roberts (1975, Applied Statistics 24, algorithm
+/// AS 89), written from its published coefficients. The same calculation as in `prismqda_stats::correlation`, which gives
+/// the two-sided value only.
+fn spearman_tail(n: usize, s: f64, upper: bool) -> f64 {
+    if n <= 9 {
+        let counts = spearman_counts(n);
+        let beyond: f64 = counts.iter().enumerate().filter(|(i, _)| if upper { *i as f64 >= s } else { *i as f64 <= s }).map(|(_, c)| c).sum();
+        return beyond / counts.iter().sum::<f64>();
+    }
+    // The coefficient of x^(2i + 1) / n^(j + 1).
+    const SERIES: [[f64; 3]; 6] = [
+        [0.2274, 0.2531, 0.1745],
+        [-0.0758, 0.1033, 0.3932],
+        [0.0, -0.0879, -0.0151],
+        [0.0, 0.0072, -0.0831],
+        [0.0, 0.0, 0.0131],
+        [0.0, 0.0, -0.00046],
+    ];
+    let nf = n as f64;
+    // S takes even values only, so each tail is read halfway to the next one.
+    let read = if upper { s - 1.0 } else { s + 1.0 };
+    let x = (6.0 * read / (nf * (nf * nf - 1.0)) - 1.0) * (nf - 1.0).sqrt();
+    let series: f64 = SERIES.iter().enumerate().map(|(i, row)| x.powi(2 * i as i32 + 1) * row.iter().rev().fold(0.0, |sum, c| (sum + c) / nf)).sum();
+    let correction = series * (-x * x / 2.0).exp();
+    if upper { norm_sf(x) + correction } else { norm_cdf(x) - correction }.clamp(0.0, 1.0)
+}
+
+/// Spearman's rho without ties (the exact or Edgeworth test): the p value, as R's `cor.test`.
 pub fn spearman_exact_p(n: usize, rho: f64, alt: Alternative) -> f64 {
     let nf = n as f64;
-    let q = ((nf * nf * nf - nf) * (1.0 - rho) / 6.0).round();
+    let s = ((nf * nf * nf - nf) * (1.0 - rho) / 6.0).round();
     match alt {
         // A positive correlation is a small S.
-        Alternative::Greater => prho(n, q + 2.0, true),
-        // R uses q here (and q - 1 in its two-sided upper tail).
-        Alternative::Less => prho(n, q, false),
-        Alternative::TwoSided => {
-            let p = if q > (nf * nf * nf - nf) / 6.0 { prho(n, q - 1.0, false) } else { prho(n, q + 2.0, true) };
-            (2.0 * p).min(1.0)
-        }
+        Alternative::Greater => spearman_tail(n, s, false),
+        Alternative::Less => spearman_tail(n, s, true),
+        Alternative::TwoSided => (2.0 * spearman_tail(n, s, s > (nf * nf * nf - nf) / 6.0)).min(1.0),
     }
 }
 
@@ -516,6 +510,27 @@ pub fn wilcoxon_p(diffs: &[f64], alt: Alternative) -> Option<(f64, Option<f64>)>
     let centred = v - total / 2.0;
     let z = (centred - correction(centred, alt)) / sigma;
     Some((z_p(z, (2.0 * norm_cdf(z).min(norm_cdf(-z))).min(1.0), alt), Some(z)))
+}
+
+#[cfg(test)]
+mod spearman_tests {
+    use super::*;
+
+    // R 4.3.3: cor.test(1:n, y, method = "spearman", exact = TRUE, alternative = ...), with n = 7 (counted) and n = 12 (the
+    // series), both with a negative correlation: y = 7 3 6 5 1 4 2, and y = 12 3 9 10 4 8 11 1 6 2 7 5.
+    #[test]
+    fn every_alternative_matches_r() {
+        for (n, sum, two, less, greater) in [
+            (7, 92.0, 0.138888888888889, 0.0694444444444444, 0.945238095238095),
+            (12, 402.0, 0.192612183946047, 0.0963060919730237, 0.907759657698869),
+        ] {
+            let rho = 1.0 - 6.0 * sum / (n as f64 * (n as f64 * n as f64 - 1.0));
+            for (alt, want) in [(Alternative::TwoSided, two), (Alternative::Less, less), (Alternative::Greater, greater)] {
+                let got = spearman_exact_p(n, rho, alt);
+                assert!((got - want).abs() < 1e-12, "n = {n}, {alt:?}: {got} vs R {want}");
+            }
+        }
+    }
 }
 
 #[cfg(test)]

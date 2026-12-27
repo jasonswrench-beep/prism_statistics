@@ -99,24 +99,25 @@ pub fn resample(model: &Model, blocks: &[Block], resamples: usize, seed: u64, va
     out
 }
 
-/// The value at a position among sorted values, as R's boot:::norm.inter finds it (the convention of the other
-/// bootstrap intervals in PrismStatistics).
-fn norm_inter(sorted: &[f64], alpha: f64) -> f64 {
-    let r = sorted.len();
-    let rk = (r as f64 + 1.0) * alpha;
-    let k = rk.trunc().max(0.0) as usize;
-    if k == 0 {
+/// The quantile at `p` of the sorted resampled values. With R of them, the i-th is taken as the quantile at i / (R + 1), and a
+/// quantile between two of those is interpolated on the scale of the normal distribution, where the values of most statistics
+/// lie nearly on a line (Davison and Hinkley, 1997, equation 5.8). Past either end it is the extreme value.
+fn quantile_of_replicates(sorted: &[f64], p: f64) -> f64 {
+    let places = sorted.len() as f64 + 1.0;
+    let position = p * places;
+    if position.is_nan() || position < 1.0 {
         return sorted[0];
     }
-    if k >= r {
-        return sorted[r - 1];
+    if position >= places - 1.0 {
+        return sorted[sorted.len() - 1];
     }
-    if (rk - k as f64).abs() < 1e-12 {
-        return sorted[k - 1];
+    let below = position.floor();
+    let (lower, upper) = (sorted[below as usize - 1], sorted[below as usize]);
+    if position == below {
+        return lower;
     }
-    let (t1, t2) = (norm_quantile(alpha), norm_quantile(k as f64 / (r as f64 + 1.0)));
-    let t3 = norm_quantile((k as f64 + 1.0) / (r as f64 + 1.0));
-    sorted[k - 1] + (t1 - t2) / (t3 - t2) * (sorted[k] - sorted[k - 1])
+    let (start, end) = (norm_quantile(below / places), norm_quantile((below + 1.0) / places));
+    lower + (upper - lower) * (norm_quantile(p) - start) / (end - start)
 }
 
 /// The standard deviation of resampled values, and their percentile or bias-corrected percentile interval.
@@ -140,7 +141,7 @@ pub fn summarize(estimate: f64, reps: &[f64], level: f64, bias_corrected: bool) 
     } else {
         (lo, hi)
     };
-    Some((sd, norm_inter(&s, a1), norm_inter(&s, a2)))
+    Some((sd, quantile_of_replicates(&s, a1), quantile_of_replicates(&s, a2)))
 }
 
 /// The covariance of the resampled free parameters (divisor R − 1).
