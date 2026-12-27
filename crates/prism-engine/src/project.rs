@@ -197,7 +197,8 @@ pub struct Suggestion {
 ///   scored with the file's own key, which gives the answers chosen by score group; and, when `assessment.json` gives
 ///   the questions' details, item analysis with subscores by each detail that splits them (objective, chapter, ...).
 /// - PrismQDA's case table (section 7.3): how often each code was applied (frequencies of the `_present` variables,
-///   descriptives of the `_count` ones), and a pointer to Add Variables to match it with survey data on `case_id`.
+///   descriptives of the `_count` ones), and a pointer to Add Variables to match it with survey data, saying that `case_id` is PrismQDA's own case
+///   number.
 pub fn profile_suggestions(p: &Project) -> Option<(String, Vec<Suggestion>)> {
     let by = |fallback: &str| p.app_version.split_whitespace().next().filter(|w| !w.starts_with(|c: char| c.is_ascii_digit())).unwrap_or(fallback).to_string();
     let names = |keep: &dyn Fn(&str) -> bool| -> Vec<String> { p.dataset.variables.iter().map(|v| v.name.clone()).filter(|n| keep(n)).collect() };
@@ -267,11 +268,12 @@ pub fn profile_suggestions(p: &Project) -> Option<(String, Vec<Suggestion>)> {
                 out.push(Suggestion { dialog: "joint_display".into(), label: "Themes case by case, with the cases as evidence (joint display)".into(), args: serde_json::json!({ "themes": present, "names": false, "level": 0.95 }) });
             }
             let about = format!(
-                "This file is {}'s case table: {} cases, with {} code{} applied in each. To set it beside survey data, open the survey file and use Data › Merge Files › Add Variables with this file, matching on case_id.",
+                "This file is {}'s case table: {} cases, with {} code{} applied in each. To set it beside survey data, open the survey file and use Data › Merge Files › Add Variables with this file, matching on the variable that says which person or case each row is. Its case_id is {}'s own case number, so match on case_id only when the survey file holds those same numbers.",
                 by("PrismQDA"),
                 p.dataset.n_rows(),
                 present.len(),
-                if present.len() == 1 { "" } else { "s" }
+                if present.len() == 1 { "" } else { "s" },
+                by("PrismQDA")
             );
             Some((about, out))
         }
