@@ -4,6 +4,7 @@
 
 This version corrects a p-value. If you reported a Spearman correlation that was negative, with 10 or more pairs and no ties, run it again: its two-sided p-value was up to about 0.0125 off. The correlation itself was right, and so were positive correlations.
 
+- Buttons open the other Prism apps: Prism Power, Prism Meta, Prism SEM and Prism Reliability. They are in the dialogs of the analyses those apps go further with, and under Tools › Other Prism Apps. When an app isn't on the computer, the button opens Prism Hub to get it, or the hub's download page.
 - **PrismQDA case tables.** The message shown on opening one says that its `case_id` is PrismQDA's own case number, so it is matched with a survey file only when that file holds the same numbers.
 - Krippendorff's alpha at the ratio level is given when a rating is zero. It was left undefined, because the difference between two zeros was worked out as 0/0.
 - Cohen's kappa, Fleiss' kappa, Krippendorff's alpha and the intraclass correlation can open their ratings in Prism Reliability, when that program is on the computer. Select Cases and Weight Cases are applied, and nothing is written to a file.
