@@ -104,6 +104,7 @@ export function CfaDialog({ dataset, onClose, onDone, onPaste, onOpenBuilder }: 
           </button>
         </header>
         <div className="dbody">
+          <OtherApp id="sem" />
           <label className="cfacount">
             Number of factors{' '}
             <input className="textinput" type="number" min={1} max={12} style={{ width: 70 }} value={factors.length} onChange={(e) => setCount(Number(e.target.value))} />
@@ -216,7 +217,6 @@ export function CfaDialog({ dataset, onClose, onDone, onPaste, onOpenBuilder }: 
               <span className="fieldhint">Reliability (ω, AVE) and discriminant validity (HTMT) come with the results. To change the model (a cross-loading, a correlated residual), use Open in Model Builder.</span>
             </div>
           </details>
-          <OtherApp id="sem" />
           {two.length > 0 && !firstProblem && (
             <div className="inline-err" aria-live="polite">
               <Icon name="info" />

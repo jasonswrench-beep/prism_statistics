@@ -234,6 +234,7 @@ export function SemBuilder({ kind, def, dataset, initial, initialArgs, onClose, 
           </button>
         </header>
         <div className="dbody">
+          {kind === 'sem' && <OtherApp id="sem" />}
           <div className="sembuilder">
             <div className="semvars">
               <span className="fieldlabel" id={id('vars')}>
@@ -545,7 +546,6 @@ export function SemBuilder({ kind, def, dataset, initial, initialArgs, onClose, 
             </div>
           </details>
           <OptionList def={def} options={options} setOptions={setOptions} skip={['model']} />
-          {kind === 'sem' && <OtherApp id="sem" />}
           {error && (
             <div className="errbox" role="alert">
               {error}

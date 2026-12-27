@@ -278,6 +278,7 @@ export function AnalysisDialog({ def, dataset, initial, onClose, onDone, onPaste
           </button>
         </header>
         <div className="dbody">
+          {other && !reliability && <OtherApp id={other} />}
           <div className="transfer two">
             <div>
               <span className="fieldlabel" id={id('src')}>
@@ -294,7 +295,6 @@ export function AnalysisDialog({ def, dataset, initial, onClose, onDone, onPaste
 
           <OptionList def={def} options={options} setOptions={setOptions} />
 
-          {other && !reliability && <OtherApp id={other} />}
           {reliability && (
             <p className="fieldhint">
               Prism Reliability gives more agreement coefficients for the same ratings, and builds a report. Select Cases and Weight Cases are applied; Split File isn’t, so every group goes together. <span role="status">{opening}</span>

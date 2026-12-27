@@ -803,7 +803,7 @@ table.dg td.found{outline:2px solid #C86B00;outline-offset:-2px;background:#FFF4
 .convertlist li { display: flex; align-items: center; gap: 8px; justify-content: space-between; padding: 2px 0; }
 .convertlist li span { min-width: 0; overflow-wrap: anywhere; }
 .btn.small { padding: 2px 8px; font-size: 0.9em; }
-.otherapp { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.otherapp { margin: 0 0 12px; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .otherapp .btn { flex: none; }
 .convertresults { margin: 4px 0 0; padding-left: 18px; }
 .convertresults > li { margin-bottom: 6px; overflow-wrap: anywhere; }
